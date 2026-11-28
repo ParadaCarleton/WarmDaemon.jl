@@ -1,0 +1,61 @@
+"""Why the daemon kept its start-up priority, or empty; every client run starts with it."""
+const PRIORITY_FAULT = Ref("")
+
+"""Take the exclusive lock on the open file `lock`; closing the file releases it."""
+function flock_exclusive(lock::IOStream)::Nothing
+    # 2 is LOCK_EX.
+    ccall(:flock, Cint, (Cint, Cint), reinterpret(Cint, fd(lock)), Cint(2)) == 0 || error("flock failed: $(Libc.strerror())")
+    return nothing
+end
+
+"""
+Load what the daemon keeps warm, under the sync lock (a client syncs the tree only under it): the packages of the
+preload environments but the GPU packages, then the startup code in `Main`. Revise loaded first, with this package,
+so it tracks them all. A GPU package loads at the first run that needs it, and the daemon keeps it.
+"""
+function load!()::Nothing
+    lock = open(ENV["WARMD_SYNC_LOCK"], "a")
+    flock_exclusive(lock)
+    settings = SETTINGS[] = read_settings(ENV["WARMD_TREE"])
+    for env in settings.preload, (name, uuid) in TOML.parsefile(joinpath(env, "Project.toml"))["deps"]
+        name in settings.gpu_packages && continue
+        try
+            Base.require(Base.PkgId(Base.UUID(uuid), name))
+        catch problem
+            @warn "preload failed" name exception = (problem, catch_backtrace())
+        end
+    end
+    include_string(Main, settings.startup, "warmd.toml startup")
+    settings.suite isa ItemSuite && make_skip_module!()
+    close(lock)
+    try
+        normal_priority!()
+    catch problem
+        PRIORITY_FAULT[] = sprint(showerror, problem)
+        @error "the daemon keeps its start-up priority, so client runs compete with other work" exception = (problem, catch_backtrace())
+    end
+    return nothing
+end
+
+"""The request wrapper that DaemonMode runs for every client request."""
+const WRAPPER = joinpath(dirname(@__DIR__), "src", "wrapper.jl")
+
+"""Write the status file the client reads: hashes, pid, threads, supervision and the wrapper path."""
+function write_status(path::AbstractString)::Nothing
+    status = Dict("hash" => ENV["WARMD_HASH"], "code_hash" => ENV["WARMD_CODE_HASH"], "pid" => getpid(),
+                  "threads" => Threads.nthreads(), "supervised" => ENV["WARMD_SUPERVISED"] == "1", "wrapper" => WRAPPER)
+    open(io -> TOML.print(io, status), path * ".partial", "w")
+    mv(path * ".partial", path; force = true)
+    return nothing
+end
+
+"""Serve requests on the Unix socket until a client sends DaemonMode's end request, then exit 0."""
+function serve()::Union{}
+    socket = ENV["WARMD_SOCKET"]
+    write_status(ENV["WARMD_STATUS"])
+    println("warmd ready: hash $(ENV["WARMD_HASH"]) pid $(getpid()) threads $(Threads.nthreads()) socket $socket")
+    flush(stdout)
+    # The gate revises on its own terms, so DaemonMode gets no reviser.
+    DaemonMode.serve_sync(socket, false, DaemonMode.noreviser; print_stack = true)
+    hard_exit(0)
+end
