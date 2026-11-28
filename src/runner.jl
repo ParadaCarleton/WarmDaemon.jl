@@ -75,11 +75,42 @@ function discover(files::Vector{String})::Tuple{Vector{Item}, Dict{Symbol, Expr}
     return items, setups
 end
 
-"""The persistent module of setup `name`, evaluated in `Main` again when its source changed or the cache was dropped."""
+"""Content hashes of the files each cached build included, by item key or `setup NAME`. Revise tracks none of them."""
+const INCLUDES = Dict{String, Dict{String, UInt}}()
+"""The files the build under way included, with their content hashes; `nothing` outside a build."""
+const RECORDING = Ref{Union{Nothing, Dict{String, UInt}}}(nothing)
+
+"""`Base.include_callbacks` entry: note `path` and its content hash for the build under way."""
+function note_include(::Module, path::AbstractString)::Nothing
+    isnothing(RECORDING[]) || (RECORDING[][path] = hash(read(path)))
+    return nothing
+end
+
+"""Run `build` and return the files it included, with their content hashes. An enclosing build gets them too."""
+function recorded_includes(build::Function)::Dict{String, UInt}
+    outer = RECORDING[]
+    RECORDING[] = Dict{String, UInt}()
+    try
+        build()
+        return RECORDING[]
+    finally
+        isnothing(outer) || merge!(outer, RECORDING[])
+        RECORDING[] = outer
+    end
+end
+
+"""Whether each file of `files` still holds the content it had at the build."""
+unchanged(files::Dict{String, UInt})::Bool = all(isfile(path) && hash(read(path)) == digest for (path, digest) in files)
+
+"""
+The persistent module of setup `name`, evaluated in `Main` again when its source or a file it includes changed, or the
+cache was dropped.
+"""
 function setup_module(name::Symbol, setups::Dict{Symbol, Expr})::Module
     haskey(setups, name) || error("no @testsetup named $name")
-    source_hash = hash(setups[name])
-    get(SETUP_HASHES, name, nothing) == source_hash || (Core.eval(Main, setups[name]); SETUP_HASHES[name] = source_hash)
+    source_hash, record = hash(setups[name]), "setup $name"
+    current = get(SETUP_HASHES, name, nothing) == source_hash && unchanged(INCLUDES[record])
+    current || (INCLUDES[record] = recorded_includes(() -> Core.eval(Main, setups[name])); SETUP_HASHES[name] = source_hash)
     return Base.invokelatest(getfield, Main, name)
 end
 
@@ -94,12 +125,24 @@ function without_docstrings(expression::Any)::Any
     return documented ? without_docstrings(expression.args[end]) : Expr(expression.head, map(without_docstrings, expression.args)...)
 end
 
-"""The module of `item` with `__body__` defined, built once per source."""
+"""The module of `item` with `__body__` defined, built again when its source, its setups or a file it includes changed."""
 function item_module(item::Item, setups::Dict{Symbol, Expr})::Module
     foreach(name -> setup_module(name, setups), item.setups)  # evaluates changed setups before the body's `using`
-    key = string(item.name, ":", hash((item.body, [hash(setups[name]) for name in item.setups])))
-    haskey(MODULES, key) && return MODULES[key]
+    # A rebuilt setup is a new module, so its included files are in the key.
+    key = string(item.name, ":", hash((item.body, [(hash(setups[name]), INCLUDES["setup $name"]) for name in item.setups])))
+    haskey(MODULES, key) && unchanged(INCLUDES[key]) && return MODULES[key]
     mod = Module(:WarmItem)
+    included = recorded_includes(() -> build_item!(mod, item))
+    for old in [each for each in keys(MODULES) if startswith(each, item.name * ":")]
+        delete!(MODULES, old)
+        delete!(INCLUDES, old)
+    end
+    INCLUDES[key] = included
+    return MODULES[key] = mod
+end
+
+"""Define in `mod` what `item` needs: `eval`, `include`, its `using`s and hoisted code, then `__body__`."""
+function build_item!(mod::Module, item::Item)::Nothing
     # `Module` lacks the `eval` and `include` that `module ... end` and ReTestItems' item modules define.
     Core.eval(mod, :(eval(expression) = Core.eval($mod, expression)))
     Core.eval(mod, :(include(path::AbstractString) = Base.include($mod, path)))
@@ -122,8 +165,7 @@ function item_module(item::Item, setups::Dict{Symbol, Expr})::Module
         $(body...)
         return nothing
     end))
-    foreach(name -> haskey(MODULES, name) && delete!(MODULES, name), [k for k in keys(MODULES) if startswith(k, item.name * ":")])
-    return MODULES[key] = mod
+    return nothing
 end
 
 """The setup and item modules the runner keeps between runs."""
@@ -136,6 +178,7 @@ end
 function drop_cached_modules!()::Nothing
     empty!(MODULES)
     empty!(SETUP_HASHES)
+    empty!(INCLUDES)
     return nothing
 end
 

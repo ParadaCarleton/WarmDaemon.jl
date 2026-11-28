@@ -87,6 +87,7 @@ warmd status
 - Edits that Revise cannot apply restart the daemon cold. The client retries once.
 - A tree package that names a replaced type restarts the daemon cold.
 - Stale types only in cached test modules drop those modules. The run builds them again, with no restart.
+- A cached item or setup builds again when the content of a file it included changes. Revise tracks none of those files.
 
 ## Tests
 

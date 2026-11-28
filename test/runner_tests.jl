@@ -200,6 +200,33 @@ end
     @test first(run_items(source; path = joinpath(dir, "include_tests.jl"))).passed
 end
 
+# Regression: an item kept the file it included at its first build, so a mutant of that file passed.
+# The runs expect failed items, so they run outside any `@testset`: inside one, its summary takes the failures.
+const INCLUDE_RUNS = let dir = mktempdir()
+    item_file, setup_file, path = joinpath(dir, "item_helper.jl"), joinpath(dir, "setup_helper.jl"), joinpath(dir, "includes_tests.jl")
+    source = """
+    @testsetup module IncludingSetup
+    include($(repr(setup_file)))
+    end
+    @testitem "an item and its setup include files" setup = [IncludingSetup] begin
+        include($(repr(item_file)))
+        @test item_answer() == 1
+        @test IncludingSetup.setup_answer() == 1
+    end
+    """
+    # Write both included files, then run the item once.
+    function passes(item_answer::Int, setup_answer::Int)::Bool
+        write(item_file, "item_answer() = $item_answer\n")
+        write(setup_file, "setup_answer() = $setup_answer\n")
+        return first(run_items(source; path)).passed
+    end
+    [passes(1, 1), passes(2, 1), passes(1, 2), passes(1, 1)]
+end
+
+@testset "a cached item or setup rebuilds when a file it includes changes" begin
+    @test INCLUDE_RUNS == [true, false, false, true]
+end
+
 module CacheToy
 struct Point
     x::Int
