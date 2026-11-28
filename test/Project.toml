@@ -1,0 +1,12 @@
+[deps]
+DaemonMode = "d749ddd5-2b29-4920-8305-6ff5a704e36e"
+Supposition = "5a0628fe-1738-4658-9b6d-0b7605a9755b"
+Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
+WarmDaemon = "0f3b9e47-3bab-4ec9-95cc-38b67b2e5215"
+
+[sources]
+DaemonMode = {url = "https://github.com/ParadaCarleton/DaemonMode.jl", rev = "warmd"}
+WarmDaemon = {path = ".."}
+
+[compat]
+Supposition = "0.3"

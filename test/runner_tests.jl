@@ -1,0 +1,228 @@
+# Item modules say `using Test, <package>`; Test stands in for the package.
+const TREE = mktempdir()
+W.SETTINGS[] = W.Settings(TREE, TREE, "Test", String[], String[], "", W.ItemSuite(TREE, ["_tests.jl"], ["_testsetup.jl"], "TOY_GPU", nothing))
+W.make_skip_module!()
+
+"""Run `f` with stdout in a file; return its result and what it printed."""
+function captured(f::Function)::Tuple{Any, String}
+    path = tempname()
+    result = open(io -> redirect_stdout(f, io), path, "w")
+    return result, read(path, String)
+end
+
+"""Write `source` to `path`, then run its items with `run_suite`; return the outcome and the output."""
+function run_items(source::String; path::String = joinpath(mktempdir(), "items_tests.jl"), gpu_packages::Vector{String} = String[])
+    write(path, source)
+    return captured(() -> W.run_suite([path]; setup_files = [path], suite = W.SETTINGS[].suite, gpu_packages))
+end
+
+"""A setup whose `meet(count)` waits up to 30 s until `count` items arrived; `tag` makes a fresh module with a zero count."""
+meeting(tag::String)::String = """
+@testsetup module Meeting
+const TAG = "$tag"
+const arrived = Threads.Atomic{Int}(0)
+function meet(count::Int)::Bool
+    Threads.atomic_add!(arrived, 1)
+    deadline = time() + 30
+    while arrived[] < count && time() < deadline
+        sleep(0.01)
+    end
+    return arrived[] >= count
+end
+end
+"""
+
+@testset "the runner runs items at once" begin
+    items = join("@testitem \"meets $name\" setup = [Meeting] begin\n    @test Meeting.meet(2)\nend\n" for name in ("first", "second"))
+    outcome, printed = run_items(meeting("at once") * items)
+    @test outcome.passed
+end
+
+@testset "the runner builds every item before items run together" begin
+    # Regression: an item built while another ran moved the world age under the other's cached AD interpreter.
+    body = "    world = Base.get_world_counter()\n    @test Meeting.meet(2)\n    @test Base.get_world_counter() == world\n"
+    items = join("@testitem \"holds the world $name\" setup = [Meeting] begin\n$(body)end\n" for name in ("first", "second"))
+    outcome, printed = run_items(meeting("builds first") * items)
+    @test outcome.passed
+end
+
+@testset "a docstring in an item body holds the world" begin
+    # Regression: a body's first docstring added the module's docs table at run time.
+    items = "@testitem \"documents a helper\" setup = [Meeting] begin\n    @test Meeting.meet(2)\n    \"\"\"A helper.\"\"\"\n    helper() = 1\n    @test helper() == 1\nend\n" *
+            "@testitem \"waits beside it\" setup = [Meeting] begin\n    @test Meeting.meet(2)\n    sleep(1)\nend\n"
+    outcome, printed = run_items(meeting("docstring") * items)
+    @test outcome.passed
+    @test !occursin("WARMD-WORLD", printed)
+end
+
+@testset "rebuilt items with docstrings leave no module behind" begin
+    # `Base.Docs.modules` keeps every module that got a docs table, so an edited item would keep its old module.
+    source = "@testitem \"documents a rebuilt helper\" begin\n    \"\"\"A helper.\"\"\"\n    helper() = 1\n    @test helper() == 1\nend\n" *
+             "@testitem \"reads documentation\" begin\n    @test !((@doc sin) isa Function)\nend\n" *
+             "@testitem \"documents a nested module\" begin\n    module Helper\n    \"\"\"The safety contract.\"\"\"\n    f() = 1\n    end\n" *
+             "    @test occursin(\"safety contract\", string(@doc Helper.f))\nend\n"
+    path = joinpath(mktempdir(), "docs_tests.jl")
+    first_outcome, _ = run_items(source; path)
+    count = length(Base.Docs.modules)
+    second_outcome, _ = run_items(replace(source, "helper() == 1" => "helper() >= 1"); path)
+    @test first_outcome.passed && second_outcome.passed
+    @test length(Base.Docs.modules) == count
+end
+
+@testset "the runner names a gensym global defined beside other items" begin
+    items = "@testitem \"defines a gensym\" setup = [Meeting] begin\n    @test Meeting.meet(2)\n    eval(:(\$(gensym(:hidden)) = 1))\nend\n" *
+            "@testitem \"waits for the gensym\" setup = [Meeting] begin\n    @test Meeting.meet(2)\n    sleep(1)\nend\n"
+    outcome, printed = run_items(meeting("gensym") * items)
+    @test occursin("WARMD-WORLD FAILED", printed)
+    @test occursin(r"binding ##hidden#\d+ in item \"defines a gensym\"", printed)
+end
+
+@testset "the runner fails a suite whose item defines methods beside others" begin
+    items = "@testitem \"defines a method\" setup = [Meeting] begin\n    @test Meeting.meet(2)\n    eval(:(defined_late() = 1))\nend\n" *
+            "@testitem \"waits for the method\" setup = [Meeting] begin\n    @test Meeting.meet(2)\nend\n"
+    outcome, printed = run_items(meeting("method") * items)
+    @test !outcome.passed
+    @test occursin("WARMD-WORLD FAILED", printed) && occursin("tags = [:alone]", printed)
+    @test occursin("method defined_late in item \"defines a method\"", printed)
+end
+
+@testset "the runner names a global defined beside other items" begin
+    # Twenty new methods must not hide the global, and an `:alone` item's later methods are not suspects.
+    many = "    for index in 1:20\n        eval(:(\$(Symbol(:late_method_, index))() = \$index))\n    end\n"
+    items = "@testitem \"defines a global\" setup = [Meeting] begin\n    @test Meeting.meet(2)\n$(many)    eval(:(late_global = 1))\nend\n" *
+            "@testitem \"waits for the global\" setup = [Meeting] begin\n    @test Meeting.meet(2)\nend\n" *
+            "@testitem \"alone later\" tags = [:alone] begin\n    eval(:(alone_method() = 1))\nend\n"
+    outcome, printed = run_items(meeting("global") * items)
+    @test occursin("binding late_global in item \"defines a global\"", printed) && occursin("WARMD-WORLD FAILED", printed)
+    @test !occursin("alone_method", printed) && occursin("late_method_", printed)
+end
+
+@testset "the runner names each item that moved the world" begin
+    # Every item module prints as `Main.WarmItem`: a function in one item hid a global of the same name in another.
+    items = "@testitem \"defines a function\" setup = [Meeting] begin\n    @test Meeting.meet(2)\n    eval(:(late_name() = 1))\nend\n" *
+            "@testitem \"defines a same-named global\" setup = [Meeting] begin\n    @test Meeting.meet(2)\n    eval(:(late_name = 1))\nend\n"
+    outcome, printed = run_items(meeting("names") * items)
+    @test occursin("method late_name in item \"defines a function\"", printed)
+    @test occursin("binding late_name in item \"defines a same-named global\"", printed)
+end
+
+@testset "the runner runs items alone that read or change process state" begin
+    bodies = ["@test (@allocated sum(1:3)) == 0", "using LinearAlgebra\n    BLAS.set_num_threads(1)", "ENV[\"X\"] = \"1\"", "@test sum(1:3) == 6"]
+    source = join("@testitem \"item $index\" begin\n    $body\nend\n" for (index, body) in enumerate(bodies)) *
+             "@testitem \"tagged\" tags = [:alone] begin\n    @test true\nend\n" *
+             "@testsetup module Environ\nset_flag() = (ENV[\"Y\"] = \"1\")\nend\n" *
+             "@testitem \"through a setup\" setup = [Environ] begin\n    Environ.set_flag()\nend\n"
+    path = joinpath(mktempdir(), "alone_tests.jl")
+    write(path, source)
+    items, setups = W.discover([path])
+    @test W.runs_alone.(items, Ref(setups)) == [true, true, true, false, true, true]
+end
+
+@testset "the runner seeds each item by its name" begin
+    # Regression: an item's random stream depended on the items that ran before it.
+    source = "@testitem \"seeded by name\" begin\n    using Random\n    drawn = rand()\n    Random.seed!(hash(\"seeded by name\"))\n    @test rand() == drawn\nend\n"
+    @test first(run_items(source)).passed
+end
+
+@testset "the runner measures CPU use over its threads" begin
+    # The item spins every thread for 4 s; compiling it takes well under 1 s.
+    source = "@testitem \"spins every thread\" begin\n" *
+             "    spin() = (deadline = time() + 4; x = 0.0; while time() < deadline; x += sin(x) + 1; end; x)\n" *
+             "    @test all(isfinite, fetch.([Threads.@spawn(spin()) for _ in 1:Threads.nthreads()]))\nend\n"
+    outcome, printed = run_items(source)
+    @test outcome.passed
+    @test 0.7 <= outcome.cpu_use <= 1.05
+end
+
+@testset "a run is cold while compile exceeds a tenth of its item seconds" begin
+    # A body of 300 tests compiles for longer than its 1 s sleep; its rerun compiles nothing.
+    tests = join("    @test $i + 1 == $(i + 1)\n" for i in 0:299)
+    source = "@testitem \"compiles\" begin\n    sleep(1)\n$(tests)end\n@testitem \"skipped\" skip = true begin\n    @test false\nend\n"
+    path = joinpath(mktempdir(), "cold_tests.jl")
+    runs = [run_items(source; path), run_items(source; path), run_items(replace(source, "@test 0 + 1 == 1" => "@test 1 == 1"); path)]
+    @test [outcome.warm for (outcome, _) in runs] == [false, true, false]
+    @test count(((_, printed),) -> occursin("cold run: compile", printed), runs) == 2
+end
+
+const GPU_ITEM = "@testitem \"on the GPU NAME\" skip = !haskey(ENV, \"TOY_GPU\") begin\n    @test true\nend\n"
+
+@testset "a run whose items all skip fails and names each reason" begin
+    # Regression: GPU items run without --gpu all skipped, and the run passed with no test.
+    haskey(ENV, "TOY_GPU") && delete!(ENV, "TOY_GPU")
+    source = replace(GPU_ITEM, "NAME" => "first") * replace(GPU_ITEM, "NAME" => "second") * "@testitem \"off\" skip = true begin\n    @test false\nend\n"
+    outcome, printed = run_items(source)
+    @test !outcome.passed
+    @test occursin("WARMD-SUITE FAILED: every selected item skipped", printed)
+    @test occursin("WARMD-SKIP 2 of 3 items: TOY_GPU unset: pass --gpu", printed)
+    @test occursin("WARMD-SKIP 1 of 3 items: skip = true", printed)
+end
+
+@testset "a run with one item left passes and names the skips" begin
+    source = replace(GPU_ITEM, "NAME" => "alone") * "@testitem \"on the CPU\" begin\n    @test true\nend\n"
+    outcome, printed = run_items(source)
+    @test outcome.passed
+    @test occursin("WARMD-SKIP 1 of 2 items: TOY_GPU unset: pass --gpu", printed)
+end
+
+@testset "the runner runs GPU items in its own process, after the others" begin
+    # Regression: the runner left GPU items to a child julia, which compiled cold on every run.
+    source = "@testitem \"loads a GPU package\" begin\n    using LinearAlgebra: LinearAlgebra\n    @test getpid() == $(getpid())\nend\n" *
+             "@testitem \"on the host\" begin\n    @test true\nend\n"
+    outcome, printed = run_items(source; gpu_packages = ["LinearAlgebra"])
+    @test outcome.passed
+    @test occursin("1 on the GPU", printed)
+    @test findfirst("loads a GPU package", printed).start > findfirst("DONE (1/2) ", printed).start
+end
+
+@testset "the runner hoists an item's include" begin
+    # Regression: an item's `include` threw UndefVarError, since a bare `Module` defines no `include`.
+    dir = mktempdir()
+    write(joinpath(dir, "helper.jl"), "module Helper\nanswer() = 42\nend\n")
+    source = "@testitem \"an item includes a helper\" begin\n    include(joinpath(@__DIR__, \"helper.jl\"))\n    @test Helper.answer() == 42\nend\n"
+    @test first(run_items(source; path = joinpath(dir, "include_tests.jl"))).passed
+end
+
+module CacheToy
+struct Point
+    x::Int
+end
+end
+
+@testset "a dropped cache rebuilds setups that name a replaced type" begin
+    # Revise tracks the tree's packages but not the runner's cached modules, which keep the old type.
+    source = "@testsetup module CacheSetup\nconst ORIGIN = Main.CacheToy.Point(0)\nend\n" *
+             "@testitem \"reads a cached point\" setup = [CacheSetup] begin\n    @test CacheSetup.ORIGIN.x == 0\nend\n"
+    path = joinpath(mktempdir(), "cache_tests.jl")
+    @test first(run_items(source; path)).passed
+    @test isempty(Base.invokelatest(W.stale_references, W.cached_modules()))
+    Core.eval(CacheToy, :(struct Point
+        x::Int
+        y::Int
+    end))
+    Core.eval(CacheToy, :(Point(x::Int) = Point(x, 0)))
+    @test any(contains("binding Main.CacheSetup.ORIGIN"), Base.invokelatest(W.stale_references, W.cached_modules()))
+    W.drop_cached_modules!()
+    @test isempty(W.cached_modules())
+    @test first(run_items(source; path)).passed
+    @test isempty(Base.invokelatest(W.stale_references, W.cached_modules()))
+end
+
+"""Run the script suite of `source` in a fresh module; return the exit code and the output."""
+function run_script(source::String)::Tuple{Int, String}
+    entry = joinpath(mktempdir(), "runtests.jl")
+    write(entry, source)
+    program = PROGRAM_FILE
+    try
+        return captured(() -> W.run_tests(W.ScriptSuite(entry, nothing), String[], Module(:Script)))
+    finally
+        Core.eval(Base, :(PROGRAM_FILE = $program))
+    end
+end
+
+@testset "a script suite exits by its tests" begin
+    @test first(run_script("using Test\n@testset \"passes\" begin\n    @test true\nend\n")) == 0
+    @test first(run_script("using Test\n@testset \"fails\" begin\n    @test false\nend\n")) == 1
+    code, printed = run_script("using Test\n@testset \"empty\" begin\nend\n")
+    @test code == 1
+    @test occursin("WARMD-SUITE FAILED: the run recorded no test", printed)
+end
