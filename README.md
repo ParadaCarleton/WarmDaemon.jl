@@ -45,7 +45,7 @@ The script refuses while a client holds the daemon's lock.
 Install on a box before a boxrun job that runs warmd starts there: boxrun binds `~/.local/state/warmd` writable only when it exists at job start.
 
 - Code goes to `~/.local/share/warmd`. The client link goes to `~/.local/bin/warmd`.
-- State goes to `~/.local/state/warmd/NAME`: tree, socket, status, fault, lock and item duration files.
+- State goes to `~/.local/state/warmd/NAME`: tree, socket, status, fault, start problem, lock and item duration files.
 - `warmd test` starts the items longest first, by their last run's seconds in `durations.toml`, which outlives daemon restarts.
 - A systemd box gets the unit `warmd@NAME`. The local machine's unit runs in `background.slice` under `MemoryHigh=18G`.
 - A box without user systemd gets `warmd loop NAME` under `setsid nohup`.
@@ -59,7 +59,7 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 | `project` | Environment the daemon runs, from `package` |
 | `julia` | Optional juliaup channel, such as `fork` |
 | `hashed` | Files whose change restarts the daemon (Project and Manifest files) |
-| `preload` | Optional environments, from `package`, whose packages load at start; every run reports a load that failed |
+| `preload` | Optional environments, from `package`, whose packages load at start; a load that fails fails the start |
 | `gpu_packages` | Optional packages that load only in GPU items |
 | `startup` | Optional Julia code that runs in `Main` after the packages load |
 | `test.mode` | `testitems` (needs `dir`) or `script` (needs `entry`) |
@@ -82,6 +82,7 @@ warmd status
 
 ## Restarts
 
+- A start fails when the tree's package, a preload package or an extension fails to load. The waiting client exits 79 and names it.
 - The gate queues each tracked file whose inode, mtime or size changed since the last gate stamped it. It stamps before Revise reads and does not wait for Revise's file watcher.
 - A change to a hashed file or to the installed warmd restarts the daemon before the run.
 - Edits that Revise cannot apply restart the daemon cold. The client retries once.

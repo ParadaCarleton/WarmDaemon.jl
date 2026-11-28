@@ -261,6 +261,18 @@ def test_the_daemon_leaves_a_fault_only_for_a_start_that_never_served(state: Pat
     assert done.returncode == 3 and not (state / "toy" / "fault").exists(), done.stderr
 
 
+def test_a_start_fault_quotes_what_the_server_failed_to_load(state: Path, tmp_path: Path) -> None:
+    """A later start that fails for another reason quotes no earlier problem."""
+    make_repo(state / "toy" / "tree")
+    path = fake_julia(tmp_path, '[[ $* == *serve* ]] && { printf "extension E of P failed to load" > "$WARMD_START_PROBLEM"; exit 1; }\nexit 0')
+    done = start(state, WARMD_THREADS="2", PATH=path)
+    assert done.returncode == 2 and "warmd daemon: extension E of P failed to load" in (state / "toy" / "fault").read_text(), done.stderr
+    (tmp_path / "bin" / "julia").write_text('#!/usr/bin/env bash\n[[ $* == *serve* ]] && exit 9\nexit 0\n')
+    done = start(state, WARMD_THREADS="2", PATH=path)
+    fault = (state / "toy" / "fault").read_text()
+    assert done.returncode == 2 and "code 9" in fault and "extension E" not in fault, done.stderr
+
+
 def test_a_failed_daemon_start_fails_the_waiting_client_at_once(state: Path, tmp_path: Path) -> None:
     """Regression: a daemon that failed every start left the client waiting up to two hours with no reason."""
     repo, started = make_repo(tmp_path), time.monotonic()
@@ -887,17 +899,29 @@ def test_a_live_script_suite_without_preload_runs_warm_twice(tmp_path: Path) -> 
     assert not any("restarting" in run.stderr for run in runs), runs[1].stderr
 
 
+RANDOM = 'Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"\n'
+# Each broken tree, by the problem its start must name: files over the toy's, and the config lines before LIVE_CONFIG.
+BROKEN_TREES = {
+    "package NoSuchPackage failed to load": ({"Toy/bench/Project.toml": '[deps]\nNoSuchPackage = "5b7e3c1a-2d4f-4e6a-8b9c-0d1e2f3a4b5c"\n'}, 'preload = ["bench"]\n'),
+    "extension ToyRandomExt of Toy failed to load": ({
+        "Toy/Project.toml": LIVE_FILES["Toy/Project.toml"] + "\n[weakdeps]\n" + RANDOM + '\n[extensions]\nToyRandomExt = "Random"\n',
+        "Toy/ext/ToyRandomExt.jl": 'module ToyRandomExt\nusing Toy, Random\n__init__() = error("broken extension")\nend\n',
+        "Toy/bench/Project.toml": "[deps]\n" + RANDOM,
+    }, 'preload = ["bench"]\n'),
+    "the startup code failed: LoadError: broken startup": ({}, 'startup = "error(\\"broken startup\\")"\n'),
+}
+
+
 @JULIA_TESTS
-def test_every_live_run_reports_a_preload_that_failed(tmp_path: Path) -> None:
-    """Regression: a preload that threw only warned into the daemon log, so a run that needed it failed unexplained."""
-    repo = tmp_path / "repo"
-    files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/") or name == "args.jl"},
-             "Toy/bench/Project.toml": '[deps]\nNoSuchPackage = "5b7e3c1a-2d4f-4e6a-8b9c-0d1e2f3a4b5c"\n'}
-    with own_daemon(repo, files, 'preload = ["bench"]\n' + LIVE_CONFIG) as state:
-        runs = [live_client((state, repo), "run", "args.jl") for _ in range(2)]
+@pytest.mark.parametrize("problem", BROKEN_TREES)
+def test_a_live_start_that_fails_to_load_a_package_or_an_extension_fails_the_waiting_client(tmp_path: Path, problem: str) -> None:
+    """Regression: a start whose extension failed to load served without it. A failed preload too."""
+    repo, (broken, config) = tmp_path / "repo", BROKEN_TREES[problem]
+    files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/") or name == "args.jl"}, **broken}
+    with own_daemon(repo, files, config + LIVE_CONFIG) as state:
+        done = live_client((state, repo), "run", "args.jl")
         log = (state / "loop.log").read_text()[-4000:]
-    assert [run.returncode for run in runs] == [0, 0], "".join(run.stdout + run.stderr for run in runs) + log
-    assert all("warmd: the daemon failed to preload NoSuchPackage" in run.stdout for run in runs), runs[1].stdout
+    assert done.returncode == 79 and problem in done.stderr and "warmd ready" not in log, done.stdout + done.stderr + log
 
 
 @JULIA_TESTS

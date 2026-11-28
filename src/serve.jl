@@ -1,19 +1,32 @@
 """What the daemon's start failed to do, with the effect on runs; every client run prints each line."""
 const START_FAULTS = String[]
 
-"""Load each package of the environments `envs` except the `skipped`; return a fault line for each load that threw."""
+"""Load each package of the environments `envs` except the `skipped`; return a problem line for each load that threw."""
 function preload(envs::Vector{String}, skipped::Vector{String})::Vector{String}
-    faults = String[]
+    problems = String[]
     for env in envs, (name, uuid) in TOML.parsefile(joinpath(env, "Project.toml"))["deps"]
         name in skipped && continue
         try
             Base.require(Base.PkgId(Base.UUID(uuid), name))
         catch problem
             @error "preload failed" name exception = (problem, catch_backtrace())
-            push!(faults, "the daemon failed to preload $name, so a run that loads it pays the load or fails: $(sprint(showerror, problem))")
+            push!(problems, "package $name failed to load: $(first(sprint(showerror, problem), 2000))")
         end
     end
-    return faults
+    return problems
+end
+
+"""A problem line for each extension that failed to load. Base logs the error, goes on without it, and never retries it."""
+function extension_problems()::Vector{String}
+    failed = @lock Base.require_lock copy(Base.EXT_DORMITORY_FAILED)
+    return ["extension $(extension.id.name) of $(extension.parentid.name) failed to load; the daemon log has the error" for extension in failed]
+end
+
+"""Fail the start unless `problems` is empty: write them to `problem_file`, which the start's fault quotes, and throw."""
+function refuse_start(problems::Vector{String}, problem_file::AbstractString)::Nothing
+    isempty(problems) && return nothing
+    write(problem_file, join(problems, "\n"))
+    error("the daemon does not serve:\n" * join(problems, "\n"))
 end
 
 """Take the exclusive lock on the open file `lock`; closing the file releases it."""
@@ -35,9 +48,15 @@ function load!()::Nothing
     load_durations!(ENV["WARMD_DURATIONS"])
     # A failure here fails the start: no run can serve without the package.
     Base.require(Base.PkgId(Base.UUID(TOML.parsefile(joinpath(settings.package, "Project.toml"))["uuid"]), settings.package_name))
-    append!(START_FAULTS, preload(settings.preload, settings.gpu_packages))
-    include_string(Main, settings.startup, "warmd.toml startup")
+    problems = preload(settings.preload, settings.gpu_packages)
+    try
+        include_string(Main, settings.startup, "warmd.toml startup")
+    catch problem
+        push!(problems, "the startup code failed: $(first(sprint(showerror, problem), 2000))")
+    end
     settings.suite isa ItemSuite && make_skip_module!()
+    # A run on a daemon without a package or an extension would differ from a cold run unseen.
+    refuse_start([problems; extension_problems()], ENV["WARMD_START_PROBLEM"])
     # The lock kept the tree as the loads read it; the first gate compares each tracked file against these stamps.
     record_stamps!(settings.tree)
     close(lock)
