@@ -1,0 +1,69 @@
+"""Write the package `name` under `tree` with `answer() = 1`, load it, and return its source file and module."""
+function load_gate_package(tree::String, name::String)::Tuple{String, Module}
+    mkpath(joinpath(tree, name, "src"))
+    write(joinpath(tree, name, "Project.toml"), "name = \"$name\"\nuuid = \"$(Base.UUID(rand(UInt128)))\"\nversion = \"0.1.0\"\n")
+    source = joinpath(tree, name, "src", "$name.jl")
+    write(source, "module $name\nanswer() = 1\nend\n")
+    tree in LOAD_PATH || push!(LOAD_PATH, tree)
+    return source, Base.require(Main, Symbol(name))
+end
+
+"""Replace `path` as rsync does: write a new file beside it, then rename it over the old one."""
+function replace_file(path::String, text::String)::Nothing
+    write(path * ".new", text)
+    mv(path * ".new", path; force = true)
+    return nothing
+end
+
+@testset "a file stamp changes when a sync replaces the file" begin
+    path = joinpath(mktempdir(), "file.jl")
+    write(path, "answer() = 1\n")
+    before = W.file_stamp(path)
+    replace_file(path, "answer() = 2\n")
+    @test W.file_stamp(path) != before
+    @test W.file_stamp(path * ".missing") == (0, 0.0, 0)
+end
+
+@testset "the gate applies an edit that Revise's file watcher has not queued" begin
+    # Regression: the gate slept 0.5 s and hoped the watcher had queued the sync's edits by then.
+    tree = mktempdir()
+    source, gate_module = load_gate_package(tree, "GateEdit")
+    W.record_stamps!(tree)
+    # The watcher queues under Revise's lock, so holding it leaves the edit to the gate alone.
+    verdict = @lock W.Revise.revise_lock begin
+        replace_file(source, "module GateEdit\nanswer() = 2\nend\n")
+        W.revise_gate(tree)
+    end
+    @test verdict.restart === nothing
+    @test Base.invokelatest(gate_module.answer) == 2
+    @test W.stamp_and_queue!(tree) == 0
+end
+
+@testset "the gate's stamps come before Revise reads, so a later replacement queues at the next gate" begin
+    # A stamp taken after the read would record a replacement that lands between them, and its edit would never apply.
+    tree = mktempdir()
+    source, _ = load_gate_package(tree, "GateOrder")
+    W.record_stamps!(tree)
+    stamped = @lock W.Revise.revise_lock begin
+        replace_file(source, "module GateOrder\nanswer() = 2\nend\n")
+        W.stamp_and_queue!(tree)
+    end
+    @test stamped == 1 && W.READ_STAMPS[source] == W.file_stamp(source)
+    replace_file(source, "module GateOrder\nanswer() = 3\nend\n")
+    @test W.stamp_and_queue!(tree) == 1
+    W.Revise.revise(; throw = true)
+end
+
+@testset "the gate revises a package that loaded after its stamps were recorded" begin
+    # A run may load a tree package the start did not; its files have no stamp until the next gate.
+    tree = mktempdir()
+    load_gate_package(tree, "GateKnown")
+    W.record_stamps!(tree)
+    source, late_module = load_gate_package(tree, "GateLate")
+    verdict = @lock W.Revise.revise_lock begin
+        replace_file(source, "module GateLate\nanswer() = 3\nend\n")
+        W.revise_gate(tree)
+    end
+    @test verdict.restart === nothing
+    @test Base.invokelatest(late_module.answer) == 3
+end

@@ -1,5 +1,20 @@
-"""Why the daemon kept its start-up priority, or empty; every client run starts with it."""
-const PRIORITY_FAULT = Ref("")
+"""What the daemon's start failed to do, with the effect on runs; every client run prints each line."""
+const START_FAULTS = String[]
+
+"""Load each package of the environments `envs` except the `skipped`; return a fault line for each load that threw."""
+function preload(envs::Vector{String}, skipped::Vector{String})::Vector{String}
+    faults = String[]
+    for env in envs, (name, uuid) in TOML.parsefile(joinpath(env, "Project.toml"))["deps"]
+        name in skipped && continue
+        try
+            Base.require(Base.PkgId(Base.UUID(uuid), name))
+        catch problem
+            @error "preload failed" name exception = (problem, catch_backtrace())
+            push!(faults, "the daemon failed to preload $name, so a run that loads it pays the load or fails: $(sprint(showerror, problem))")
+        end
+    end
+    return faults
+end
 
 """Take the exclusive lock on the open file `lock`; closing the file releases it."""
 function flock_exclusive(lock::IOStream)::Nothing
@@ -19,21 +34,16 @@ function load!()::Nothing
     settings = SETTINGS[] = read_settings(ENV["WARMD_TREE"])
     # A failure here fails the start: no run can serve without the package.
     Base.require(Base.PkgId(Base.UUID(TOML.parsefile(joinpath(settings.package, "Project.toml"))["uuid"]), settings.package_name))
-    for env in settings.preload, (name, uuid) in TOML.parsefile(joinpath(env, "Project.toml"))["deps"]
-        name in settings.gpu_packages && continue
-        try
-            Base.require(Base.PkgId(Base.UUID(uuid), name))
-        catch problem
-            @warn "preload failed" name exception = (problem, catch_backtrace())
-        end
-    end
+    append!(START_FAULTS, preload(settings.preload, settings.gpu_packages))
     include_string(Main, settings.startup, "warmd.toml startup")
     settings.suite isa ItemSuite && make_skip_module!()
+    # The lock kept the tree as the loads read it; the first gate compares each tracked file against these stamps.
+    record_stamps!(settings.tree)
     close(lock)
     try
         normal_priority!()
     catch problem
-        PRIORITY_FAULT[] = sprint(showerror, problem)
+        push!(START_FAULTS, "the daemon kept its start-up CPU priority, so this run's CPU use may read low: $(sprint(showerror, problem))")
         @error "the daemon keeps its start-up priority, so client runs compete with other work" exception = (problem, catch_backtrace())
     end
     return nothing

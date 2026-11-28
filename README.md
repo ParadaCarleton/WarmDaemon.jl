@@ -58,7 +58,7 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 | `project` | Environment the daemon runs, from `package` |
 | `julia` | Optional juliaup channel, such as `fork` |
 | `hashed` | Files whose change restarts the daemon (Project and Manifest files) |
-| `preload` | Optional environments, from `package`, whose packages load at start |
+| `preload` | Optional environments, from `package`, whose packages load at start; every run reports a load that failed |
 | `gpu_packages` | Optional packages that load only in GPU items |
 | `startup` | Optional Julia code that runs in `Main` after the packages load |
 | `test.mode` | `testitems` (needs `dir`) or `script` (needs `entry`) |
@@ -81,6 +81,7 @@ warmd status
 
 ## Restarts
 
+- The gate queues each tracked file whose inode, mtime or size changed since the last gate stamped it. It stamps before Revise reads and does not wait for Revise's file watcher.
 - A change to a hashed file or to the installed warmd restarts the daemon before the run.
 - Edits that Revise cannot apply restart the daemon cold. The client retries once.
 - A tree package that names a replaced type restarts the daemon cold.

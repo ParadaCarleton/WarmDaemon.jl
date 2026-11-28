@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
@@ -758,35 +759,57 @@ def live_client(live: tuple[Path, Path], *args: str, **env: str) -> subprocess.C
 ARGUMENTS = ["a b", "", 'c"d', "e\\f", "it's", '\\"', "line\nbreak", "cr\rx", "tab\tx", "\u00fcn\u00ef", "''", '""', " lead", "trail ", "\\n"]
 
 
+@contextmanager
+def own_daemon(repo: Path, files: dict[str, str], config: str) -> Iterator[Path]:
+    """Write `files` and `config` into `repo`, and run a daemon for it under its own `warmd loop`; yield its state."""
+    for name, text in files.items():
+        (repo / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / name).write_text(text)
+    (repo / "warmd.toml").write_text(config)
+    (repo / ".boxrun-files").write_text("".join(f"{name}\n" for name in ("warmd.toml", *files)))
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="warmd") as state_name:
+        state = Path(state_name)
+        env = {**os.environ, "WARMD_STATE": str(state), "WARMD_THREADS": "2", "WARMD_RESTART_SECONDS": "1"}
+        with open(state / "loop.log", "w") as log:
+            loop = subprocess.Popen([str(CLIENT), "loop", "toy"], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            yield state
+        finally:
+            os.killpg(loop.pid, signal.SIGKILL)
+            loop.wait()
+
+
 @JULIA_TESTS
 def test_a_live_script_suite_without_preload_runs_warm_twice(tmp_path: Path) -> None:
     """Regression: a script-mode daemon without `preload` never loaded its package, so every run failed the Revise gate
     ("Revise tracks no package file") and exited 77. Then the sync deleted the
     untracked manifest the start resolved, so a test dependency the start did not load failed to load."""
-    with tempfile.TemporaryDirectory(dir="/tmp", prefix="warmd") as state_name:
-        state, repo = Path(state_name), tmp_path / "repo"
-        # Extra loads only in the run, through the manifest the daemon's start resolved: the repository tracks none.
-        extra = 'name = "Extra"\nuuid = "0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a10"\nversion = "0.1.0"\n'
-        files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/") and not name.endswith("_tests.jl")},
-                 "Toy/test/Project.toml": LIVE_FILES["Toy/test/Project.toml"].replace("\n\n[sources]\n", '\nExtra = "0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a10"\n\n[sources]\nExtra = {path = "../../Extra"}\n'),
-                 "Extra/Project.toml": extra, "Extra/src/Extra.jl": "module Extra\nthree() = 3\nend\n",
-                 "Toy/test/runtests.jl": 'using Test, Toy, Extra\n@testset "norm" begin\n    @test Toy.norm1(Toy.Point(-2)) == 2\n    @test Extra.three() == 3\nend\n'}
-        for name, text in files.items():
-            (repo / name).parent.mkdir(parents=True, exist_ok=True)
-            (repo / name).write_text(text)
-        config = CONFIG.replace('mode = "testitems"\ndir = "test"\n', 'mode = "script"\nentry = "test/runtests.jl"\n')
-        (repo / "warmd.toml").write_text(config)
-        (repo / ".boxrun-files").write_text("".join(f"{name}\n" for name in ("warmd.toml", *files)))
-        env = {**os.environ, "WARMD_STATE": str(state), "WARMD_THREADS": "2", "WARMD_RESTART_SECONDS": "1"}
-        with open(state / "loop.log", "w") as log:
-            loop = subprocess.Popen([str(CLIENT), "loop", "toy"], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        try:
-            runs = [live_client((state, repo), "test") for _ in range(2)]
-        finally:
-            os.killpg(loop.pid, signal.SIGKILL)
-            loop.wait()
-        assert [run.returncode for run in runs] == [0, 0], "".join(run.stdout + run.stderr for run in runs) + (state / "loop.log").read_text()[-4000:]
-        assert not any("restarting" in run.stderr for run in runs), runs[1].stderr
+    repo = tmp_path / "repo"
+    # Extra loads only in the run, through the manifest the daemon's start resolved: the repository tracks none.
+    extra = 'name = "Extra"\nuuid = "0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a10"\nversion = "0.1.0"\n'
+    files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/") and not name.endswith("_tests.jl")},
+             "Toy/test/Project.toml": LIVE_FILES["Toy/test/Project.toml"].replace("\n\n[sources]\n", '\nExtra = "0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a10"\n\n[sources]\nExtra = {path = "../../Extra"}\n'),
+             "Extra/Project.toml": extra, "Extra/src/Extra.jl": "module Extra\nthree() = 3\nend\n",
+             "Toy/test/runtests.jl": 'using Test, Toy, Extra\n@testset "norm" begin\n    @test Toy.norm1(Toy.Point(-2)) == 2\n    @test Extra.three() == 3\nend\n'}
+    config = CONFIG.replace('mode = "testitems"\ndir = "test"\n', 'mode = "script"\nentry = "test/runtests.jl"\n')
+    with own_daemon(repo, files, config) as state:
+        runs = [live_client((state, repo), "test") for _ in range(2)]
+        log = (state / "loop.log").read_text()[-4000:]
+    assert [run.returncode for run in runs] == [0, 0], "".join(run.stdout + run.stderr for run in runs) + log
+    assert not any("restarting" in run.stderr for run in runs), runs[1].stderr
+
+
+@JULIA_TESTS
+def test_every_live_run_reports_a_preload_that_failed(tmp_path: Path) -> None:
+    """Regression: a preload that threw only warned into the daemon log, so a run that needed it failed unexplained."""
+    repo = tmp_path / "repo"
+    files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/") or name == "args.jl"},
+             "Toy/bench/Project.toml": '[deps]\nNoSuchPackage = "5b7e3c1a-2d4f-4e6a-8b9c-0d1e2f3a4b5c"\n'}
+    with own_daemon(repo, files, 'preload = ["bench"]\n' + LIVE_CONFIG) as state:
+        runs = [live_client((state, repo), "run", "args.jl") for _ in range(2)]
+        log = (state / "loop.log").read_text()[-4000:]
+    assert [run.returncode for run in runs] == [0, 0], "".join(run.stdout + run.stderr for run in runs) + log
+    assert all("warmd: the daemon failed to preload NoSuchPackage" in run.stdout for run in runs), runs[1].stdout
 
 
 @JULIA_TESTS
