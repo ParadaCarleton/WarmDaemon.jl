@@ -2,6 +2,7 @@
 const TREE = mktempdir()
 W.SETTINGS[] = W.Settings(TREE, TREE, "Test", String[], String[], "", W.ItemSuite(TREE, ["_tests.jl"], ["_testsetup.jl"], "TOY_GPU", nothing))
 W.make_skip_module!()
+W.load_durations!(joinpath(TREE, "durations.toml"))
 
 """Run `f` with stdout in a file; return its result and what it printed."""
 function captured(f::Function)::Tuple{Any, String}
@@ -104,6 +105,23 @@ end
     outcome, printed = run_items(meeting("names") * items)
     @test occursin("method late_name in item \"defines a function\"", printed)
     @test occursin("binding late_name in item \"defines a same-named global\"", printed)
+end
+
+@testset "a restarted daemon starts the longest items first, from the durations an earlier daemon saved" begin
+    file, kept = joinpath(mktempdir(), "durations.toml"), W.DURATIONS_FILE[]
+    names = ["order \"short\"", "order long", "order mid"]
+    open(io -> W.TOML.print(io, Dict(names[1] => 0.1, names[2] => 9.0, names[3] => 1.0, "order gone" => 3.0)), file, "w")
+    setup = "@testsetup module Order\nconst seen = String[]\nend\n"
+    # `:alone` items run one at a time in the sorted order, which their pushes record.
+    items = join("@testitem $(repr(name)) setup = [Order] tags = [:alone] begin\n    push!(Order.seen, $(repr(name)))\nend\n" for name in names)
+    empty!(W.DURATIONS)  # a new daemon process
+    W.load_durations!(file)
+    outcome, printed = run_items(setup * items)
+    @test outcome.passed
+    @test Base.invokelatest(() -> Main.Order.seen) == names[[2, 3, 1]]
+    saved = W.TOML.parsefile(file)
+    @test all(saved[name] == W.DURATIONS[name] != 9.0 for name in names) && saved["order gone"] == 3.0
+    W.load_durations!(kept)
 end
 
 @testset "the runner runs items alone that read or change process state" begin

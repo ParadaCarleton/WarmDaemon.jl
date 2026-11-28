@@ -45,7 +45,8 @@ The script refuses while a client holds the daemon's lock.
 Install on a box before a boxrun job that runs warmd starts there: boxrun binds `~/.local/state/warmd` writable only when it exists at job start.
 
 - Code goes to `~/.local/share/warmd`. The client link goes to `~/.local/bin/warmd`.
-- State goes to `~/.local/state/warmd/NAME`: tree, socket, status, fault and lock files.
+- State goes to `~/.local/state/warmd/NAME`: tree, socket, status, fault, lock and item duration files.
+- `warmd test` starts the items longest first, by their last run's seconds in `durations.toml`, which outlives daemon restarts.
 - A systemd box gets the unit `warmd@NAME`. The local machine's unit runs in `background.slice` under `MemoryHigh=18G`.
 - A box without user systemd gets `warmd loop NAME` under `setsid nohup`.
 

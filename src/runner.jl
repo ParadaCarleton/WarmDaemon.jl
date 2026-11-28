@@ -21,8 +21,10 @@ end
 const MODULES = Dict{String, Module}()
 """Source hash of each setup module `Main` binds; `drop_cached_modules!` empties it."""
 const SETUP_HASHES = Dict{Symbol, UInt}()
-"""Seconds of each item's last run, so the longest items start first."""
+"""Seconds of each item's last run, so the longest items start first; `DURATIONS_FILE` keeps them across restarts."""
 const DURATIONS = Dict{String, Float64}()
+"""The file in the daemon's state directory that keeps `DURATIONS`; `load_durations!` sets it at start."""
+const DURATIONS_FILE = Ref{String}()
 """A run is cold when its compile seconds exceed this share of its item seconds (one job: warm 1.3%, cold 49%)."""
 const COLD_COMPILE_SHARE = 0.1
 const HOISTED_HEADS = (:using, :import, :struct, :abstract, :primitive, :macro, :module)
@@ -215,6 +217,24 @@ struct Progress
     lock::ReentrantLock
 end
 
+"""
+Set `DURATIONS_FILE` to `path` and read into `DURATIONS` what an earlier daemon saved there. Without the file, a fresh
+daemon runs items in file order until each has a duration.
+"""
+function load_durations!(path::AbstractString)::Nothing
+    DURATIONS_FILE[] = path
+    isfile(path) && merge!(DURATIONS, TOML.parsefile(path))
+    return nothing
+end
+
+"""Write `DURATIONS` to `DURATIONS_FILE`, swapped in whole."""
+function save_durations()::Nothing
+    path = DURATIONS_FILE[]
+    open(io -> TOML.print(io, DURATIONS; sorted = true), path * ".partial", "w")
+    mv(path * ".partial", path; force = true)
+    return nothing
+end
+
 """Run `prepared`, record its duration and testset, and print its line."""
 function run_recorded!(progress::Progress, prepared::Prepared)::Nothing
     started = time()
@@ -328,6 +348,7 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     cpu_use = cpu_seconds / (cpu_wall * Threads.nthreads())
     foreach(each -> run_recorded!(progress, each), gpu)
     wall = time() - wall_start
+    save_durations()
     gc_seconds, stall_end = (Base.gc_time_ns() - gc_start) / 1.0e9, memory_stall_seconds()
     passed = try
         Test.finish(progress.results)  # prints the summary at depth 0 and throws on a failure

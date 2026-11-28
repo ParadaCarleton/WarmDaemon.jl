@@ -194,6 +194,14 @@ def test_the_daemon_runs_and_precompiles_on_every_core_unless_told(state: Path, 
     assert not (state / "toy" / "status").exists(), "the start left the status of a daemon that exited"
 
 
+def test_the_daemon_keeps_item_durations_in_its_state_directory(state: Path, tmp_path: Path) -> None:
+    """The daemon saves each item's seconds there, so a restarted daemon still starts the longest items first."""
+    make_repo(state / "toy" / "tree")
+    path = fake_julia(tmp_path, f'echo "$WARMD_DURATIONS" >> {tmp_path / "calls"}\n[[ $* == *serve* ]] && touch "$WARMD_STATUS"\nexit 0')
+    assert start(state, WARMD_THREADS="2", PATH=path).returncode == 0
+    assert (tmp_path / "calls").read_text().splitlines() == [str(state / "toy" / "durations.toml")] * 2
+
+
 def test_the_daemon_runs_the_configured_julia_channel(state: Path, tmp_path: Path) -> None:
     make_repo(state / "toy" / "tree", 'julia = "fork"\n' + CONFIG)
     path = fake_julia(tmp_path, f'echo "$1" >> {tmp_path / "calls"}\n[[ $* == *serve* ]] && touch "$WARMD_STATUS"\nexit 0')

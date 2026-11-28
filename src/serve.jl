@@ -32,6 +32,7 @@ function load!()::Nothing
     lock = open(ENV["WARMD_SYNC_LOCK"], "a")
     flock_exclusive(lock)
     settings = SETTINGS[] = read_settings(ENV["WARMD_TREE"])
+    load_durations!(ENV["WARMD_DURATIONS"])
     # A failure here fails the start: no run can serve without the package.
     Base.require(Base.PkgId(Base.UUID(TOML.parsefile(joinpath(settings.package, "Project.toml"))["uuid"]), settings.package_name))
     append!(START_FAULTS, preload(settings.preload, settings.gpu_packages))
