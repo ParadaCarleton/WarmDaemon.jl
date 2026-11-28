@@ -1,6 +1,6 @@
 # Run from the repository root: julia --project=test -t2 test/runtests.jl
-# Inside a `@testset`, `run_suite` gives its items' failures to that testset and returns passed.
-# A test that expects a failed item calls `run_suite` outside any `@testset`, as the daemon does.
+# Inside a `@testset`, `run_suite` also gives its items' failures to that testset.
+# A test that expects a failed item runs it outside any `@testset`, or inside a testset it never finishes.
 using Test
 using WarmDaemon: WarmDaemon as W
 

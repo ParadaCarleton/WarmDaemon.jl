@@ -361,7 +361,7 @@ end
 Run the items of `files` in this process, longest previous duration first: CPU items on every thread at once, then
 `runs_alone` items, then GPU items, one at a time. A run whose items all skip fails, naming each skip reason. Every item is
 built first: a method defined while items run beside each other moves the world age under their cached AD interpreters.
-Prints a summary; returns whether all passed, the process CPU use as a share of its threads over the CPU items, and
+Prints a summary; returns whether all passed at any testset depth, the process CPU use as a share of its threads over the CPU items, and
 whether the run was warm: it compiled for at most `COLD_COMPILE_SHARE` of its item seconds.
 """
 function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::ItemSuite, gpu_packages::Vector{String})::@NamedTuple{passed::Bool, cpu_use::Float64, warm::Bool}
@@ -393,13 +393,14 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     wall = time() - wall_start
     save_durations()
     gc_seconds, stall_end = (Base.gc_time_ns() - gc_start) / 1.0e9, memory_stall_seconds()
-    passed = try
+    try
         Test.finish(progress.results)  # prints the summary at depth 0 and throws on a failure
-        true
     catch problem
         problem isa TestSetException || rethrow()
-        false
     end
+    # Counted: inside a caller's `@testset`, `Test.finish` gives the failures to that testset and returns.
+    counts = Test.get_test_counts(progress.results)
+    passed = counts.fails + counts.errors + counts.cumulative_fails + counts.cumulative_errors == 0
     world_held || println("WARMD-WORLD FAILED: an item moved the world age while items ran beside it; give it `tags = [:alone]`. New definitions:\n  ", join(Base.invokelatest(defined_between, world, world_after), "\n  "))
     passed &= world_held
     # A run of only skipped items tests nothing; it passed silently when GPU items ran without --gpu.

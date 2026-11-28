@@ -182,6 +182,15 @@ end
     @test occursin("WARMD-SKIP 1 of 2 items: TOY_GPU unset: pass --gpu", printed)
 end
 
+@testset "a run with a failed item fails inside a caller's testset, and the caller gets the failure" begin
+    # Regression: inside a `@testset`, `Test.finish` returned without throwing, so the run passed.
+    caller = Test.DefaultTestSet("caller")
+    outcome, _ = Test.@with_testset caller run_items("@testitem \"fails\" begin\n    @test 1 == 2\nend\n")
+    counts = Test.get_test_counts(caller)
+    @test !outcome.passed
+    @test counts.fails + counts.cumulative_fails == 1
+end
+
 @testset "the runner runs GPU items in its own process, after the others" begin
     # Regression: the runner left GPU items to a child julia, which compiled cold on every run.
     source = "@testitem \"loads a GPU package\" begin\n    using LinearAlgebra: LinearAlgebra\n    @test getpid() == $(getpid())\nend\n" *
