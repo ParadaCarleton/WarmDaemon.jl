@@ -437,6 +437,32 @@ def test_the_client_syncs_only_the_files_boxrun_copied(state: Path, tmp_path: Pa
     assert tree == sorted(["warmd.toml", *HASHED, SCRIPT])
 
 
+def test_the_client_syncs_a_script_the_job_wrote_and_sends_an_outside_script_by_its_path(state: Path, tmp_path: Path) -> None:
+    """Regression: a job wrote X.jl into its folder after the copy, and the daemon found no X.jl in its tree."""
+    repo = make_repo(tmp_path / "repo")
+    (repo / "written.jl").write_text("println(1)")
+    outside = tmp_path / "outside.jl"
+    outside.write_text("println(2)")
+    requests: list[list[str]] = []
+    server = serve(state, 6, repo_hash(repo), requests)
+    written = client(state, repo, "run", "./written.jl", OMP_NUM_THREADS="6")
+    synced = (state / "toy" / "tree" / "written.jl").read_text()
+    far = client(state, repo, "run", "../outside.jl", OMP_NUM_THREADS="6")
+    server.close()
+    assert written.returncode == 0 and far.returncode == 0, written.stderr + far.stderr
+    assert synced == "println(1)"
+    scripts = [fields[3 + int(fields[2])] for fields in map(arguments, requests)]
+    assert scripts == ["written.jl", str(outside.resolve())]
+    # Each run syncs the copied files and its own script, so the earlier run's script leaves the tree.
+    assert not (state / "toy" / "tree" / "outside.jl").exists() and not (state / "toy" / "tree" / "written.jl").exists()
+
+
+@pytest.mark.parametrize(("files", "want"), [("", "x.jl\n"), ("a\n", "a\nx.jl\n"), ("a", "a\nx.jl\n"), ("a\nx.jl\n", "a\nx.jl\n")])
+def test_a_script_joins_the_file_list_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: str, want: str) -> None:
+    monkeypatch.chdir(tmp_path)
+    assert warmd.script_request("x.jl", files) == ("x.jl", want)
+
+
 def test_the_client_refuses_a_job_directory_without_the_copied_file_list(state: Path, tmp_path: Path) -> None:
     repo = make_repo(tmp_path)
     (repo / ".boxrun-files").unlink()

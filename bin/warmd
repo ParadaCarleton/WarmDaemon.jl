@@ -269,6 +269,16 @@ def copied_files() -> str:
     return Path(COPIED_LIST).read_text()
 
 
+def script_request(script: str, files: str) -> tuple[str, str]:
+    """The path the daemon opens for `script`, and the files to sync with it. A script in the cwd joins the sync even
+    when `.boxrun-files` lacks it (the job wrote it); a script outside the cwd goes by its absolute path."""
+    path, root = Path(script).resolve(), Path.cwd().resolve()
+    if not path.is_relative_to(root):
+        return str(path), files
+    name = path.relative_to(root).as_posix()
+    return name, files if name in files.splitlines() else f"{files.rstrip(chr(10))}\n{name}\n".lstrip("\n")
+
+
 def sync_tree(tree: Path, files: str) -> None:
     """Make the daemon's tree hold exactly `files` from the cwd."""
     listed = set(files.splitlines())
@@ -342,6 +352,8 @@ def run(kind: str, script: str, args: list[str]) -> int:
     if kind == "run" and not Path(script).is_file():
         die(f"no script {script}", 66)
     files = copied_files()
+    if kind == "run":
+        script, files = script_request(script, files)
     home = home_of(config.name)
     home.root.mkdir(parents=True, exist_ok=True)
     lock = take_lock(home.lock, "another warmd client")
