@@ -219,10 +219,10 @@ function run_script(source::String)::Tuple{Int, String}
     end
 end
 
+# Outside any testset, as in the daemon's job task: a testset nested in another throws nothing at its end.
+script_codes = [run_script("using Test\n@testset \"$name\" begin\n$body\nend\n") for (name, body) in (("passes", "    @test true"), ("fails", "    @test false"), ("empty", ""))]
+
 @testset "a script suite exits by its tests" begin
-    @test first(run_script("using Test\n@testset \"passes\" begin\n    @test true\nend\n")) == 0
-    @test first(run_script("using Test\n@testset \"fails\" begin\n    @test false\nend\n")) == 1
-    code, printed = run_script("using Test\n@testset \"empty\" begin\nend\n")
-    @test code == 1
-    @test occursin("WARMD-SUITE FAILED: the run recorded no test", printed)
+    @test first.(script_codes) == [0, 1, 1]
+    @test occursin("WARMD-SUITE FAILED: the run recorded no test", last(script_codes[3]))
 end

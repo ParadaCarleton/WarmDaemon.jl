@@ -46,7 +46,7 @@ cgroup_dir()::String = "/sys/fs/cgroup" * last(split(readchomp("/proc/self/cgrou
 
 """
 Give this process normal CPU priority: clear its cgroup's `cpu.idle` and set each thread's nice value to 0. The unit
-starts the daemon at idle CPU weight and the loop at nice 19, for its start. Throws when `RLIMIT_NICE` forbids the renice.
+starts the daemon at idle CPU weight and the loop at nice 19 where `RLIMIT_NICE` allows the renice, for its start. Throws when `RLIMIT_NICE` forbids the renice.
 """
 function normal_priority!()::Nothing
     idle = joinpath(cgroup_dir(), "cpu.idle")

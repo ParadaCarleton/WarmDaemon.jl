@@ -602,6 +602,13 @@ def test_install_leaves_everything_alone_while_a_client_holds_the_lock(tmp_path:
     assert not (tmp_path / "at_restart").exists() and not (Path(env["HOME"]) / ".local" / "share" / "warmd").exists()
 
 
+@pytest.mark.parametrize(("soft", "priority"), [(0, []), (19, []), (20, ["nice", "-n", "19"]), (31, ["nice", "-n", "19"]), (resource.RLIM_INFINITY, ["nice", "-n", "19"])])
+def test_the_loop_starts_at_nice_19_only_where_the_server_can_renice_to_0(monkeypatch: pytest.MonkeyPatch, soft: int, priority: list[str]) -> None:
+    """Regression: on box-mac (RLIMIT_NICE 0) the loop's daemon kept nice 19, and every run printed the priority fault."""
+    monkeypatch.setattr(warmd.resource, "getrlimit", lambda limit: (soft, soft) if limit == resource.RLIMIT_NICE else resource.getrlimit(limit))
+    assert warmd.start_priority() == priority
+
+
 def test_the_loop_restarts_through_its_installed_copy_and_keeps_its_lock(state: Path, tmp_path: Path) -> None:
     """Regression: install replaced the loop, but the running loop kept its old body and crash-looped the daemon."""
     code = tmp_path / "code"
@@ -699,8 +706,9 @@ def test_a_live_run_gets_its_arguments_exactly(live: tuple[Path, Path]) -> None:
 @pytest.mark.parametrize(("args", "code"), [([], 1), (["3"], 3), (["0"], 0)])
 def test_a_live_run_exits_with_its_code(live: tuple[Path, Path], args: list[str], code: int) -> None:
     done = live_client(live, "run", "fail.jl", *args)
-    assert (done.returncode, done.stdout) == (code, "before\n"), done.stderr
-    assert ("asked to fail" in done.stderr) == (code == 1)
+    # The script's stdout and stderr reach the client's stdout in the order the script wrote them.
+    assert (done.returncode, done.stdout.startswith("before\n")) == (code, True), done.stdout + done.stderr
+    assert ("asked to fail" in done.stdout) == (code == 1), done.stdout
 
 
 @JULIA_TESTS
@@ -721,7 +729,7 @@ def test_a_live_suite_rebuilds_a_setup_that_names_a_redefined_type(live: tuple[P
     source.write_text(source.read_text().replace("    x::Int\nend", "    x::Int\n    y::Int\nend\nPoint(x::Int) = Point(x, 0)").replace("abs(point.x)", "abs(point.x) + abs(point.y)"))
     second = live_client(live, "test")
     assert first.returncode == 0 and "WARMD-SKIP 1 of 3 items: TOY_GPU unset: pass --gpu" in first.stdout, first.stdout + first.stderr
-    assert second.returncode == 0 and "rebuilt the cached test modules" in second.stderr and "Points.ORIGIN" in second.stderr, second.stdout + second.stderr
+    assert second.returncode == 0 and "rebuilt the cached test modules" in second.stdout and "Points.ORIGIN" in second.stdout, second.stdout + second.stderr
     assert client(state, repo, "status").stdout.split()[1] == pid, "the daemon restarted"
 
 
@@ -752,9 +760,11 @@ def test_a_live_daemon_restarts_after_edits_revise_cannot_apply(live: tuple[Path
     source = repo / "Toy" / "src" / "Toy.jl"
     good = source.read_text()
     source.write_text(good + "norm2(point::Point) = (\n")
-    broken = live_client(live, "run", "args.jl")
+    try:
+        broken = live_client(live, "run", "args.jl")
+    finally:
+        source.write_text(good)  # later tests share the daemon
     assert broken.returncode == 79 and "Revise could not apply the edits" in broken.stderr and "precompile failed" in broken.stderr, broken.stderr
-    source.write_text(good)
     fixed = live_client(live, "run", "args.jl")
     assert fixed.returncode == 0, fixed.stdout + fixed.stderr
 

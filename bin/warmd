@@ -19,6 +19,7 @@ import fcntl
 import hashlib
 import os
 import re
+import resource
 import socket
 import subprocess
 import sys
@@ -406,9 +407,10 @@ def status() -> int:
 
 
 # Julia code the daemon start runs at idle priority: install and precompile both environments, then this package.
+# `Pkg.precompile()` with no names drops every package's error and exits 0; the errors of named packages throw.
 PRECOMPILE = """using Pkg
 Pkg.activate(ENV["WARMD_CODE"]; io = devnull); Pkg.instantiate()
-Pkg.activate(ENV["WARMD_PROJECT"]; io = devnull); Pkg.instantiate(); Pkg.precompile()
+Pkg.activate(ENV["WARMD_PROJECT"]; io = devnull); Pkg.instantiate(); Pkg.precompile(collect(keys(Pkg.project().dependencies)))
 using WarmDaemon"""
 SERVE = "using WarmDaemon; WarmDaemon.load!(); WarmDaemon.serve()"
 
@@ -483,6 +485,12 @@ def daemon(name: str) -> int:
     return code
 
 
+def start_priority() -> list[str]:
+    """`nice -n 19` for a daemon start whose server may renice itself to 0 after (`RLIMIT_NICE` at least 20), else none."""
+    soft = resource.getrlimit(resource.RLIMIT_NICE)[0]
+    return ["nice", "-n", "19"] if soft == resource.RLIM_INFINITY or soft >= 20 else []
+
+
 def loop(name: str) -> NoReturn:
     """Restart daemon `name` after every exit, through the installed copy, so an install changes the loop at its next restart."""
     home = home_of(name)
@@ -497,7 +505,10 @@ def loop(name: str) -> NoReturn:
         except BlockingIOError:
             die(f"another warmd loop holds {home.loop_lock}", 1)
     # As the unit's CPUWeight=idle: the start takes only CPU that jobs leave free; the server renices itself after.
-    subprocess.run(["nice", "-n", "19", sys.executable, str(CODE / "bin" / "warmd"), "daemon", name], env={**os.environ, "WARMD_SUPERVISED": "1"})
+    # A box whose RLIMIT_NICE forbids that renice starts at normal priority, or every run would keep nice 19.
+    if not (priority := start_priority()):
+        print(f"warmd loop: RLIMIT_NICE {resource.getrlimit(resource.RLIMIT_NICE)[0]} forbids a renice to 0; the daemon starts at normal priority", flush=True)
+    subprocess.run([*priority, sys.executable, str(CODE / "bin" / "warmd"), "daemon", name], env={**os.environ, "WARMD_SUPERVISED": "1"})
     seconds = int(os.environ.get("WARMD_RESTART_SECONDS", 20))
     print(f"warmd daemon exited; restarting in {seconds} s", flush=True)
     time.sleep(seconds)
