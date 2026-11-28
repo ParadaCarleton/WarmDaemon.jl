@@ -463,6 +463,18 @@ def test_a_script_joins_the_file_list_once(tmp_path: Path, monkeypatch: pytest.M
     assert warmd.script_request("x.jl", files) == ("x.jl", want)
 
 
+@pytest.mark.parametrize("command", [["run", SCRIPT], ["test"], ["stop"]])
+def test_the_client_names_a_read_only_state_directory(state: Path, tmp_path: Path, command: list[str]) -> None:
+    """Regression: a job sandbox mounted the state directory read-only, and the client died in a traceback."""
+    (state / "toy").mkdir()
+    (state / "toy").chmod(0o555)
+    try:
+        done = client(state, make_repo(tmp_path), *command)
+    finally:
+        (state / "toy").chmod(0o755)
+    assert done.returncode == 74 and "is read-only here" in done.stderr and "Traceback" not in done.stderr, done.stderr
+
+
 def test_the_client_refuses_a_job_directory_without_the_copied_file_list(state: Path, tmp_path: Path) -> None:
     repo = make_repo(tmp_path)
     (repo / ".boxrun-files").unlink()

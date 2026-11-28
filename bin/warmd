@@ -11,7 +11,7 @@
 Call `run`, `test`, `stop` and `status` from the root of a boxrun job directory that holds a warmd.toml. The client copies
 the files that `.boxrun-files` lists into the daemon's tree, restarts the daemon when a hashed file or the installed warmd
 changed, and streams the run's output. The first run after a start compiles what it calls; later runs reuse it.
-Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 70 daemon lost; 73 wait timed out; 76 daemon busy;
+Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 70 daemon lost; 73 wait timed out; 74 read-only state; 76 daemon busy;
 77 revision failed twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start; 80 an unsupervised
 daemon needs a restart.
 """
@@ -144,6 +144,19 @@ class Home:
 
 def home_of(name: str) -> Home:
     return Home(STATE / name)
+
+
+def writable_home(name: str) -> Home:
+    """The state directory of daemon `name`, created; exit 74 where it is read-only."""
+    home = home_of(name)
+    try:
+        home.root.mkdir(parents=True, exist_ok=True)
+    except OSError as problem:
+        die(f"cannot create {home.root}: {problem.strerror}", 74)
+    if not os.access(home.root, os.W_OK):
+        # boxrun binds a home path writable only when it exists at job start.
+        die(f"{home.root} is read-only here; a sandbox that started before {STATE} existed mounts it read-only; rerun the job", 74)
+    return home
 
 
 @dataclass(frozen=True)
@@ -354,8 +367,7 @@ def run(kind: str, script: str, args: list[str]) -> int:
     files = copied_files()
     if kind == "run":
         script, files = script_request(script, files)
-    home = home_of(config.name)
-    home.root.mkdir(parents=True, exist_ok=True)
+    home = writable_home(config.name)
     lock = take_lock(home.lock, "another warmd client")
     # A daemon starting on another tree holds the sync lock; stop it before the sync waits on it.
     if (found := read_status(home)) and (reason := mismatch(found, tree_hash(Path.cwd(), config))):
@@ -386,8 +398,7 @@ def run(kind: str, script: str, args: list[str]) -> int:
 
 def stop() -> int:
     """End the daemon of the repository at the cwd; refuse with 76 while a client runs a job."""
-    home = home_of(config_or_exit(Path.cwd()).name)
-    home.root.mkdir(parents=True, exist_ok=True)
+    home = writable_home(config_or_exit(Path.cwd()).name)
     with open(home.lock, "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -445,8 +456,7 @@ def daemon(name: str) -> int:
     """Start daemon `name` on its tree and return the server's exit code. A start that fails before it serves leaves its
     reason in the fault file, stamped with the time it began, and exits 2."""
     started = time.time()
-    home = home_of(name)
-    home.root.mkdir(parents=True, exist_ok=True)
+    home = writable_home(name)
     for path in (home.fault, home.sock, home.status):
         path.unlink(missing_ok=True)
 
@@ -505,8 +515,7 @@ def start_priority() -> list[str]:
 
 def loop(name: str) -> NoReturn:
     """Restart daemon `name` after every exit, through the installed copy, so an install changes the loop at its next restart."""
-    home = home_of(name)
-    home.root.mkdir(parents=True, exist_ok=True)
+    home = writable_home(name)
     inherited = int(os.environ.get("WARMD_LOOP_FD", "-1"))
     if inherited >= 0 and home.loop_lock.exists() and os.path.samestat(os.fstat(inherited), home.loop_lock.stat()):
         fd = inherited

@@ -42,6 +42,7 @@ sequenceDiagram
 Run `install.sh BOX REPO` from a checkout of this repository.
 REPO is a jj workspace whose root holds a `warmd.toml`.
 The script refuses while a client holds the daemon's lock.
+Install on a box before a boxrun job that runs warmd starts there: boxrun binds `~/.local/state/warmd` writable only when it exists at job start.
 
 - Code goes to `~/.local/share/warmd`. The client link goes to `~/.local/bin/warmd`.
 - State goes to `~/.local/state/warmd/NAME`: tree, socket, status, fault and lock files.
