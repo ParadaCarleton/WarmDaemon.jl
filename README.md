@@ -83,6 +83,7 @@ warmd status
 ## Restarts
 
 - A start fails when the tree's package, a preload package or an extension fails to load. The waiting client exits 79 and names it.
+- A run that leaves an extension failed to load fails and names it. The next run restarts the daemon cold.
 - The gate queues each tracked file whose inode, mtime or size changed since the last gate stamped it. It stamps before Revise reads and does not wait for Revise's file watcher.
 - A change to a hashed file or to the installed warmd restarts the daemon before the run.
 - Edits that Revise cannot apply restart the daemon cold. The client retries once.

@@ -1,4 +1,4 @@
-using WarmDaemon: stale_references, failed_extensions
+using WarmDaemon: stale_references
 
 module Toy
 module Cause
@@ -79,16 +79,4 @@ end
 @testset "union alias replacing a struct" begin
     Core.eval(Rich.Cause, :(const T = Union{Int, Nothing}))
     @test any(contains("binding Main.Rich.Default"), Base.invokelatest(stale_references, [Rich]))
-end
-
-@testset "failed extensions" begin
-    extension = Base.ExtensionId(Base.PkgId(Base.UUID(1), "FailedExt"), Base.PkgId(Test), 1, 0)
-    @test isempty(failed_extensions([Test]))
-    @lock Base.require_lock push!(Base.EXT_DORMITORY_FAILED, extension)
-    try
-        @test failed_extensions([Test]) == ["FailedExt"]
-        @test isempty(failed_extensions([Base]))
-    finally
-        @lock Base.require_lock filter!(entry -> entry !== extension, Base.EXT_DORMITORY_FAILED)
-    end
 end

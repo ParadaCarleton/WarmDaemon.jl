@@ -9,10 +9,10 @@ function tree_modules(tree::AbstractString)::Vector{Module}
     return [mod for mod in values(Base.loaded_modules) if (source = pathof(mod)) !== nothing && startswith(source, tree)]
 end
 
-"""Names of the extensions of `parents` that failed to load. Base never retries them, so a fixed one stays unloaded."""
-function failed_extensions(parents::Vector{Module})::Vector{String}
-    ids = Set(Base.PkgId(parent) for parent in parents)
-    return @lock Base.require_lock [extension.id.name for extension in Base.EXT_DORMITORY_FAILED if extension.parentid in ids]
+"""A problem line for each extension that failed to load. Base logs the error, goes on without it, and never retries it."""
+function extension_problems()::Vector{String}
+    failed = @lock Base.require_lock copy(Base.EXT_DORMITORY_FAILED)
+    return ["extension $(extension.id.name) of $(extension.parentid.name) failed to load; the daemon log has the error" for extension in failed]
 end
 
 """Whether `mod` is still the module its parent binds under its name; top-level and `Main` children always are."""

@@ -925,6 +925,32 @@ def test_a_live_start_that_fails_to_load_a_package_or_an_extension_fails_the_wai
 
 
 @JULIA_TESTS
+def test_a_live_run_that_leaves_an_extension_failed_fails_and_the_next_run_starts_cold(tmp_path: Path) -> None:
+    """Regression: an extension that a run's load triggered failed only into the daemon log, as MooncakeCUDAExt can.
+    Its parent lives outside the tree, so the gate must check every package's extensions."""
+    repo, outside = tmp_path / "repo", tmp_path / "Outside"
+    trigger = 'Trigger = "3c9e7a5d-1b2f-4d6e-8a0c-5e7f9b1d3a2c"\n'
+    (outside / "src").mkdir(parents=True)
+    (outside / "ext").mkdir()
+    (outside / "Project.toml").write_text('name = "Outside"\nuuid = "6a2d8f4b-9c1e-4b3a-a5d7-2e4f6a8c0b1d"\nversion = "0.1.0"\n\n[weakdeps]\n'
+                                          + trigger + '\n[extensions]\nOutsideTriggerExt = "Trigger"\n')
+    (outside / "src" / "Outside.jl").write_text("module Outside\nend\n")
+    (outside / "ext" / "OutsideTriggerExt.jl").write_text('module OutsideTriggerExt\nusing Outside, Trigger\n__init__() = error("broken extension")\nend\n')
+    test_project = ('[deps]\nOutside = "6a2d8f4b-9c1e-4b3a-a5d7-2e4f6a8c0b1d"\n' + trigger + LIVE_FILES["Toy/test/Project.toml"].removeprefix("[deps]\n")
+                    + f'Outside = {{path = "{outside}"}}\nTrigger = {{path = "../../Trigger"}}\n')
+    files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/") or name == "args.jl"},
+             "Toy/test/Project.toml": test_project, "Trigger/Project.toml": 'name = "Trigger"\nuuid = "3c9e7a5d-1b2f-4d6e-8a0c-5e7f9b1d3a2c"\nversion = "0.1.0"\n',
+             "Trigger/src/Trigger.jl": "module Trigger\nend\n", "trigger.jl": 'using Outside, Trigger\nprintln("loaded")\n'}
+    with own_daemon(repo, files, LIVE_CONFIG) as state:
+        runs = [live_client((state, repo), "run", script) for script in ("trigger.jl", "args.jl")]
+        log = (state / "loop.log").read_text()[-4000:]
+    every = "".join(run.stdout + run.stderr for run in runs) + log
+    assert [run.returncode for run in runs] == [1, 0], every
+    assert "loaded" in runs[0].stdout and "warmd: the run fails: extension OutsideTriggerExt of Outside failed to load" in runs[0].stdout + runs[0].stderr, every
+    assert "A cold start loads each failed extension again" in runs[1].stderr, every
+
+
+@JULIA_TESTS
 def test_a_live_run_writes_a_relative_output_into_the_job_directory(live: tuple[Path, Path]) -> None:
     """Regression: warmd ran scripts in its tree, so a relative output path wrote into home."""
     state, repo = live

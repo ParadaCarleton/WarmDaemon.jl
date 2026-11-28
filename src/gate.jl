@@ -66,8 +66,8 @@ function revise_gate(tree::AbstractString)::Verdict
     # launch methods with `if !@isdefined(name)`, so the file coming back would not restore them.
     dropped_files = setdiff(sources, filter(isfile, loaded_sources(tree)))
     isempty(dropped_files) || return keep("Source files left the package; one added back would lose guarded methods:\n" * join(sort!(dropped_files), "\n"))
-    failed = failed_extensions(tree_modules(tree))
-    isempty(failed) || return keep("Extensions failed to load; a cold start loads them again (the daemon log has the error): " * join(failed, ", "))
+    failed = extension_problems()
+    isempty(failed) || return keep("A cold start loads each failed extension again, or fails:\n" * join(failed, "\n"))
     Base.get_world_counter() == world && return (; restart = nothing, dropped = String[])  # the scan takes seconds; stale types arise only from a redefinition
     scan(roots::Vector{Module})::Union{Vector{String}, String} = try
         Base.invokelatest(stale_references, roots)

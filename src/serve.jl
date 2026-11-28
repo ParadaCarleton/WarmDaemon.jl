@@ -16,12 +16,6 @@ function preload(envs::Vector{String}, skipped::Vector{String})::Vector{String}
     return problems
 end
 
-"""A problem line for each extension that failed to load. Base logs the error, goes on without it, and never retries it."""
-function extension_problems()::Vector{String}
-    failed = @lock Base.require_lock copy(Base.EXT_DORMITORY_FAILED)
-    return ["extension $(extension.id.name) of $(extension.parentid.name) failed to load; the daemon log has the error" for extension in failed]
-end
-
 """Fail the start unless `problems` is empty: write them to `problem_file`, which the start's fault quotes, and throw."""
 function refuse_start(problems::Vector{String}, problem_file::AbstractString)::Nothing
     isempty(problems) && return nothing

@@ -81,7 +81,7 @@ end
 """
 Serve one request from the wrapper that DaemonMode runs in `script_module`; return its exit code. Revise first: a
 failure sends `REVISE_MARK` and exits for a cold restart. The job runs on a default thread with the client's environment;
-memory goes back to the OS before DaemonMode sends the exit code.
+memory goes back to the OS before DaemonMode sends the exit code. A job that leaves an extension failed fails.
 """
 function run_request(script_module::Module, args::Vector{String})::Int
     request = parse_request(args)
@@ -97,7 +97,7 @@ function run_request(script_module::Module, args::Vector{String})::Int
     # DaemonMode points stdout at the client's socket for the run.
     client = stdout
     client isa Base.LibuvStream || error("warmd: stdout is a $(typeof(client)), not the client's socket")
-    saved, program = copy(ENV), Base.PROGRAM_FILE
+    saved, program, failed_before = copy(ENV), Base.PROGRAM_FILE, extension_problems()
     code = try
         merge!(ENV, request.environment)
         set_arguments!(script_module, request.args)
@@ -111,6 +111,10 @@ function run_request(script_module::Module, args::Vector{String})::Int
         merge!(ENV, saved)
         release_memory()
     end
+    # A package the job loaded triggered the extension, so the job ran without it; the next gate restarts the daemon.
+    failed = setdiff(extension_problems(), failed_before)
+    foreach(problem -> println(stderr, "warmd: the run fails: ", problem), failed)
+    isempty(failed) || code != 0 || (code = 1)
     flush(stdout)
     flush(stderr)
     return code
