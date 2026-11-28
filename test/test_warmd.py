@@ -408,6 +408,86 @@ def test_the_client_retries_once_after_a_failed_revision_then_gives_up(state: Pa
     assert done.returncode == 77 and len(requests) == 2 and "twice" in done.stderr, done.stderr
 
 
+def listen_at(path: Path) -> socket.socket:
+    """A listening socket at `path` that accepts nothing until asked."""
+    listener = socket.socket(socket.AF_UNIX)
+    listener.bind(str(path))
+    listener.listen()
+    return listener
+
+
+def listen(state: Path) -> socket.socket:
+    """The listening socket of a fake daemon at `state`."""
+    return listen_at(state / "toy" / "sock")
+
+
+def drop_one_run(listener: socket.socket, state: Path, reply: bytes, exiting: subprocess.Popen[bytes] | None = None,
+                 read_run: bool = False) -> None:
+    """A fake daemon's last connection: it sends `reply` and closes. The client reads a reset, or an end of the reply when
+    the daemon read the run first. The `exiting` daemon process ends first, as a daemon that exits for a restart does."""
+    while True:
+        conn, _ = listener.accept()
+        with conn:
+            if not conn.recv(1, socket.MSG_PEEK):
+                continue  # a status check's empty connection
+            received = b""
+            while read_run and received.count(b"\n") < 4:
+                received += conn.recv(65536)
+            conn.sendall(reply)
+            if exiting:
+                exiting.kill()
+                exiting.wait()
+            break
+    listener.close()
+    (state / "toy" / "sock").unlink()
+
+
+def test_a_run_reaches_no_daemon_that_is_gone_or_drops_it_while_the_client_sends(state: Path) -> None:
+    """A socket file with no daemon, a socket that refuses, and a daemon that exits during the send each count as gone."""
+    home = warmd.Home(state)
+    assert warmd.deliver(home, b"run") is None
+    with socket.socket(socket.AF_UNIX) as refusing:
+        refusing.bind(str(home.sock))
+        assert warmd.deliver(home, b"run") is None
+    home.sock.unlink()
+    listener = listen_at(home.sock)
+    threading.Timer(0.5, listener.close).start()  # closes while the send waits on the full socket buffer
+    assert warmd.deliver(home, b"x" * 50_000_000) is None
+
+
+@pytest.mark.parametrize("read_run", [False, True])
+def test_the_client_sends_the_run_again_when_the_daemon_exited_before_it_took_the_run(state: Path, tmp_path: Path, read_run: bool) -> None:
+    """Regression: a run sent as the daemon exited for a restart got a reset connection, and its job died."""
+    repo = make_repo(tmp_path)
+    exiting = subprocess.Popen(["sleep", "60"])
+    write_status(state, repo_hash(repo), 6, pid=exiting.pid)
+    listener, requests, servers = listen(state), [], []
+
+    def restart() -> None:
+        drop_one_run(listener, state, b"", exiting, read_run)
+        servers.append(serve(state, 6, repo_hash(repo), requests))
+
+    threading.Thread(target=restart).start()
+    done = client(state, repo, "run", SCRIPT, OMP_NUM_THREADS="6", WARMD_WAIT_SECONDS="30")
+    servers[0].close()
+    assert (done.returncode, done.stdout, len(requests)) == (0, "hi\n", 1) and "exited before it took the run" in done.stderr, done.stderr
+
+
+@pytest.mark.parametrize(("reply", "stdout", "message"), [
+    (b"", "", "kept running"),
+    (b"\x1eWARMD-ACK\npartial", "partial", "before the exit code"),
+])
+def test_the_client_sends_no_run_again_to_a_live_daemon_or_after_the_run_started(state: Path, tmp_path: Path, reply: bytes, stdout: str,
+                                                                                message: str) -> None:
+    """A reset from a daemon that keeps running, or after the daemon acknowledged the run, fails the run at once."""
+    repo = make_repo(tmp_path)
+    write_status(state, repo_hash(repo), 6)
+    listener = listen(state)
+    threading.Thread(target=drop_one_run, args=(listener, state, reply)).start()
+    done = client(state, repo, "run", SCRIPT, OMP_NUM_THREADS="6", WARMD_WAIT_SECONDS="30")
+    assert (done.returncode, done.stdout) == (70, stdout) and message in done.stderr and "Traceback" not in done.stderr, done.stderr
+
+
 @pytest.mark.parametrize(("reply", "code", "stdout"), [
     (b"\x1eWARMD-ACK\nout\nDaemonMode::end_er:3\n", 3, "out\n"),
     (b"\x1eWARMD-ACK\nout\nDaemonMode::end_er\n", 1, "out\n"),

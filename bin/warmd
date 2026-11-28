@@ -16,6 +16,7 @@ Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 70 daem
 77 revision failed twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start; 80 an unsupervised
 daemon needs a restart.
 """
+import contextlib
 import fcntl
 import hashlib
 import os
@@ -339,10 +340,16 @@ def token_start(held: bytes) -> int:
 
 
 def stream(sock: socket.socket) -> int | str:
-    """Copy the run's output to stdout; return its exit code, or why the reply ended without one."""
+    """Copy the run's output to stdout; return its exit code, or why the reply ended without one. "GONE": the connection
+    ended before the daemon acknowledged the run, so the run never started."""
     sock.settimeout(None)
     reader = sock.makefile("rb", buffering=0)
-    first = reader.readline()
+    try:
+        first = reader.readline()
+    except ConnectionResetError:  # a daemon that exits resets the connections it has not read
+        return "GONE"
+    if not first:
+        return "GONE"
     if first != ACK_MARK:
         rest = reader.read().decode(errors="replace")
         if first == REVISE_MARK:
@@ -351,16 +358,60 @@ def stream(sock: socket.socket) -> int | str:
         print(first.decode(errors="replace") + rest, end="", file=sys.stderr)
         return "the daemon answered without warmd's mark; its wrapper or DaemonMode differ from this client"
     held = b""
-    while chunk := reader.read(65536):
-        held += chunk
-        cut = token_start(held)
-        sys.stdout.buffer.write(held[:cut])
-        sys.stdout.buffer.flush()
-        held = held[cut:]
+    with contextlib.suppress(ConnectionResetError):  # a daemon that died mid-run sends no exit code, reported below
+        while chunk := reader.read(65536):
+            held += chunk
+            cut = token_start(held)
+            sys.stdout.buffer.write(held[:cut])
+            sys.stdout.buffer.flush()
+            held = held[cut:]
     if not (token := FINAL_TOKEN.fullmatch(held)):
         sys.stdout.buffer.write(held)
         return "the daemon closed the connection before the exit code"
     return 0 if token[1] == b"ok" else int(token[2] or 1)
+
+
+def exited(pid: int, seconds: float) -> bool:
+    """Whether process `pid` is gone within `seconds`."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return True
+        time.sleep(0.1)
+    return False
+
+
+def deliver(home: Home, request: bytes) -> socket.socket | None:
+    """A connection to the daemon that carries `request`, or None when the daemon was gone or dropped the connection."""
+    try:
+        sock = connect(home, timeout=60)
+    except (ConnectionRefusedError, FileNotFoundError):
+        return None
+    try:
+        sock.sendall(request)
+    except (BrokenPipeError, ConnectionResetError):
+        sock.close()
+        return None
+    return sock
+
+
+def send_run(home: Home, found: Status, kind: str, script: str, args: list[str]) -> int | str:
+    """Send the run to the daemon `found` and stream the reply (see `stream`). "GONE" only when that daemon exited, as for
+    a restart, before it took the run."""
+    if (sock := deliver(home, request_bytes(Path.cwd(), found.wrapper, kind, script, args))) is None:
+        outcome: int | str = "GONE"
+    else:
+        with sock:
+            outcome = stream(sock)
+    if outcome == "GONE" and not exited(found.pid, 5):
+        return f"the daemon (pid {found.pid}) closed the connection before it took the run, and kept running"
+    return outcome
+
+
+# Outcomes after which the client waits for the next daemon and sends the run once more.
+RETRIED = {"REVISE": "Revise could not apply the edits", "GONE": "the daemon exited before it took the run"}
 
 
 def run(kind: str, script: str, args: list[str]) -> int:
@@ -384,22 +435,18 @@ def run(kind: str, script: str, args: list[str]) -> int:
     want = tree_hash(home.tree, config)
     found = wait_for_daemon(home, want)
     require_matching_threads(found.threads)
-    for attempt in (1, 2):
-        with connect(home, timeout=60) as sock:
-            sock.sendall(request_bytes(Path.cwd(), found.wrapper, kind, script, args))
-            outcome = stream(sock)
-        if isinstance(outcome, int):
-            return outcome
-        if outcome == "REVISE" and attempt == 1:
-            # The daemon exits after its REVISE reply; only its unit or loop starts the next one.
-            require_supervised(found, home, "Revise could not apply the edits")
-            print("warmd: Revise could not apply the edits; restarting the daemon", file=sys.stderr, flush=True)
-            found = wait_for_daemon(home, want, not_pid=found.pid)
-            continue
-        print(f"warmd: {'Revise could not apply the edits twice' if outcome == 'REVISE' else outcome}", file=sys.stderr)
-        return 77 if outcome == "REVISE" else 70
+    retried: set[str] = set()
+    while (outcome := send_run(home, found, kind, script, args)) in RETRIED and outcome not in retried:
+        retried.add(outcome)
+        # The daemon exits after its REVISE reply, or was exiting when the run came; only its unit or loop starts the next.
+        require_supervised(found, home, RETRIED[outcome])
+        print(f"warmd: {RETRIED[outcome]}; waiting for the next daemon", file=sys.stderr, flush=True)
+        found = wait_for_daemon(home, want, not_pid=found.pid)
     lock.close()
-    return 70
+    if isinstance(outcome, int):
+        return outcome
+    print(f"warmd: {RETRIED[outcome] + ' twice' if outcome in RETRIED else outcome}", file=sys.stderr)
+    return 77 if outcome == "REVISE" else 70
 
 
 def stop() -> int:
