@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """warmd: run scripts and test suites in a warm Julia daemon, one daemon per repository.
 
-  warmd run SCRIPT [ARGS...]     run SCRIPT, a path from the repository root, in the daemon
+  warmd run SCRIPT [ARGS...]     run SCRIPT in the daemon, from its tree copy; the job directory stays the working directory
   warmd test [--gpu] [FILES...]  run the repository's suite, or the named test files, in the daemon
   warmd stop                     end the daemon unless a client runs a job (exit 76); its unit or loop restarts it
   warmd status                   print the daemon's status
@@ -10,7 +10,8 @@
 
 Call `run`, `test`, `stop` and `status` from the root of a boxrun job directory that holds a warmd.toml. The client copies
 the files that `.boxrun-files` lists into the daemon's tree, restarts the daemon when a hashed file or the installed warmd
-changed, and streams the run's output. The first run after a start compiles what it calls; later runs reuse it.
+changed, and streams the run's output. Runs and suites work in the job directory, so a relative output path lands there;
+scripts and test files load from the daemon's tree. The first run after a start compiles what it calls; later runs reuse it.
 Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 70 daemon lost; 73 wait timed out; 74 read-only state; 76 daemon busy;
 77 revision failed twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start; 80 an unsupervised
 daemon needs a restart.
@@ -317,11 +318,11 @@ def quote_arguments(args: list[str]) -> str:
     return " ".join(map(quote, args))
 
 
-def request_bytes(tree: Path, wrapper: str, kind: str, script: str, args: list[str]) -> bytes:
-    """A DaemonMode runfile request: the wrapper runs in `tree` with the protocol, kind, environment, script and arguments."""
+def request_bytes(directory: Path, wrapper: str, kind: str, script: str, args: list[str]) -> bytes:
+    """A DaemonMode runfile request: the wrapper runs in `directory` with the protocol, kind, environment, script and arguments."""
     environment = [f"{key}={value}" for key, value in os.environ.items() if key not in SKIPPED_ENV]
     fields_ = [PROTOCOL, kind, str(len(environment)), *environment, script, *args]
-    return f"DaemonMode::runfile\n{tree}\n{wrapper}\n{quote_arguments(fields_)}\n".encode("utf-8", "surrogateescape")
+    return f"DaemonMode::runfile\n{directory}\n{wrapper}\n{quote_arguments(fields_)}\n".encode("utf-8", "surrogateescape")
 
 
 def token_start(held: bytes) -> int:
@@ -380,7 +381,7 @@ def run(kind: str, script: str, args: list[str]) -> int:
     require_matching_threads(found.threads)
     for attempt in (1, 2):
         with connect(home, timeout=60) as sock:
-            sock.sendall(request_bytes(home.tree, found.wrapper, kind, script, args))
+            sock.sendall(request_bytes(Path.cwd(), found.wrapper, kind, script, args))
             outcome = stream(sock)
         if isinstance(outcome, int):
             return outcome

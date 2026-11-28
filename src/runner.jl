@@ -355,11 +355,11 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     return (; passed, cpu_use, warm)
 end
 
-"""Test and setup files under `suite.dir`, as paths from the tree root (the cwd of a run), sorted."""
+"""Test and setup files under `suite.dir`, as absolute paths in the tree, sorted. The cwd is the job directory."""
 function suite_files(suite::ItemSuite)::Vector{String}
     found = String[]
     for (root, _, names) in walkdir(suite.dir), name in names
-        any(suffix -> endswith(name, suffix), [suite.test_suffixes; suite.setup_suffixes]) && push!(found, relpath(joinpath(root, name)))
+        any(suffix -> endswith(name, suffix), [suite.test_suffixes; suite.setup_suffixes]) && push!(found, joinpath(root, name))
     end
     return sort!(found)
 end
@@ -371,7 +371,7 @@ not gated, since the daemon should warm itself before it serves.
 """
 function run_tests(suite::ItemSuite, names::Vector{String}, ::Module)::Int
     all_files = suite_files(suite)
-    files = isempty(names) ? filter(file -> any(suffix -> endswith(file, suffix), suite.test_suffixes), all_files) : names
+    files = isempty(names) ? filter(file -> any(suffix -> endswith(file, suffix), suite.test_suffixes), all_files) : joinpath.(SETTINGS[].tree, names)
     outcome = run_suite(files; setup_files = all_files, suite, SETTINGS[].gpu_packages)
     floor = suite.cpu_use_floor
     gated = isempty(names) && outcome.warm && !isnothing(floor)

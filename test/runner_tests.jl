@@ -226,3 +226,12 @@ script_codes = [run_script("using Test\n@testset \"$name\" begin\n$body\nend\n")
     @test first.(script_codes) == [0, 1, 1]
     @test occursin("WARMD-SUITE FAILED: the run recorded no test", last(script_codes[3]))
 end
+
+@testset "suite files are absolute paths in the tree, so a run in the job directory finds them" begin
+    mkpath(joinpath(TREE, "sub"))
+    foreach(name -> write(joinpath(TREE, "sub", name), ""), ("x_tests.jl", "s_testsetup.jl", "notes.jl"))
+    found = cd(() -> W.suite_files(W.SETTINGS[].suite), mktempdir())
+    @test all(isabspath, found) && all(isfile, found)
+    @test joinpath(TREE, "sub", "x_tests.jl") in found && joinpath(TREE, "sub", "s_testsetup.jl") in found
+    @test joinpath(TREE, "sub", "notes.jl") ∉ found
+end

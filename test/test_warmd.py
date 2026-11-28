@@ -291,8 +291,9 @@ def test_the_client_runs_the_script_with_its_arguments_and_environment(state: Pa
     done = client(state, repo, "run", SCRIPT, "a b", "", OMP_NUM_THREADS="6", WARMD_PROBE='x"y')
     server.close()
     assert done.returncode == 0 and done.stdout == "hi\n", done.stderr
-    tree, wrapper, _ = requests[0]
-    assert tree == str(state / "toy" / "tree") and wrapper == "/warmd/wrapper.jl"
+    directory, wrapper, _ = requests[0]
+    # The run works in the job directory; the daemon reads the script from its tree.
+    assert directory == str(repo.resolve()) and wrapper == "/warmd/wrapper.jl"
     fields = arguments(requests[0])
     count = int(fields[2])
     assert fields[:2] == ["warmd-1", "run"] and r'WARMD_PROBE=x\"y' in fields[3:3 + count]
@@ -697,6 +698,7 @@ LIVE_FILES = {
     "args.jl": 'println("ARGS ", join(bytes2hex.(codeunits.(ARGS)), ","), " ", basename(PROGRAM_FILE))\n',
     "fail.jl": 'println("before")\nlength(ARGS) > 0 ? exit(parse(Int, ARGS[1])) : error("asked to fail")\n',
     "modify.jl": 'ENV["WARMD_LEAK"] = "leaked"\ndelete!(ENV, "WARMD_TREE")\nempty!(ARGS)\n',
+    "write.jl": 'write("relative_output.txt", "out")\n',
     "check.jl": 'println("ENV-CHECK ", get(ENV, "WARMD_LEAK", "absent"), " ", haskey(ENV, "WARMD_TREE"), " ", get(ENV, "WARMD_FIRST", "absent"))\n',
 }
 
@@ -731,6 +733,15 @@ def live_client(live: tuple[Path, Path], *args: str, **env: str) -> subprocess.C
 
 
 ARGUMENTS = ["a b", "", 'c"d', "e\\f", "it's", '\\"', "line\nbreak", "cr\rx", "tab\tx", "\u00fcn\u00ef", "''", '""', " lead", "trail ", "\\n"]
+
+
+@JULIA_TESTS
+def test_a_live_run_writes_a_relative_output_into_the_job_directory(live: tuple[Path, Path]) -> None:
+    """Regression: warmd ran scripts in its tree, so a relative output path wrote into home."""
+    state, repo = live
+    done = live_client(live, "run", "write.jl")
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (repo / "relative_output.txt").read_text() == "out" and not (state / "toy" / "tree" / "relative_output.txt").exists()
 
 
 @JULIA_TESTS

@@ -44,10 +44,13 @@ function job_exit_code(job::Task)::Int
     end
 end
 
-"""Run `request` in `script_module`: the script, or the tree's suite. Returns the exit code."""
+"""
+Run `request` in `script_module`: the script (a path from the tree root, or absolute), or the tree's suite. The cwd is
+the client's job directory. Returns the exit code.
+"""
 function perform(request::Request, script_module::Module)::Int
     request.kind === :test && return run_tests(SETTINGS[].suite, request.args, script_module)
-    script = abspath(request.script)
+    script = joinpath(SETTINGS[].tree, request.script)
     isfile(script) || (println(stderr, "warmd: no script $script"); return 66)
     Core.eval(Base, :(PROGRAM_FILE = $script))
     Base.include(script_module, script)
