@@ -64,7 +64,7 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 | `test.mode` | `testitems` (needs `dir`) or `script` (needs `entry`) |
 | `test.dir` | Directory of `@testitem` files, from `package` |
 | `test.entry` | Script that runs the suite, from `package` |
-| `test.gpu_env` | Optional variable that `warmd test --gpu` sets |
+| `test.gpu_env` | Optional variable that `warmd test --gpu` sets to 1; `warmd test` refuses any other value |
 | `test.cpu_use_floor` | Optional least CPU use of a warm whole-suite run |
 | `test.test_suffixes`, `test.setup_suffixes` | Optional file suffixes of test and setup files |
 

@@ -319,6 +319,13 @@ def test_gpu_runs_need_a_gpu_variable(state: Path, tmp_path: Path) -> None:
     assert done.returncode == 64 and "gpu_env" in done.stderr
 
 
+@pytest.mark.parametrize("setting", ["0", "", "yes"])
+def test_the_client_refuses_a_gpu_variable_other_than_1(state: Path, tmp_path: Path, setting: str) -> None:
+    """Regression: a GPU item's skip tests only whether the variable is set, so TOY_GPU=0 ran the GPU items."""
+    done = client(state, make_repo(tmp_path), "test", "test/a_tests.jl", TOY_GPU=setting)
+    assert done.returncode == 64 and f"TOY_GPU={setting}: GPU items run whenever it is set" in done.stderr, done.stderr
+
+
 def test_the_client_syncs_only_after_the_daemon_releases_the_sync_lock(state: Path, tmp_path: Path) -> None:
     """The daemon holds the sync lock while its start reads the tree; a sync under it would mix two revisions."""
     repo = make_repo(tmp_path)

@@ -551,9 +551,12 @@ def main(argv: list[str]) -> int:
     if command == "run" and rest:
         return run("run", rest[0], rest[1:])
     if command == "test":
+        gpu_env = config_or_exit(Path.cwd()).gpu_env
         if "--gpu" in rest:
-            gpu_env = config_or_exit(Path.cwd()).gpu_env or die(f"--gpu needs test.gpu_env in {CONFIG_FILE}", 64)
-            os.environ[gpu_env] = "1"
+            os.environ[gpu_env or die(f"--gpu needs test.gpu_env in {CONFIG_FILE}", 64)] = "1"
+        # A GPU item's skip tests only whether the variable is set, so "0" would run it.
+        if gpu_env and os.environ.get(gpu_env, "1") != "1":
+            die(f"{gpu_env}={os.environ[gpu_env]}: GPU items run whenever it is set; unset it, or pass --gpu", 64)
         return run("test", "", [name for name in rest if name != "--gpu"])
     if command in ("stop", "status") and not rest:
         return stop() if command == "stop" else status()
