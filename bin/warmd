@@ -1,0 +1,528 @@
+#!/usr/bin/env python3
+"""warmd: run scripts and test suites in a warm Julia daemon, one daemon per repository.
+
+  warmd run SCRIPT [ARGS...]     run SCRIPT, a path from the repository root, in the daemon
+  warmd test [--gpu] [FILES...]  run the repository's suite, or the named test files, in the daemon
+  warmd stop                     end the daemon unless a client runs a job (exit 76); its unit or loop restarts it
+  warmd status                   print the daemon's status
+  warmd daemon NAME              start daemon NAME on every core (its systemd unit and loop call this)
+  warmd loop NAME                restart daemon NAME after every exit, on boxes without systemd
+
+Call `run`, `test`, `stop` and `status` from the root of a boxrun job directory that holds a warmd.toml. The client copies
+the files that `.boxrun-files` lists into the daemon's tree, restarts the daemon when a hashed file or the installed warmd
+changed, and streams the run's output. The first run after a start compiles what it calls; later runs reuse it.
+Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 70 daemon lost; 73 wait timed out; 76 daemon busy;
+77 revision failed twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start; 80 an unsupervised
+daemon needs a restart.
+"""
+import fcntl
+import hashlib
+import os
+import re
+import socket
+import subprocess
+import sys
+import time
+import tomllib
+from dataclasses import dataclass, fields
+from pathlib import Path
+from typing import IO, NoReturn
+
+CODE = Path(__file__).resolve().parent.parent
+STATE = Path(os.environ.get("WARMD_STATE", Path.home() / ".local" / "state" / "warmd"))
+CONFIG_FILE, COPIED_LIST = "warmd.toml", ".boxrun-files"
+WAIT_SECONDS = int(os.environ.get("WARMD_WAIT_SECONDS", 7200))
+SKIPPED_ENV = {"JULIA_LOAD_PATH", "JULIA_PROJECT", "JULIA_DEPOT_PATH", "PWD", "OLDPWD", "_", "SHLVL"}
+# Request protocol and reply marks; src/request.jl defines the same.
+PROTOCOL, ACK_MARK, REVISE_MARK = "warmd-1", b"\x1eWARMD-ACK\n", b"\x1eWARMD-REVISE\n"
+END = b"DaemonMode::end_"
+FINAL_TOKEN = re.compile(rb"DaemonMode::end_(ok|er)(?::(-?\d+))?\n")
+TOKEN_TAIL = re.compile(rb"(?:o|ok\n?|e|er(?::-?\d*)?\n?)?")
+NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
+
+
+def die(message: str, code: int) -> NoReturn:
+    print(f"warmd: {message}", file=sys.stderr, flush=True)
+    sys.exit(code)
+
+
+@dataclass(frozen=True)
+class Config:
+    """The settings of warmd.toml that the client and the daemon start read; src/settings.jl reads the rest."""
+    name: str
+    package: str
+    project: str
+    julia: str | None
+    hashed: tuple[str, ...]
+    preload: tuple[str, ...]
+    gpu_env: str | None
+
+
+TOP_KEYS = {"name": str, "package": str, "project": str, "julia": str, "hashed": list, "preload": list, "gpu_packages": list, "startup": str, "test": dict}
+MODE_KEYS = {"testitems": ({"dir"}, {"dir": str, "gpu_env": str, "cpu_use_floor": float, "test_suffixes": list, "setup_suffixes": list}),
+             "script": ({"entry"}, {"entry": str, "gpu_env": str})}
+
+
+class ConfigError(Exception):
+    pass
+
+
+def check_keys(table: dict, types: dict, required: set[str], where: str) -> None:
+    """Raise ConfigError for a missing, unknown or mistyped key of `table`; lists must hold strings."""
+    if missing := required - table.keys():
+        raise ConfigError(f"{where} lacks {', '.join(sorted(missing))}")
+    if unknown := table.keys() - types.keys():
+        raise ConfigError(f"{where} has unknown keys {', '.join(sorted(unknown))}")
+    for key, value in table.items():
+        want = types[key]
+        if want is float and isinstance(value, int) and not isinstance(value, bool):
+            continue
+        if not isinstance(value, want) or (want is list and not all(isinstance(item, str) for item in value)):
+            raise ConfigError(f"{where}.{key} must be a {want.__name__}{' of strings' if want is list else ''}")
+
+
+def read_config(root: Path) -> Config:
+    """The checked settings of `root`/warmd.toml; raises ConfigError, FileNotFoundError or tomllib.TOMLDecodeError."""
+    table = tomllib.loads((root / CONFIG_FILE).read_text())
+    check_keys(table, TOP_KEYS, {"name", "package", "project", "hashed", "test"}, CONFIG_FILE)
+    test = table["test"]
+    mode = test.get("mode")
+    if mode not in MODE_KEYS:
+        raise ConfigError(f"{CONFIG_FILE} test.mode must be one of {', '.join(MODE_KEYS)}")
+    required, types = MODE_KEYS[mode]
+    check_keys(test, {**types, "mode": str}, required | {"mode"}, f"{CONFIG_FILE} test")
+    if not NAME.fullmatch(table["name"]):
+        raise ConfigError(f"{CONFIG_FILE} name {table['name']!r} must match {NAME.pattern}")
+    return Config(table["name"], table["package"], table["project"], table.get("julia"), tuple(table["hashed"]),
+                  tuple(table.get("preload", [])), test.get("gpu_env"))
+
+
+def config_or_exit(root: Path) -> Config:
+    """The settings of the repository at `root`; exit 64 when warmd.toml is missing or wrong."""
+    try:
+        return read_config(root)
+    except FileNotFoundError:
+        die(f"run from the root of a repository with a {CONFIG_FILE}; {root} has none", 64)
+    except (ConfigError, tomllib.TOMLDecodeError) as problem:
+        die(str(problem), 64)
+
+
+def hashed_files(config: Config) -> tuple[str, ...]:
+    """Files whose change restarts the daemon: warmd.toml, then the Project and Manifest files it names."""
+    return (CONFIG_FILE, *config.hashed)
+
+
+def tree_hash(root: Path, config: Config) -> str:
+    """Hash of the hashed files under `root`, each with its name."""
+    digest = hashlib.sha1()
+    for name in hashed_files(config):
+        digest.update(name.encode() + b"\0" + (root / name).read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+def code_hash(code: Path = CODE) -> str:
+    """Hash of the installed warmd: its package source, Project, Manifest and programs."""
+    digest = hashlib.sha1()
+    paths = [*code.glob("src/**/*.jl"), *code.glob("bin/*"), code / "Project.toml", code / "Manifest.toml"]
+    for path in sorted(path for path in paths if path.is_file()):
+        digest.update(path.relative_to(code).as_posix().encode() + b"\0" + path.read_bytes() + b"\0")
+    return digest.hexdigest()
+
+
+@dataclass(frozen=True)
+class Home:
+    """The state directory of one daemon."""
+    root: Path
+
+    def __getattr__(self, name: str) -> Path:
+        files = {"tree": "tree", "sock": "sock", "status": "status", "fault": "fault", "lock": "lock", "sync_lock": "sync.lock", "loop_lock": "loop.lock"}
+        if name not in files:
+            raise AttributeError(name)
+        return self.root / files[name]
+
+
+def home_of(name: str) -> Home:
+    return Home(STATE / name)
+
+
+@dataclass(frozen=True)
+class Status:
+    """What a serving daemon wrote to its status file."""
+    hash: str
+    code_hash: str
+    pid: int
+    threads: int
+    supervised: bool
+    wrapper: str
+
+
+def connect(home: Home, timeout: float = 30) -> socket.socket:
+    sock = socket.socket(socket.AF_UNIX)
+    sock.settimeout(timeout)
+    try:
+        sock.connect(str(home.sock))
+    except OSError:
+        sock.close()
+        raise
+    return sock
+
+
+def read_status(home: Home) -> Status | None:
+    """The status of a daemon that serves at `home`, or None when none does; exit 70 on a status of another version."""
+    try:
+        table = tomllib.loads(home.status.read_text())
+    except (FileNotFoundError, tomllib.TOMLDecodeError):
+        return None
+    types = {field.name: field.type for field in fields(Status)}
+    if table.keys() != types.keys() or not all(isinstance(table[key], types[key]) for key in types):
+        die(f"the daemon at {home.root} wrote a status of another warmd version: {table}", 70)
+    status = Status(**table)
+    try:
+        os.kill(status.pid, 0)
+        connect(home, timeout=5).close()  # DaemonMode drops an empty connection and keeps serving
+    except OSError:
+        return None
+    return status
+
+
+def start_fault(home: Home, since: float) -> str:
+    """Why a daemon start that began after `since` (epoch seconds) failed, or "": a start before the sync read an older tree."""
+    try:
+        stamp, reason = home.fault.read_text().split("\n", 1)
+    except FileNotFoundError:
+        return ""
+    return reason.strip() if float(stamp.removeprefix("started ")) >= since else ""
+
+
+def send_stop(home: Home) -> None:
+    """Ask the daemon to exit and wait for its reply, so it never writes to a closed connection."""
+    with connect(home) as sock:
+        sock.sendall(b"DaemonMode::client_end\n")
+        sock.makefile("rb").readline()
+
+
+def require_supervised(found: Status, home: Home, reason: str) -> None:
+    """Exit 80 unless a unit or loop restarts the daemon `found`: the client would wait for good for the restart `reason` needs."""
+    if not found.supervised:
+        die(f"{reason}, but the daemon at {home.root} has no unit or loop to restart it; start it with WARMD_SUPERVISED=1 under one", 80)
+
+
+def restart(found: Status, home: Home, reason: str) -> None:
+    """Stop the daemon `found` so its unit or loop starts a new one."""
+    require_supervised(found, home, reason)
+    print(f"warmd: {reason}; restarting the daemon", file=sys.stderr, flush=True)
+    try:
+        send_stop(home)
+    except OSError:
+        pass  # it exited already
+
+
+def mismatch(found: Status, want_hash: str) -> str:
+    """Why the daemon `found` cannot serve the tree with hash `want_hash`, or ""."""
+    if found.code_hash != code_hash():
+        return "the installed warmd changed"
+    return f"a hashed file changed ({found.hash[:8]} -> {want_hash[:8]})" if found.hash != want_hash else ""
+
+
+def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> Status:
+    """Wait until a daemon (other than `not_pid`) serves `want_hash` with this warmd; restart one that serves another."""
+    deadline, announced, since = time.monotonic() + WAIT_SECONDS, time.monotonic(), time.time()
+    while time.monotonic() < deadline:
+        found = read_status(home)
+        if found and found.pid != not_pid:
+            if not (reason := mismatch(found, want_hash)):
+                return found
+            restart(found, home, reason)
+            not_pid = found.pid
+        if not found and (fault := start_fault(home, since)):
+            die(f"the daemon failed to start (its restart repeats this until fixed): {fault}", 79)
+        if time.monotonic() - announced > 60:
+            announced = time.monotonic()
+            print("warmd: waiting for the daemon to start", file=sys.stderr, flush=True)
+        time.sleep(2)
+    die("daemon wait timed out", 73)
+
+
+def take_lock(path: Path, holder: str) -> IO:
+    """Take the exclusive lock on `path`, saying every minute that `holder` holds it; exit 73 after WAIT_SECONDS."""
+    lock = open(path, "a")
+    deadline, announced = time.monotonic() + WAIT_SECONDS, time.monotonic()
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return lock
+        except BlockingIOError:
+            if time.monotonic() > deadline:
+                die(f"lock wait timed out; {holder} holds {path}", 73)
+            if time.monotonic() - announced > 60:
+                announced = time.monotonic()
+                print(f"warmd: waiting while {holder} holds {path.name}", file=sys.stderr, flush=True)
+            time.sleep(1)
+
+
+def copied_files() -> str:
+    """The files `boxrun start --from` copied into the cwd, from its `.boxrun-files`; exit 64 without that list.
+    Other files in the cwd may be stale copies of deleted files, and a stale test file would run."""
+    if not Path(COPIED_LIST).is_file():
+        die(f"{Path.cwd()} lacks {COPIED_LIST}; copy the repository with `boxrun start --from`", 64)
+    return Path(COPIED_LIST).read_text()
+
+
+def sync_tree(tree: Path, files: str) -> None:
+    """Make the daemon's tree hold exactly `files` from the cwd."""
+    listed = set(files.splitlines())
+    for path in [path for path in tree.rglob("*") if not path.is_dir() and path.relative_to(tree).as_posix() not in listed]:
+        path.unlink()
+    # --no-times: a changed file gets a fresh mtime, so Revise sees it; --checksum leaves unchanged files alone.
+    subprocess.run(["rsync", "-l", "--checksum", "--no-times", "--files-from=-", f"{Path.cwd()}/", f"{tree}/"], input=files, text=True, check=True)
+
+
+def require_matching_threads(threads: int) -> None:
+    """Require a boxrun reservation equal to the daemon's thread count."""
+    reserved = os.environ.get("OMP_NUM_THREADS")
+    if reserved is None or not reserved.isdecimal() or int(reserved) != threads:
+        die(f"this job reserved {reserved} CPUs but the daemon runs on all {threads} of the box; start it with `boxrun start --threads all`", 78)
+
+
+def quote_arguments(args: list[str]) -> str:
+    """The arguments line DaemonMode's `parse_arguments` reads back as `args`."""
+    def quote(arg: str) -> str:
+        if not arg:
+            return "''"
+        return '"' + arg.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r") + '"'
+    return " ".join(map(quote, args))
+
+
+def request_bytes(tree: Path, wrapper: str, kind: str, script: str, args: list[str]) -> bytes:
+    """A DaemonMode runfile request: the wrapper runs in `tree` with the protocol, kind, environment, script and arguments."""
+    environment = [f"{key}={value}" for key, value in os.environ.items() if key not in SKIPPED_ENV]
+    fields_ = [PROTOCOL, kind, str(len(environment)), *environment, script, *args]
+    return f"DaemonMode::runfile\n{tree}\n{wrapper}\n{quote_arguments(fields_)}\n".encode("utf-8", "surrogateescape")
+
+
+def token_start(held: bytes) -> int:
+    """Where the bytes that may begin the reply's final end token start in `held`; the client holds them back."""
+    at = held.rfind(END)
+    if at >= 0 and TOKEN_TAIL.fullmatch(held, at + len(END)):
+        return at
+    return next((len(held) - n for n in range(min(len(END) - 1, len(held)), 0, -1) if held.endswith(END[:n])), len(held))
+
+
+def stream(sock: socket.socket) -> int | str:
+    """Copy the run's output to stdout; return its exit code, or why the reply ended without one."""
+    sock.settimeout(None)
+    reader = sock.makefile("rb", buffering=0)
+    first = reader.readline()
+    if first != ACK_MARK:
+        rest = reader.read().decode(errors="replace")
+        if first == REVISE_MARK:
+            print(rest, end="", file=sys.stderr)
+            return "REVISE"
+        print(first.decode(errors="replace") + rest, end="", file=sys.stderr)
+        return "the daemon answered without warmd's mark; its wrapper or DaemonMode differ from this client"
+    held = b""
+    while chunk := reader.read(65536):
+        held += chunk
+        cut = token_start(held)
+        sys.stdout.buffer.write(held[:cut])
+        sys.stdout.buffer.flush()
+        held = held[cut:]
+    if not (token := FINAL_TOKEN.fullmatch(held)):
+        sys.stdout.buffer.write(held)
+        return "the daemon closed the connection before the exit code"
+    return 0 if token[1] == b"ok" else int(token[2] or 1)
+
+
+def run(kind: str, script: str, args: list[str]) -> int:
+    """Sync the tree, make sure the daemon serves it, and run the request."""
+    config = config_or_exit(Path.cwd())
+    if missing := [name for name in hashed_files(config) if not Path(name).is_file()]:
+        die(f"run from the repository root; {Path.cwd()} lacks {', '.join(missing)}", 64)
+    if kind == "run" and not Path(script).is_file():
+        die(f"no script {script}", 66)
+    files = copied_files()
+    home = home_of(config.name)
+    home.root.mkdir(parents=True, exist_ok=True)
+    lock = take_lock(home.lock, "another warmd client")
+    # A daemon starting on another tree holds the sync lock; stop it before the sync waits on it.
+    if (found := read_status(home)) and (reason := mismatch(found, tree_hash(Path.cwd(), config))):
+        restart(found, home, reason)
+    home.tree.mkdir(exist_ok=True)
+    with take_lock(home.sync_lock, "the daemon's start"):
+        sync_tree(home.tree, files)
+    want = tree_hash(home.tree, config)
+    found = wait_for_daemon(home, want)
+    require_matching_threads(found.threads)
+    for attempt in (1, 2):
+        with connect(home, timeout=60) as sock:
+            sock.sendall(request_bytes(home.tree, found.wrapper, kind, script, args))
+            outcome = stream(sock)
+        if isinstance(outcome, int):
+            return outcome
+        if outcome == "REVISE" and attempt == 1:
+            # The daemon exits after its REVISE reply; only its unit or loop starts the next one.
+            require_supervised(found, home, "Revise could not apply the edits")
+            print("warmd: Revise could not apply the edits; restarting the daemon", file=sys.stderr, flush=True)
+            found = wait_for_daemon(home, want, not_pid=found.pid)
+            continue
+        print(f"warmd: {'Revise could not apply the edits twice' if outcome == 'REVISE' else outcome}", file=sys.stderr)
+        return 77 if outcome == "REVISE" else 70
+    lock.close()
+    return 70
+
+
+def stop() -> int:
+    """End the daemon of the repository at the cwd; refuse with 76 while a client runs a job."""
+    home = home_of(config_or_exit(Path.cwd()).name)
+    home.root.mkdir(parents=True, exist_ok=True)
+    with open(home.lock, "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            die("a client runs a job in the daemon; stop refused", 76)
+        if read_status(home) is None:
+            die("no daemon answers", 70)
+        send_stop(home)
+    return 0
+
+
+def status() -> int:
+    """Print the status of the daemon of the repository at the cwd; exit 70 when none serves."""
+    home = home_of(config_or_exit(Path.cwd()).name)
+    found = read_status(home)
+    if found is None:
+        fault = home.fault.read_text().split("\n", 1)[-1].strip() if home.fault.is_file() else "none"
+        die(f"no daemon serves at {home.root}; last start fault: {fault}", 70)
+    with open(home.lock, "a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            busy = False
+        except BlockingIOError:
+            busy = True
+    current = "current" if found.code_hash == code_hash() else "stale: the installed warmd changed"
+    print(f"pid {found.pid}, {found.threads} threads, {'supervised' if found.supervised else 'unsupervised'}, {'busy' if busy else 'idle'}, "
+          f"tree hash {found.hash[:8]}, code {current}")
+    return 0
+
+
+# Julia code the daemon start runs at idle priority: install and precompile both environments, then this package.
+PRECOMPILE = """using Pkg
+Pkg.activate(ENV["WARMD_CODE"]; io = devnull); Pkg.instantiate()
+Pkg.activate(ENV["WARMD_PROJECT"]; io = devnull); Pkg.instantiate(); Pkg.precompile()
+using WarmDaemon"""
+SERVE = "using WarmDaemon; WarmDaemon.load!(); WarmDaemon.serve()"
+
+
+def memory_budget() -> int:
+    """Bytes of the tightest memory limit: RAM, or memory.high or memory.max of this cgroup and its parents."""
+    budget = next(int(line.split()[1]) * 1024 for line in Path("/proc/meminfo").read_text().splitlines() if line.startswith("MemTotal:"))
+    entry = next((line[3:] for line in Path("/proc/self/cgroup").read_text().splitlines() if line.startswith("0::")), None)
+    root = Path("/sys/fs/cgroup")
+    cgroup = root / entry.strip().lstrip("/") if entry else root
+    while cgroup != root and cgroup.is_relative_to(root):
+        for limit in (cgroup / "memory.high", cgroup / "memory.max"):
+            if limit.is_file() and (text := limit.read_text().strip()) != "max":
+                budget = min(budget, int(text))
+        cgroup = cgroup.parent
+    return budget
+
+
+def daemon(name: str) -> int:
+    """Start daemon `name` on its tree and return the server's exit code. A start that fails before it serves leaves its
+    reason in the fault file, stamped with the time it began, and exits 2."""
+    started = time.time()
+    home = home_of(name)
+    home.root.mkdir(parents=True, exist_ok=True)
+    for path in (home.fault, home.sock, home.status):
+        path.unlink(missing_ok=True)
+
+    def fail(reason: str) -> NoReturn:
+        partial = home.root / "fault.partial"
+        partial.write_text(f"started {started}\nwarmd daemon: {reason}\n")
+        partial.rename(home.fault)
+        die(reason, 2)
+
+    # A service may inherit OMP_THREAD_LIMIT; only a job's OMP_NUM_THREADS may lower the count.
+    threads = os.environ.get("WARMD_THREADS") or os.environ.get("OMP_NUM_THREADS") or str(len(os.sched_getaffinity(0)))
+    if not re.fullmatch(r"[1-9][0-9]*", threads):
+        fail(f"bad thread count {threads!r}")
+    if os.environ.get("WARMD_SUPERVISED") not in ("0", "1"):
+        fail("set WARMD_SUPERVISED to 1 when a unit or loop restarts the daemon, else 0")
+    while not (home.tree.is_dir() and any(home.tree.iterdir())):
+        print(f"warmd daemon: waiting for the first warmd run to fill {home.tree}", flush=True)
+        time.sleep(10)
+    # The start reads the tree; a client syncs it only under the sync lock. The server takes the lock again before it
+    # reads; a sync between the two can only stale the hash, and a client restarts a daemon with a stale hash.
+    with open(home.sync_lock, "a") as sync:
+        fcntl.flock(sync, fcntl.LOCK_EX)
+        try:
+            config = read_config(home.tree)
+        except (FileNotFoundError, ConfigError, tomllib.TOMLDecodeError) as problem:
+            fail(f"malformed tree: {problem}")
+        if missing := [name for name in hashed_files(config) if not (home.tree / name).is_file()]:
+            fail(f"malformed tree: {', '.join(missing)} missing under {home.tree}; run warmd from the repository root")
+        project = home.tree / config.package / config.project
+        load_path = ["@", *(str(home.tree / config.package / env) for env in config.preload), str(CODE), "@stdlib"]
+        environment = {**os.environ, "WARMD_HASH": tree_hash(home.tree, config), "WARMD_CODE_HASH": code_hash(), "WARMD_CODE": str(CODE),
+                       "WARMD_PROJECT": str(project), "WARMD_TREE": str(home.tree), "WARMD_SOCKET": str(home.sock),
+                       "WARMD_STATUS": str(home.status), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),
+                       "RETESTITEMS_NWORKERS": "0", "JULIA_NUM_PRECOMPILE_TASKS": threads}
+        julia = ["julia", f"+{config.julia}"] if config.julia else ["julia"]
+        # Idle priority: hq reserves no CPUs for a start after boot or a crash, so jobs on the box keep theirs.
+        if subprocess.run(["nice", "-n", "19", *julia, "--startup-file=no", f"--project={project}", "-e", PRECOMPILE], env=environment).returncode:
+            fail("precompile failed; read the daemon log")
+    # Julia's GC reads memory.max but not memory.high, which throttles every thread once passed.
+    heap = memory_budget() * 3 // 4 // 2**20
+    code = subprocess.run([*julia, "--startup-file=no", f"--project={project}", "-t", threads, f"--heap-size-hint={heap}M", "-e", SERVE],
+                          env=environment).returncode
+    # A planned restart (a stop, a failed revision) exits after the server wrote its status, so it leaves no fault.
+    served = home.status.exists()
+    home.status.unlink(missing_ok=True)
+    if not served:
+        fail(f"julia exited with code {code} before it served; read the daemon log")
+    return code
+
+
+def loop(name: str) -> NoReturn:
+    """Restart daemon `name` after every exit, through the installed copy, so an install changes the loop at its next restart."""
+    home = home_of(name)
+    home.root.mkdir(parents=True, exist_ok=True)
+    inherited = int(os.environ.get("WARMD_LOOP_FD", "-1"))
+    if inherited >= 0 and home.loop_lock.exists() and os.path.samestat(os.fstat(inherited), home.loop_lock.stat()):
+        fd = inherited
+    else:
+        fd = os.open(home.loop_lock, os.O_WRONLY | os.O_CREAT, 0o644)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            die(f"another warmd loop holds {home.loop_lock}", 1)
+    # As the unit's CPUWeight=idle: the start takes only CPU that jobs leave free; the server renices itself after.
+    subprocess.run(["nice", "-n", "19", sys.executable, str(CODE / "bin" / "warmd"), "daemon", name], env={**os.environ, "WARMD_SUPERVISED": "1"})
+    seconds = int(os.environ.get("WARMD_RESTART_SECONDS", 20))
+    print(f"warmd daemon exited; restarting in {seconds} s", flush=True)
+    time.sleep(seconds)
+    os.set_inheritable(fd, True)
+    os.execve(sys.executable, [sys.executable, str(CODE / "bin" / "warmd"), "loop", name], {**os.environ, "WARMD_LOOP_FD": str(fd)})
+
+
+USAGE = "usage: warmd run SCRIPT [ARGS...] | warmd test [--gpu] [FILES...] | warmd stop | warmd status | warmd daemon NAME | warmd loop NAME"
+
+
+def main(argv: list[str]) -> int:
+    command, rest = (argv[0], argv[1:]) if argv else ("", [])
+    if command == "run" and rest:
+        return run("run", rest[0], rest[1:])
+    if command == "test":
+        if "--gpu" in rest:
+            gpu_env = config_or_exit(Path.cwd()).gpu_env or die(f"--gpu needs test.gpu_env in {CONFIG_FILE}", 64)
+            os.environ[gpu_env] = "1"
+        return run("test", "", [name for name in rest if name != "--gpu"])
+    if command in ("stop", "status") and not rest:
+        return stop() if command == "stop" else status()
+    if command in ("daemon", "loop") and len(rest) == 1 and NAME.fullmatch(rest[0]):
+        return daemon(rest[0]) if command == "daemon" else loop(rest[0])
+    die(USAGE, 64)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
