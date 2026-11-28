@@ -9,14 +9,16 @@ function flock_exclusive(lock::IOStream)::Nothing
 end
 
 """
-Load what the daemon keeps warm, under the sync lock (a client syncs the tree only under it): the packages of the
-preload environments but the GPU packages, then the startup code in `Main`. Revise loaded first, with this package,
-so it tracks them all. A GPU package loads at the first run that needs it, and the daemon keeps it.
+Load what the daemon keeps warm, under the sync lock (a client syncs the tree only under it): the tree's package, the
+packages of the preload environments but the GPU packages, then the startup code in `Main`. Revise loaded first, with
+this package, so it tracks them all; the run's Revise gate needs the tree's package tracked. A GPU package loads at the first run that needs it, and the daemon keeps it.
 """
 function load!()::Nothing
     lock = open(ENV["WARMD_SYNC_LOCK"], "a")
     flock_exclusive(lock)
     settings = SETTINGS[] = read_settings(ENV["WARMD_TREE"])
+    # A failure here fails the start: no run can serve without the package.
+    Base.require(Base.PkgId(Base.UUID(TOML.parsefile(joinpath(settings.package, "Project.toml"))["uuid"]), settings.package_name))
     for env in settings.preload, (name, uuid) in TOML.parsefile(joinpath(env, "Project.toml"))["deps"]
         name in settings.gpu_packages && continue
         try

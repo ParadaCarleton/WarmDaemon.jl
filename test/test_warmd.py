@@ -736,6 +736,32 @@ ARGUMENTS = ["a b", "", 'c"d', "e\\f", "it's", '\\"', "line\nbreak", "cr\rx", "t
 
 
 @JULIA_TESTS
+def test_a_live_script_suite_without_preload_runs_warm_twice(tmp_path: Path) -> None:
+    """Regression: a script-mode daemon without `preload` never loaded its package, so every run failed the Revise gate
+    ("Revise tracks no package file") and exited 77."""
+    with tempfile.TemporaryDirectory(dir="/tmp", prefix="warmd") as state_name:
+        state, repo = Path(state_name), tmp_path / "repo"
+        files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/") and not name.endswith("_tests.jl")},
+                 "Toy/test/runtests.jl": 'using Test, Toy\n@testset "norm" begin\n    @test Toy.norm1(Toy.Point(-2)) == 2\nend\n'}
+        for name, text in files.items():
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_text(text)
+        config = CONFIG.replace('mode = "testitems"\ndir = "test"\n', 'mode = "script"\nentry = "test/runtests.jl"\n')
+        (repo / "warmd.toml").write_text(config)
+        (repo / ".boxrun-files").write_text("".join(f"{name}\n" for name in ("warmd.toml", *files)))
+        env = {**os.environ, "WARMD_STATE": str(state), "WARMD_THREADS": "2", "WARMD_RESTART_SECONDS": "1"}
+        with open(state / "loop.log", "w") as log:
+            loop = subprocess.Popen([str(CLIENT), "loop", "toy"], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            runs = [live_client((state, repo), "test") for _ in range(2)]
+        finally:
+            os.killpg(loop.pid, signal.SIGKILL)
+            loop.wait()
+        assert [run.returncode for run in runs] == [0, 0], "".join(run.stdout + run.stderr for run in runs) + (state / "loop.log").read_text()[-4000:]
+        assert not any("restarting" in run.stderr for run in runs), runs[1].stderr
+
+
+@JULIA_TESTS
 def test_a_live_run_writes_a_relative_output_into_the_job_directory(live: tuple[Path, Path]) -> None:
     """Regression: warmd ran scripts in its tree, so a relative output path wrote into home."""
     state, repo = live
