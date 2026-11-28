@@ -282,7 +282,7 @@ def require_matching_threads(threads: int) -> None:
     """Require a boxrun reservation equal to the daemon's thread count."""
     reserved = os.environ.get("OMP_NUM_THREADS")
     if reserved is None or not reserved.isdecimal() or int(reserved) != threads:
-        die(f"this job reserved {reserved} CPUs but the daemon runs on all {threads} of the box; start it with `boxrun start --threads all`", 78)
+        die(f"this job reserved {reserved} CPUs but the daemon runs on all {threads} of the box; run it in a boxrun job, which holds every CPU of its box", 78)
 
 
 def quote_arguments(args: list[str]) -> str:

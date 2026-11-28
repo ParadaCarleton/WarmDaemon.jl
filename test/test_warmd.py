@@ -281,7 +281,7 @@ def test_the_client_requires_a_reservation_of_the_daemons_threads(state: Path, t
     server = serve(state, 6, repo_hash(repo), requests)
     done = client(state, repo, "test", **({} if reserved is None else {"OMP_NUM_THREADS": reserved}))
     server.close()
-    assert done.returncode == 78 and message in done.stderr and "all 6" in done.stderr and "--threads all" in done.stderr and not requests
+    assert done.returncode == 78 and message in done.stderr and "all 6" in done.stderr and "a boxrun job" in done.stderr and not requests
 
 
 def test_the_client_runs_the_script_with_its_arguments_and_environment(state: Path, tmp_path: Path) -> None:
