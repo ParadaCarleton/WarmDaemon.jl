@@ -438,6 +438,22 @@ def test_the_client_syncs_only_the_files_boxrun_copied(state: Path, tmp_path: Pa
     assert tree == sorted(["warmd.toml", *HASHED, SCRIPT])
 
 
+def test_the_client_keeps_the_manifests_the_daemon_resolved_and_deletes_other_unlisted_files(state: Path, tmp_path: Path) -> None:
+    """Regression: the sync deleted an untracked manifest that the start resolved, so a OtherPackage test file
+    could not load JLArrays."""
+    repo = make_repo(tmp_path)
+    tree = state / "toy" / "tree"
+    manifests = ["Toy/test/Manifest.toml", "Toy/JuliaManifest-v1.13.toml", "Manifest-v1.12.toml"]
+    for name in [*manifests, "test/old_tests.jl", "Toy/test/Manifest.toml.bak"]:
+        (tree / name).parent.mkdir(parents=True, exist_ok=True)
+        (tree / name).write_text("resolved")
+    server = serve(state, 6, repo_hash(repo), [])
+    done = client(state, repo, "test", OMP_NUM_THREADS="6")
+    server.close()
+    assert done.returncode == 0, done.stderr
+    assert sorted(path.relative_to(tree).as_posix() for path in tree.rglob("*") if path.is_file()) == sorted(["warmd.toml", *HASHED, SCRIPT, *manifests])
+
+
 def test_the_client_syncs_a_script_the_job_wrote_and_sends_an_outside_script_by_its_path(state: Path, tmp_path: Path) -> None:
     """Regression: a job wrote X.jl into its folder after the copy, and the daemon found no X.jl in its tree."""
     repo = make_repo(tmp_path / "repo")
@@ -738,11 +754,16 @@ ARGUMENTS = ["a b", "", 'c"d', "e\\f", "it's", '\\"', "line\nbreak", "cr\rx", "t
 @JULIA_TESTS
 def test_a_live_script_suite_without_preload_runs_warm_twice(tmp_path: Path) -> None:
     """Regression: a script-mode daemon without `preload` never loaded its package, so every run failed the Revise gate
-    ("Revise tracks no package file") and exited 77."""
+    ("Revise tracks no package file") and exited 77. Then the sync deleted the
+    untracked manifest the start resolved, so a test dependency the start did not load failed to load."""
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="warmd") as state_name:
         state, repo = Path(state_name), tmp_path / "repo"
+        # Extra loads only in the run, through the manifest the daemon's start resolved: the repository tracks none.
+        extra = 'name = "Extra"\nuuid = "0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a10"\nversion = "0.1.0"\n'
         files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/") and not name.endswith("_tests.jl")},
-                 "Toy/test/runtests.jl": 'using Test, Toy\n@testset "norm" begin\n    @test Toy.norm1(Toy.Point(-2)) == 2\nend\n'}
+                 "Toy/test/Project.toml": LIVE_FILES["Toy/test/Project.toml"].replace("\n\n[sources]\n", '\nExtra = "0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a10"\n\n[sources]\nExtra = {path = "../../Extra"}\n'),
+                 "Extra/Project.toml": extra, "Extra/src/Extra.jl": "module Extra\nthree() = 3\nend\n",
+                 "Toy/test/runtests.jl": 'using Test, Toy, Extra\n@testset "norm" begin\n    @test Toy.norm1(Toy.Point(-2)) == 2\n    @test Extra.three() == 3\nend\n'}
         for name, text in files.items():
             (repo / name).parent.mkdir(parents=True, exist_ok=True)
             (repo / name).write_text(text)

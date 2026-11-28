@@ -275,6 +275,10 @@ def take_lock(path: Path, holder: str) -> IO:
             time.sleep(1)
 
 
+# Julia's manifest names: Pkg writes one beside each environment's project file.
+MANIFEST = re.compile(r"(Julia)?Manifest(-v[0-9]+\.[0-9]+)?\.toml")
+
+
 def copied_files() -> str:
     """The files `boxrun start --from` copied into the cwd, from its `.boxrun-files`; exit 64 without that list.
     Other files in the cwd may be stale copies of deleted files, and a stale test file would run."""
@@ -294,9 +298,10 @@ def script_request(script: str, files: str) -> tuple[str, str]:
 
 
 def sync_tree(tree: Path, files: str) -> None:
-    """Make the daemon's tree hold exactly `files` from the cwd."""
+    """Make the daemon's tree hold exactly `files` from the cwd, and keep the Julia manifests its start resolved: a
+    repository that tracks no manifest loads every package its start did not load through them."""
     listed = set(files.splitlines())
-    for path in [path for path in tree.rglob("*") if not path.is_dir() and path.relative_to(tree).as_posix() not in listed]:
+    for path in [path for path in tree.rglob("*") if not path.is_dir() and path.relative_to(tree).as_posix() not in listed and not MANIFEST.fullmatch(path.name)]:
         path.unlink()
     # --no-times: a changed file gets a fresh mtime, so Revise sees it; --checksum leaves unchanged files alone.
     subprocess.run(["rsync", "-l", "--checksum", "--no-times", "--files-from=-", f"{Path.cwd()}/", f"{tree}/"], input=files, text=True, check=True)
