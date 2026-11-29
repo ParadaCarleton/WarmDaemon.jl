@@ -3,19 +3,6 @@
 `warmd` runs Julia scripts and test suites in a warm daemon, one daemon per repository and box.
 The first run after a start compiles what it calls. Later runs reuse that compiled code.
 
-## Parts
-
-```text
-bin/warmd              client, daemon launcher and restart loop (Python 3.11+, stdlib only)
-src/WarmDaemon.jl      the server: loads the tree, runs DaemonMode's server on a Unix socket
-src/wrapper.jl         the file DaemonMode runs for each request; it calls `run_request`
-src/gate.jl            Revise gate: apply edits, or restart cold, or drop stale cached test modules
-src/runner.jl          warm `@testitem` runner and the script-suite runner
-src/stale.jl           scan for fields, methods and bindings that name a replaced type
-systemd/warmd@.service user unit, one instance per repository
-install.sh             install on a box and restart one repository's daemon
-```
-
 DaemonMode comes from the `warmd` branch of the fork `ParadaCarleton/DaemonMode.jl`, pinned in `Project.toml`.
 Each fix on that branch also has its own branch in the fork.
 
@@ -45,12 +32,6 @@ The script refuses when the checkout's files differ from `main`'s, and it prints
 The script refuses while a client holds the daemon's lock.
 Install on a box before a boxrun job that runs warmd starts there: boxrun binds `~/.local/state/warmd` writable only when it exists at job start.
 
-- Code goes to `~/.local/share/warmd`. The client link goes to `~/.local/bin/warmd`.
-- State goes to `~/.local/state/warmd/NAME`: tree, socket, status, fault, start problem, lock and item duration files.
-- `warmd test` starts the items longest first, by their last run's seconds in `durations.toml`, which outlives daemon restarts.
-- A systemd box gets the unit `warmd@NAME`. The local machine's unit runs in `background.slice` under `MemoryHigh=18G`.
-- A box without user systemd gets `warmd loop NAME` under `setsid nohup`.
-
 ## warmd.toml
 
 | Key | Meaning |
@@ -73,13 +54,6 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 ## Commands
 
 Run the commands from the root of a boxrun job directory. `bin/warmd` lists the commands and exit codes.
-
-```sh
-warmd run SCRIPT [ARGS...]
-warmd test [--gpu] [FILES...]
-warmd stop
-warmd status
-```
 
 ## Restarts
 
