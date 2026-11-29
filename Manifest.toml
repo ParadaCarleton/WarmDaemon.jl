@@ -46,7 +46,7 @@ version = "4.2.0"
 
 [[deps.DaemonMode]]
 deps = ["Crayons", "Logging", "LoggingExtras", "Sockets", "Test"]
-git-tree-sha1 = "c41622db1b613b0dbe4c968f228c4e74100a4deb"
+git-tree-sha1 = "531343d12a9cdecdb374c7f98819fb207a29c407"
 repo-rev = "warmd"
 repo-url = "https://github.com/ParadaCarleton/DaemonMode.jl"
 uuid = "d749ddd5-2b29-4920-8305-6ff5a704e36e"
