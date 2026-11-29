@@ -715,7 +715,14 @@ def install_fixture(tmp_path: Path, systemd: str = "running") -> tuple[Path, Pat
         shutil.copy(ROOT / path, code / path)
     bins.mkdir()
     home.mkdir()
-    (bins / "jj").write_text("#!/bin/sh\nfind . -type f ! -name .boxrun-files | sed 's|^\\./||'\n")
+    # The STUB_JJ_* variables set each command's output or exit code; by default the checkout sits at GitHub's main.
+    (bins / "jj").write_text('#!/bin/sh\ncase "$1" in\n'
+                             "  file) find . -type f ! -name .boxrun-files | sed 's|^\\./||' ;;\n"
+                             '  git) exit "${STUB_JJ_FETCH_EXIT:-0}" ;;\n'
+                             '  diff) printf "%s" "${STUB_JJ_DIFF:-}"; exit "${STUB_JJ_DIFF_EXIT:-0}" ;;\n'
+                             '  log) case "$*" in *main@origin*) echo "${STUB_JJ_GITHUB_MAIN:-0123abcd}" ;;\n'
+                             '         *short*) echo "0123abcd the main commit" ;; *) echo 0123abcd ;; esac ;;\n'
+                             '  *) exit 2 ;;\nesac\n')
     (bins / "systemctl").write_text(f'#!/bin/sh\n[ "$2" = is-system-running ] && {{ echo {systemd}; exit 0; }}\n'
                                     f'[ "$2" = restart ] && find "$HOME/.local/state/warmd/toy/tree" -type f | sort > "{tmp_path}/at_restart"\nexit 0\n')
     for stub in bins.iterdir():
@@ -741,6 +748,27 @@ def test_install_copies_the_code_and_tree_before_it_restarts_the_unit(tmp_path: 
                 time.sleep(0.1)
         else:
             pytest.fail("install left the client lock held")
+
+
+def test_install_names_the_main_commit_it_installs(tmp_path: Path) -> None:
+    code, repo, env = install_fixture(tmp_path)
+    done = subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], check=True, env=env, capture_output=True, text=True, timeout=30)
+    assert "install: warmd 0123abcd the main commit on laptop\n" in done.stdout
+
+
+@pytest.mark.parametrize(("stub", "refusal"), [
+    ({"STUB_JJ_DIFF": "M src/gate.jl\n"}, "{code} differs from main;"),
+    ({"STUB_JJ_DIFF_EXIT": "1"}, "jj diff failed in {code}"),
+    ({"STUB_JJ_FETCH_EXIT": "1"}, "jj git fetch failed in {code}"),
+    ({"STUB_JJ_GITHUB_MAIN": "4567efab"}, "main 0123abcd differs from main@origin 4567efab"),
+])
+def test_install_off_githubs_main_changes_nothing(tmp_path: Path, stub: dict[str, str], refusal: str) -> None:
+    """Regression: install ran from a default workspace on an old commit, so every box got that old warmd.
+    A failed jj call must refuse too: `set -e` passes a failed `$(...)` inside `[ ]`."""
+    code, repo, env = install_fixture(tmp_path)
+    done = subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], env={**env, **stub}, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 1 and f"install: {refusal.format(code=code)}" in done.stderr
+    assert not (Path(env["HOME"]) / ".local").exists() and not (tmp_path / "at_restart").exists()
 
 
 def test_install_replaces_the_code_whole(tmp_path: Path) -> None:
