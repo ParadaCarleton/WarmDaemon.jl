@@ -63,8 +63,7 @@ Run the commands from the root of a boxrun job directory. `bin/warmd` lists the 
 - A change to a hashed file or to the installed warmd restarts the daemon before the run.
 - Edits that Revise cannot apply restart the daemon cold. The client retries once.
 - A daemon can exit before it takes a run, as for a restart. The client then sends the run once more to the next daemon.
-- A tree package that names a replaced type restarts the daemon cold.
-- Stale types only in cached test modules drop those modules. The run builds them again, with no restart.
+- A tree package or a cached test module that names a replaced type restarts the daemon cold.
 - A cached item or setup builds again when the content of a file it included changes. Revise tracks none of those files.
 
 ## Tests

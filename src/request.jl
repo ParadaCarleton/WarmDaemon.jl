@@ -81,14 +81,13 @@ memory goes back to the OS before DaemonMode sends the exit code. A job that lea
 """
 function run_request(script_module::Module, args::Vector{String})::Int
     request = parse_request(args)
-    verdict = revise_gate(SETTINGS[].tree)
-    if !isnothing(verdict.restart)
-        print(stdout, REVISE_MARK, "\n", verdict.restart, "\n")
-        println(JOURNAL[], "warmd: revision failed; restarting cold: ", verdict.restart)
+    restart = revise_gate(SETTINGS[].tree)
+    if !isnothing(restart)
+        print(stdout, REVISE_MARK, "\n", restart, "\n")
+        println(JOURNAL[], "warmd: revision failed; restarting cold: ", restart)
         hard_exit(3)
     end
     println(stdout, ACK_MARK)
-    isempty(verdict.dropped) || println(stderr, "warmd: rebuilt the cached test modules, which named types Revise replaced:\n  ", join(first(verdict.dropped, 5), "\n  "))
     # DaemonMode points stdout at the client's socket for the run.
     client = stdout
     client isa Base.LibuvStream || error("warmd: stdout is a $(typeof(client)), not the client's socket")

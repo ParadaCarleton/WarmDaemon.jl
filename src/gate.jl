@@ -41,50 +41,37 @@ function stamp_and_queue!(tree::AbstractString)::Int
 end
 
 """
-The verdict of `revise_gate`: why the daemon must restart cold (`nothing` when it can serve), and the stale references
-that made it rebuild the runner's cached modules (empty when it kept them).
-"""
-const Verdict = @NamedTuple{restart::Union{Nothing, String}, dropped::Vector{String}}
-
-"""
-Apply pending edits to the tree; Revise's log records go to the journal. The client reads the reply's first line as
+Apply pending edits to the tree and return why the daemon must restart cold, or `nothing`; Revise's log records go to the journal. The client reads the reply's first line as
 warmd's mark, so a warning sent to the client before it would break the reply (a file that leaves the package warns).
 """
-revise_gate(tree::AbstractString)::Verdict = with_logger(() -> gate_verdict(tree), ConsoleLogger(JOURNAL[]))
+revise_gate(tree::AbstractString)::Union{Nothing, String} = with_logger(() -> gate_verdict(tree), ConsoleLogger(JOURNAL[]))
 
 """
-The verdict on `tree`'s pending edits. A run goes on when Revise applied every edit and no tree package names a replaced
-type. Stale types only in the runner's cached setup and item modules drop those modules, which the run builds again.
+Why `tree`'s pending edits need a cold restart, or `nothing`. A run goes on when Revise applied every edit and neither
+a tree package nor a cached setup or item module of the runner names a replaced type.
 """
-function gate_verdict(tree::AbstractString)::Verdict
-    keep(restart::String) = (; restart, dropped = String[])
+function gate_verdict(tree::AbstractString)::Union{Nothing, String}
     sources = loaded_sources(tree)
-    isempty(sources) && return keep("Revise tracks no package file under $tree, so a file that left the package would go unseen")
+    isempty(sources) && return "Revise tracks no package file under $tree, so a file that left the package would go unseen"
     stamp_and_queue!(tree)
     world = Base.get_world_counter()
     try
         Revise.revise(; throw = true)
     catch problem
-        return keep(sprint(showerror, problem, catch_backtrace()))
+        return sprint(showerror, problem, catch_backtrace())
     end
-    isempty(Revise.queue_errors) || return keep("Revise queue errors: $(join(keys(Revise.queue_errors), ", "))")
+    isempty(Revise.queue_errors) || return "Revise queue errors: $(join(keys(Revise.queue_errors), ", "))"
     # Revise deletes the methods of a file deleted or no longer included. KernelAbstractions' `@kernel` guards its
     # launch methods with `if !@isdefined(name)`, so the file coming back would not restore them.
     dropped_files = setdiff(sources, filter(isfile, loaded_sources(tree)))
-    isempty(dropped_files) || return keep("Source files left the package; one added back would lose guarded methods:\n" * join(sort!(dropped_files), "\n"))
+    isempty(dropped_files) || return "Source files left the package; one added back would lose guarded methods:\n" * join(sort!(dropped_files), "\n")
     failed = extension_problems()
-    isempty(failed) || return keep("A cold start loads each failed extension again, or fails:\n" * join(failed, "\n"))
-    Base.get_world_counter() == world && return (; restart = nothing, dropped = String[])  # the scan takes seconds; stale types arise only from a redefinition
-    scan(roots::Vector{Module})::Union{Vector{String}, String} = try
-        Base.invokelatest(stale_references, roots)
+    isempty(failed) || return "A cold start loads each failed extension again, or fails:\n" * join(failed, "\n")
+    Base.get_world_counter() == world && return nothing  # the scan takes seconds; stale types arise only from a redefinition
+    stale = try
+        Base.invokelatest(stale_references, [tree_modules(tree); cached_modules()])
     catch problem
-        "Stale-type scan failed: " * sprint(showerror, problem, catch_backtrace())
+        return "Stale-type scan failed: " * sprint(showerror, problem, catch_backtrace())
     end
-    in_tree = scan(tree_modules(tree))
-    in_tree isa String && return keep(in_tree)
-    isempty(in_tree) || return keep("Revise left stale types in the tree's packages:\n" * join(first(in_tree, 20), "\n"))
-    in_cache = scan(cached_modules())
-    in_cache isa String && return keep(in_cache)
-    isempty(in_cache) || drop_cached_modules!()
-    return (; restart = nothing, dropped = in_cache)
+    return isempty(stale) ? nothing : "Revise left stale types in the tree's packages or the cached test modules:\n" * join(first(stale, 20), "\n")
 end

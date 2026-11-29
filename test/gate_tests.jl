@@ -30,11 +30,11 @@ end
     source, gate_module = load_gate_package(tree, "GateEdit")
     W.record_stamps!(tree)
     # The watcher queues under Revise's lock, so holding it leaves the edit to the gate alone.
-    verdict = @lock W.Revise.revise_lock begin
+    restart = @lock W.Revise.revise_lock begin
         replace_file(source, "module GateEdit\nanswer() = 2\nend\n")
         W.revise_gate(tree)
     end
-    @test verdict.restart === nothing
+    @test restart === nothing
     @test Base.invokelatest(gate_module.answer) == 2
     @test W.stamp_and_queue!(tree) == 0
 end
@@ -67,7 +67,7 @@ end
     W.record_stamps!(tree)
     journal, saved = IOBuffer(), W.JOURNAL[]
     W.JOURNAL[] = journal
-    verdict = try
+    restart = try
         @test_logs @lock W.Revise.revise_lock begin
             replace_file(source, "module GateDrop\nend\n")
             W.revise_gate(tree)
@@ -75,7 +75,7 @@ end
     finally
         W.JOURNAL[] = saved
     end
-    @test startswith(verdict.restart, "Source files left the package")
+    @test startswith(restart, "Source files left the package")
     @test occursin("no longer `include`d", String(take!(journal)))
 end
 
@@ -85,10 +85,10 @@ end
     load_gate_package(tree, "GateKnown")
     W.record_stamps!(tree)
     source, late_module = load_gate_package(tree, "GateLate")
-    verdict = @lock W.Revise.revise_lock begin
+    restart = @lock W.Revise.revise_lock begin
         replace_file(source, "module GateLate\nanswer() = 3\nend\n")
         W.revise_gate(tree)
     end
-    @test verdict.restart === nothing
+    @test restart === nothing
     @test Base.invokelatest(late_module.answer) == 3
 end

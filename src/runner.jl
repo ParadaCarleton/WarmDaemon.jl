@@ -17,9 +17,9 @@ struct Item
     body::Expr
 end
 
-"""Item modules by item name and source hash; `drop_cached_modules!` empties it."""
+"""Item modules by item name and source hash."""
 const MODULES = Dict{String, Module}()
-"""Source hash of each setup module `Main` binds; `drop_cached_modules!` empties it."""
+"""Source hash of each setup module `Main` binds."""
 const SETUP_HASHES = Dict{Symbol, UInt}()
 """Seconds of each item's last run in this daemon, so the longest items start first."""
 const DURATIONS = Dict{String, Float64}()
@@ -101,8 +101,7 @@ end
 unchanged(files::Dict{String, UInt})::Bool = all(isfile(path) && hash(read(path)) == digest for (path, digest) in files)
 
 """
-The persistent module of setup `name`, evaluated in `Main` again when its source or a file it includes changed, or the
-cache was dropped.
+The persistent module of setup `name`, evaluated in `Main` again when its source or a file it includes changed.
 """
 function setup_module(name::Symbol, setups::Dict{Symbol, Expr})::Module
     haskey(setups, name) || error("no @testsetup named $name")
@@ -170,14 +169,6 @@ end
 function cached_modules()::Vector{Module}
     setups = [getglobal(Main, name) for name in keys(SETUP_HASHES) if isdefinedglobal(Main, name)]
     return vcat(setups, collect(values(MODULES)))
-end
-
-"""Forget every cached setup and item module, so the next run builds them again from source."""
-function drop_cached_modules!()::Nothing
-    empty!(MODULES)
-    empty!(SETUP_HASHES)
-    empty!(INCLUDES)
-    return nothing
 end
 
 """Where `skip` expressions run. One module for every item: each new module binding raises the world age, which makes AD recompile its rules."""
