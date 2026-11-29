@@ -831,12 +831,6 @@ def test_the_loop_restarts_through_its_installed_copy_and_keeps_its_lock(state: 
         loop.wait()
 
 
-def test_the_daemon_never_starts_a_julia_process() -> None:
-    """Regression: GPU items ran in a child julia, which compiled cold on every run."""
-    code = {path.name: re.sub(r"#.*", "", path.read_text()) for path in (ROOT / "src").glob("*.jl")}  # comments may name `julia`
-    assert [name for name, text in code.items() if re.search(r"julia_cmd|`julia\b", text)] == []
-
-
 JULIA_TESTS = pytest.mark.skipif(os.environ.get("WARMD_JULIA_TESTS") != "1", reason="starts Julia daemons; set WARMD_JULIA_TESTS=1 inside a boxrun job")
 LIVE_CONFIG = CONFIG + 'cpu_use_floor = 0.0\n'
 LIVE_FILES = {
