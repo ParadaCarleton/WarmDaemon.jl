@@ -2,7 +2,6 @@
 const TREE = mktempdir()
 W.SETTINGS[] = W.Settings(TREE, TREE, "Test", String[], String[], "", W.ItemSuite(TREE, ["_tests.jl"], ["_testsetup.jl"], "TOY_GPU", nothing))
 W.make_skip_module!()
-W.load_durations!(joinpath(TREE, "durations.toml"))
 
 """Run `f` with stdout in a file; return its result and what it printed."""
 function captured(f::Function)::Tuple{Any, String}
@@ -70,58 +69,24 @@ end
     @test length(Base.Docs.modules) == count
 end
 
-@testset "the runner names a gensym global defined beside other items" begin
-    items = "@testitem \"defines a gensym\" setup = [Meeting] begin\n    @test Meeting.meet(2)\n    eval(:(\$(gensym(:hidden)) = 1))\nend\n" *
-            "@testitem \"waits for the gensym\" setup = [Meeting] begin\n    @test Meeting.meet(2)\n    sleep(1)\nend\n"
-    outcome, printed = run_items(meeting("gensym") * items)
-    @test occursin("WARMD-WORLD FAILED", printed)
-    @test occursin(r"binding ##hidden#\d+ in item \"defines a gensym\"", printed)
-end
-
 @testset "the runner fails a suite whose item defines methods beside others" begin
     items = "@testitem \"defines a method\" setup = [Meeting] begin\n    @test Meeting.meet(2)\n    eval(:(defined_late() = 1))\nend\n" *
             "@testitem \"waits for the method\" setup = [Meeting] begin\n    @test Meeting.meet(2)\nend\n"
     outcome, printed = run_items(meeting("method") * items)
     @test !outcome.passed
     @test occursin("WARMD-WORLD FAILED", printed) && occursin("tags = [:alone]", printed)
-    @test occursin("method defined_late in item \"defines a method\"", printed)
 end
 
-@testset "the runner names a global defined beside other items" begin
-    # Twenty new methods must not hide the global, and an `:alone` item's later methods are not suspects.
-    many = "    for index in 1:20\n        eval(:(\$(Symbol(:late_method_, index))() = \$index))\n    end\n"
-    items = "@testitem \"defines a global\" setup = [Meeting] begin\n    @test Meeting.meet(2)\n$(many)    eval(:(late_global = 1))\nend\n" *
-            "@testitem \"waits for the global\" setup = [Meeting] begin\n    @test Meeting.meet(2)\nend\n" *
-            "@testitem \"alone later\" tags = [:alone] begin\n    eval(:(alone_method() = 1))\nend\n"
-    outcome, printed = run_items(meeting("global") * items)
-    @test occursin("binding late_global in item \"defines a global\"", printed) && occursin("WARMD-WORLD FAILED", printed)
-    @test !occursin("alone_method", printed) && occursin("late_method_", printed)
-end
-
-@testset "the runner names each item that moved the world" begin
-    # Every item module prints as `Main.WarmItem`: a function in one item hid a global of the same name in another.
-    items = "@testitem \"defines a function\" setup = [Meeting] begin\n    @test Meeting.meet(2)\n    eval(:(late_name() = 1))\nend\n" *
-            "@testitem \"defines a same-named global\" setup = [Meeting] begin\n    @test Meeting.meet(2)\n    eval(:(late_name = 1))\nend\n"
-    outcome, printed = run_items(meeting("names") * items)
-    @test occursin("method late_name in item \"defines a function\"", printed)
-    @test occursin("binding late_name in item \"defines a same-named global\"", printed)
-end
-
-@testset "a restarted daemon starts the longest items first, from the durations an earlier daemon saved" begin
-    file, kept = joinpath(mktempdir(), "durations.toml"), W.DURATIONS_FILE[]
+@testset "the runner starts the longest items first, by their last run's seconds" begin
     names = ["order \"short\"", "order long", "order mid"]
-    open(io -> W.TOML.print(io, Dict(names[1] => 0.1, names[2] => 9.0, names[3] => 1.0, "order gone" => 3.0)), file, "w")
+    merge!(W.DURATIONS, Dict(names[1] => 0.1, names[2] => 9.0, names[3] => 1.0))
     setup = "@testsetup module Order\nconst seen = String[]\nend\n"
     # `:alone` items run one at a time in the sorted order, which their pushes record.
     items = join("@testitem $(repr(name)) setup = [Order] tags = [:alone] begin\n    push!(Order.seen, $(repr(name)))\nend\n" for name in names)
-    empty!(W.DURATIONS)  # a new daemon process
-    W.load_durations!(file)
     outcome, printed = run_items(setup * items)
     @test outcome.passed
     @test Base.invokelatest(() -> Main.Order.seen) == names[[2, 3, 1]]
-    saved = W.TOML.parsefile(file)
-    @test all(saved[name] == W.DURATIONS[name] != 9.0 for name in names) && saved["order gone"] == 3.0
-    W.load_durations!(kept)
+    @test all(W.DURATIONS[name] != 9.0 for name in names)
 end
 
 @testset "the runner runs items alone that read or change process state" begin

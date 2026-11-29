@@ -134,7 +134,7 @@ class Home:
     root: Path
 
     def __getattr__(self, name: str) -> Path:
-        files = {"tree": "tree", "sock": "sock", "status": "status", "fault": "fault", "start_problem": "start-problem", "durations": "durations.toml", "lock": "lock", "sync_lock": "sync.lock"}
+        files = {"tree": "tree", "sock": "sock", "status": "status", "fault": "fault", "start_problem": "start-problem", "lock": "lock", "sync_lock": "sync.lock"}
         if name not in files:
             raise AttributeError(name)
         return self.root / files[name]
@@ -490,7 +490,7 @@ def daemon(name: str) -> int:
         load_path = ["@", *(str(home.tree / config.package / env) for env in config.preload), str(CODE), "@stdlib"]
         environment = {**os.environ, "WARMD_HASH": tree_hash(home.tree, config), "WARMD_CODE_HASH": code_hash(), "WARMD_CODE": str(CODE),
                        "WARMD_PROJECT": str(project), "WARMD_TREE": str(home.tree), "WARMD_SOCKET": str(home.sock),
-                       "WARMD_STATUS": str(home.status), "WARMD_START_PROBLEM": str(home.start_problem), "WARMD_DURATIONS": str(home.durations), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),
+                       "WARMD_STATUS": str(home.status), "WARMD_START_PROBLEM": str(home.start_problem), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),
                        "JULIA_NUM_PRECOMPILE_TASKS": threads}
         julia = ["julia", f"+{config.julia}"] if config.julia else ["julia"]
         # Idle priority: hq reserves no CPUs for a start after boot or a crash, so jobs on the box keep theirs.
