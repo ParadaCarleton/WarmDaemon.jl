@@ -221,12 +221,6 @@ function prepare(item::Item, setups::Dict{Symbol, Expr})::Prepared
     return (; item, testset, body, skipped)
 end
 
-"""Why `item` skips: the GPU variable its `skip` reads, when unset, else the `skip` expression."""
-function skip_reason(item::Item, gpu_env::Union{Nothing, String})::String
-    !isnothing(gpu_env) && occursin(gpu_env, string(item.skip)) && !haskey(ENV, gpu_env) && return "$gpu_env unset: pass --gpu"
-    return "skip = $(item.skip)"
-end
-
 """Run `prepared`'s body into its testset, the task RNG seeded by the item's name; returns the testset."""
 function run_item(prepared::Prepared)::DefaultTestSet
     isnothing(prepared.body) && return prepared.testset
@@ -304,7 +298,7 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     on_gpu(item::Item)::Bool = needs_gpu(item, gpu_packages)
     alone_item(item::Item)::Bool = on_gpu(item) || runs_alone(item, setups)
     prepared = [prepare(item, setups) for item in items]
-    reasons = [skip_reason(each.item, suite.gpu_env) for each in prepared if each.skipped]
+    reasons = ["skip = $(each.item.skip)" for each in prepared if each.skipped]
     foreach(reason -> println("WARMD-SKIP $(count(==(reason), reasons)) of $(length(items)) items: $reason"), unique(reasons))
     gpu = filter(each -> on_gpu(each.item), prepared)
     alone = filter(each -> !on_gpu(each.item) && runs_alone(each.item, setups), prepared)
@@ -328,7 +322,7 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     passed = counts.fails + counts.errors + counts.cumulative_fails + counts.cumulative_errors == 0
     world_held || println("WARMD-WORLD FAILED: an item moved the world age while items ran beside it; give it `tags = [:alone]`")
     passed &= world_held
-    # A run of only skipped items tests nothing; it passed silently when GPU items ran without --gpu.
+    # A run of only skipped items tests nothing; it passed silently when GPU items ran without their variable.
     ran_none = length(reasons) == length(items)
     ran_none && println("WARMD-SUITE FAILED: every selected item skipped, so the run tested nothing")
     passed &= !ran_none

@@ -1,6 +1,6 @@
 # Item modules say `using Test, <package>`; Test stands in for the package.
 const TREE = mktempdir()
-W.SETTINGS[] = W.Settings(TREE, TREE, "Test", String[], String[], "", W.ItemSuite(TREE, ["_tests.jl"], ["_testsetup.jl"], "TOY_GPU", nothing))
+W.SETTINGS[] = W.Settings(TREE, TREE, "Test", String[], String[], "", W.ItemSuite(TREE, ["_tests.jl"], ["_testsetup.jl"], nothing))
 W.make_skip_module!()
 
 """Run `f` with stdout in a file; return its result and what it printed."""
@@ -130,13 +130,13 @@ end
 const GPU_ITEM = "@testitem \"on the GPU NAME\" skip = !haskey(ENV, \"TOY_GPU\") begin\n    @test true\nend\n"
 
 @testset "a run whose items all skip fails and names each reason" begin
-    # Regression: GPU items run without --gpu all skipped, and the run passed with no test.
+    # Regression: GPU items run without their variable all skipped, and the run passed with no test.
     haskey(ENV, "TOY_GPU") && delete!(ENV, "TOY_GPU")
     source = replace(GPU_ITEM, "NAME" => "first") * replace(GPU_ITEM, "NAME" => "second") * "@testitem \"off\" skip = true begin\n    @test false\nend\n"
     outcome, printed = run_items(source)
     @test !outcome.passed
     @test occursin("WARMD-SUITE FAILED: every selected item skipped", printed)
-    @test occursin("WARMD-SKIP 2 of 3 items: TOY_GPU unset: pass --gpu", printed)
+    @test occursin("WARMD-SKIP 2 of 3 items: skip = $(Meta.parse("!haskey(ENV, \"TOY_GPU\")"))", printed)
     @test occursin("WARMD-SKIP 1 of 3 items: skip = true", printed)
 end
 
@@ -144,7 +144,7 @@ end
     source = replace(GPU_ITEM, "NAME" => "alone") * "@testitem \"on the CPU\" begin\n    @test true\nend\n"
     outcome, printed = run_items(source)
     @test outcome.passed
-    @test occursin("WARMD-SKIP 1 of 2 items: TOY_GPU unset: pass --gpu", printed)
+    @test occursin("WARMD-SKIP 1 of 2 items: skip = $(Meta.parse("!haskey(ENV, \"TOY_GPU\")"))", printed)
 end
 
 @testset "a run with a failed item fails inside a caller's testset, and the caller gets the failure" begin
@@ -231,7 +231,7 @@ function run_script(source::String)::Tuple{Int, String}
     write(entry, source)
     program = PROGRAM_FILE
     try
-        return captured(() -> W.run_tests(W.ScriptSuite(entry, nothing), String[], Module(:Script)))
+        return captured(() -> W.run_tests(W.ScriptSuite(entry), String[], Module(:Script)))
     finally
         Core.eval(Base, :(PROGRAM_FILE = $program))
     end

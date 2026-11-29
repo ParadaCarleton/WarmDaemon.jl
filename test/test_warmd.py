@@ -38,7 +38,6 @@ hashed = ["Toy/Project.toml", "Toy/test/Project.toml"]
 [test]
 mode = "testitems"
 dir = "test"
-gpu_env = "TOY_GPU"
 """
 HASHED = ("Toy/Project.toml", "Toy/test/Project.toml")
 SCRIPT = "hello.jl"
@@ -146,7 +145,7 @@ def test_the_client_refuses_a_wrong_warmd_toml(state: Path, tmp_path: Path, edit
 
 
 def test_a_floor_may_be_an_integer(tmp_path: Path) -> None:
-    assert warmd.read_config(make_repo(tmp_path, CONFIG + "cpu_use_floor = 1\n")).gpu_env == "TOY_GPU"
+    assert warmd.read_config(make_repo(tmp_path, CONFIG + "cpu_use_floor = 1\n")).name == "toy"
 
 
 def test_the_client_refuses_a_cwd_without_a_hashed_file(state: Path, tmp_path: Path) -> None:
@@ -297,32 +296,6 @@ def test_the_client_runs_the_script_with_its_arguments_and_environment(state: Pa
     count = int(fields[1])
     assert fields[0] == "run" and r'WARMD_PROBE=x\"y' in fields[2:2 + count]
     assert fields[2 + count:] == [SCRIPT, "a b", ""]
-
-
-@pytest.mark.parametrize(("args", "env", "expected"), [(["test"], {}, None), (["test", "--gpu"], {}, "1"), (["test"], {"TOY_GPU": "1"}, "1")])
-def test_the_client_sends_the_gpu_variable_only_for_gpu_runs(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-                                                              args: list[str], env: dict[str, str], expected: str | None) -> None:
-    monkeypatch.delenv("TOY_GPU", raising=False)
-    repo = make_repo(tmp_path)
-    requests: list[list[str]] = []
-    server = serve(state, 6, repo_hash(repo), requests)
-    done = client(state, repo, *args, "test/a_tests.jl", OMP_NUM_THREADS="6", **env)
-    server.close()
-    fields = arguments(requests[0])
-    assert done.returncode == 0 and fields[0] == "test" and fields[-2:] == ["", "test/a_tests.jl"] and "--gpu" not in fields
-    assert next((field for field in fields if field.startswith("TOY_GPU=")), None) == (None if expected is None else f"TOY_GPU={expected}")
-
-
-def test_gpu_runs_need_a_gpu_variable(state: Path, tmp_path: Path) -> None:
-    done = client(state, make_repo(tmp_path, CONFIG.replace('gpu_env = "TOY_GPU"\n', "")), "test", "--gpu")
-    assert done.returncode == 64 and "gpu_env" in done.stderr
-
-
-@pytest.mark.parametrize("setting", ["0", "", "yes"])
-def test_the_client_refuses_a_gpu_variable_other_than_1(state: Path, tmp_path: Path, setting: str) -> None:
-    """Regression: a GPU item's skip tests only whether the variable is set, so TOY_GPU=0 ran the GPU items."""
-    done = client(state, make_repo(tmp_path), "test", "test/a_tests.jl", TOY_GPU=setting)
-    assert done.returncode == 64 and f"TOY_GPU={setting}: GPU items run whenever it is set" in done.stderr, done.stderr
 
 
 def test_the_client_syncs_only_after_the_daemon_releases_the_sync_lock(state: Path, tmp_path: Path) -> None:
@@ -942,17 +915,17 @@ def test_a_live_suite_restarts_cold_when_a_cached_setup_names_a_redefined_type(l
     source = repo / "Toy" / "src" / "Toy.jl"
     source.write_text(source.read_text().replace("    x::Int\nend", "    x::Int\n    y::Int\nend\nPoint(x::Int) = Point(x, 0)").replace("abs(point.x)", "abs(point.x) + abs(point.y)"))
     second = live_client(live, "test")
-    assert first.returncode == 0 and "WARMD-SKIP 1 of 3 items: TOY_GPU unset: pass --gpu" in first.stdout, first.stdout + first.stderr
+    assert first.returncode == 0 and "WARMD-SKIP 1 of 3 items: skip = " in first.stdout, first.stdout + first.stderr
     assert second.returncode == 0 and "Revise left stale types" in second.stderr and "Points.ORIGIN" in second.stderr, second.stdout + second.stderr
     assert daemon_pid(state) != pid, "the daemon kept the stale setup"
 
 
 @JULIA_TESTS
 def test_a_live_run_of_only_skipped_items_fails_and_says_why(live: tuple[Path, Path]) -> None:
-    """Regression: GPU items run without --gpu all skipped, and the run passed with no test."""
+    """Regression: GPU items run without their variable all skipped, and the run passed with no test."""
     skipped = live_client(live, "test", "Toy/test/gpu_tests.jl")
-    on_gpu = live_client(live, "test", "--gpu", "Toy/test/gpu_tests.jl")
-    assert skipped.returncode == 1 and "TOY_GPU unset: pass --gpu" in skipped.stdout and "every selected item skipped" in skipped.stdout, skipped.stdout
+    on_gpu = live_client(live, "test", "Toy/test/gpu_tests.jl", TOY_GPU="1")
+    assert skipped.returncode == 1 and "skip = " in skipped.stdout and "every selected item skipped" in skipped.stdout, skipped.stdout
     assert on_gpu.returncode == 0, on_gpu.stdout + on_gpu.stderr
 
 

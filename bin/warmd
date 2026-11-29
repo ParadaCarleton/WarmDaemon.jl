@@ -2,7 +2,7 @@
 """warmd: run scripts and test suites in a warm Julia daemon, one daemon per repository.
 
   warmd run SCRIPT [ARGS...]     run SCRIPT in the daemon, from its tree copy; the job directory stays the working directory
-  warmd test [--gpu] [FILES...]  run the repository's suite, or the named test files, in the daemon
+  warmd test [FILES...]          run the repository's suite, or the named test files, in the daemon
   warmd stop                     end the daemon unless a client runs a job (exit 76); its supervisor restarts it
   warmd daemon NAME              start daemon NAME on every core; its systemd unit or shell loop calls this after every exit
 
@@ -54,12 +54,11 @@ class Config:
     julia: str | None
     hashed: tuple[str, ...]
     preload: tuple[str, ...]
-    gpu_env: str | None
 
 
 TOP_KEYS = {"name": str, "package": str, "project": str, "julia": str, "hashed": list, "preload": list, "gpu_packages": list, "startup": str, "test": dict}
-MODE_KEYS = {"testitems": ({"dir"}, {"dir": str, "gpu_env": str, "cpu_use_floor": float, "test_suffixes": list, "setup_suffixes": list}),
-             "script": ({"entry"}, {"entry": str, "gpu_env": str})}
+MODE_KEYS = {"testitems": ({"dir"}, {"dir": str, "cpu_use_floor": float, "test_suffixes": list, "setup_suffixes": list}),
+             "script": ({"entry"}, {"entry": str})}
 
 
 class ConfigError(Exception):
@@ -93,7 +92,7 @@ def read_config(root: Path) -> Config:
     if not NAME.fullmatch(table["name"]):
         raise ConfigError(f"{CONFIG_FILE} name {table['name']!r} must match {NAME.pattern}")
     return Config(table["name"], table["package"], table["project"], table.get("julia"), tuple(table["hashed"]),
-                  tuple(table.get("preload", [])), test.get("gpu_env"))
+                  tuple(table.get("preload", [])))
 
 
 def config_or_exit(root: Path) -> Config:
@@ -509,7 +508,7 @@ def daemon(name: str) -> int:
     return code
 
 
-USAGE = "usage: warmd run SCRIPT [ARGS...] | warmd test [--gpu] [FILES...] | warmd stop | warmd daemon NAME"
+USAGE = "usage: warmd run SCRIPT [ARGS...] | warmd test [FILES...] | warmd stop | warmd daemon NAME"
 
 
 def main(argv: list[str]) -> int:
@@ -517,13 +516,7 @@ def main(argv: list[str]) -> int:
     if command == "run" and rest:
         return run("run", rest[0], rest[1:])
     if command == "test":
-        gpu_env = config_or_exit(Path.cwd()).gpu_env
-        if "--gpu" in rest:
-            os.environ[gpu_env or die(f"--gpu needs test.gpu_env in {CONFIG_FILE}", 64)] = "1"
-        # A GPU item's skip tests only whether the variable is set, so "0" would run it.
-        if gpu_env and os.environ.get(gpu_env, "1") != "1":
-            die(f"{gpu_env}={os.environ[gpu_env]}: GPU items run whenever it is set; unset it, or pass --gpu", 64)
-        return run("test", "", [name for name in rest if name != "--gpu"])
+        return run("test", "", rest)
     if command == "stop" and not rest:
         return stop()
     if command == "daemon" and len(rest) == 1 and NAME.fullmatch(rest[0]):
