@@ -7,6 +7,7 @@ and CPU priority.
 module WarmDaemon
 
 using DaemonMode: DaemonMode
+using Logging: ConsoleLogger, with_logger
 using Random: Random
 using Revise: Revise
 using TOML: TOML

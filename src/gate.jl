@@ -47,10 +47,16 @@ that made it rebuild the runner's cached modules (empty when it kept them).
 const Verdict = @NamedTuple{restart::Union{Nothing, String}, dropped::Vector{String}}
 
 """
-Apply pending edits to the tree. A run goes on when Revise applied every edit and no tree package names a replaced
+Apply pending edits to the tree; Revise's log records go to the journal. The client reads the reply's first line as
+warmd's mark, so a warning sent to the client before it would break the reply (a file that leaves the package warns).
+"""
+revise_gate(tree::AbstractString)::Verdict = with_logger(() -> gate_verdict(tree), ConsoleLogger(JOURNAL[]))
+
+"""
+The verdict on `tree`'s pending edits. A run goes on when Revise applied every edit and no tree package names a replaced
 type. Stale types only in the runner's cached setup and item modules drop those modules, which the run builds again.
 """
-function revise_gate(tree::AbstractString)::Verdict
+function gate_verdict(tree::AbstractString)::Verdict
     keep(restart::String) = (; restart, dropped = String[])
     sources = loaded_sources(tree)
     isempty(sources) && return keep("Revise tracks no package file under $tree, so a file that left the package would go unseen")

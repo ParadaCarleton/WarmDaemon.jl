@@ -2,7 +2,7 @@
 
 julia_version = "1.13.4"
 manifest_format = "2.1"
-project_hash = "62248dec99088aceea88448836c35229da8bd3a9"
+project_hash = "16ee498023235e0823c98dbd5ceae51f5cecac7f"
 
 [[deps.ArgTools]]
 uuid = "0dad84c5-d112-42e6-8d28-ef12dabb789f"
@@ -278,7 +278,7 @@ uuid = "4ec0a83e-493e-50e2-b9ac-8f72acf5a8f5"
 version = "1.11.0"
 
 [[deps.WarmDaemon]]
-deps = ["DaemonMode", "Random", "Revise", "TOML", "Test"]
+deps = ["DaemonMode", "Logging", "Random", "Revise", "TOML", "Test"]
 path = "."
 uuid = "0f3b9e47-3bab-4ec9-95cc-38b67b2e5215"
 version = "0.1.0"

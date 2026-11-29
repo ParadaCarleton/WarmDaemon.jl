@@ -54,6 +54,31 @@ end
     W.Revise.revise(; throw = true)
 end
 
+@testset "the gate's log records go to the journal, so the reply starts with warmd's mark" begin
+    # Regression: Revise's warning for a dropped include reached the client before WARMD-REVISE, so the client failed.
+    tree = mktempdir()
+    mkpath(joinpath(tree, "GateDrop", "src"))
+    write(joinpath(tree, "GateDrop", "Project.toml"), "name = \"GateDrop\"\nuuid = \"$(Base.UUID(rand(UInt128)))\"\nversion = \"0.1.0\"\n")
+    source = joinpath(tree, "GateDrop", "src", "GateDrop.jl")
+    write(joinpath(tree, "GateDrop", "src", "extra.jl"), "extra() = 1\n")
+    write(source, "module GateDrop\ninclude(\"extra.jl\")\nend\n")
+    tree in LOAD_PATH || push!(LOAD_PATH, tree)
+    Base.require(Main, :GateDrop)
+    W.record_stamps!(tree)
+    journal, saved = IOBuffer(), W.JOURNAL[]
+    W.JOURNAL[] = journal
+    verdict = try
+        @test_logs @lock W.Revise.revise_lock begin
+            replace_file(source, "module GateDrop\nend\n")
+            W.revise_gate(tree)
+        end
+    finally
+        W.JOURNAL[] = saved
+    end
+    @test startswith(verdict.restart, "Source files left the package")
+    @test occursin("no longer `include`d", String(take!(journal)))
+end
+
 @testset "the gate revises a package that loaded after its stamps were recorded" begin
     # A run may load a tree package the start did not; its files have no stamp until the next gate.
     tree = mktempdir()
