@@ -182,13 +182,14 @@ def fake_julia(tmp_path: Path, body: str) -> str:
 @pytest.mark.parametrize(("override", "want"), [({"WARMD_THREADS": "3"}, "3"), ({}, str(len(os.sched_getaffinity(0)))),
                                                 ({"OMP_NUM_THREADS": "2"}, str(len(os.sched_getaffinity(0))))])
 def test_the_daemon_runs_and_precompiles_on_every_core_unless_told(state: Path, tmp_path: Path, override: dict[str, str], want: str) -> None:
-    """The daemon takes every core of its box; its precompile uses the same count."""
+    """The daemon takes every core of its box; its precompile and garbage collector use the same count."""
     make_repo(state / "toy" / "tree")
     path = fake_julia(tmp_path, f'echo "$JULIA_NUM_PRECOMPILE_TASKS $ARGV" >> {tmp_path / "calls"}\n[[ $* == *serve* ]] && touch "$WARMD_STATUS"\nexit 0')
     done = start(state, PATH=path, **override)
     assert done.returncode == 0, done.stderr
     server = (tmp_path / "calls").read_text().split()
     assert server[0] == server[server.index("-t") + 1] == want
+    assert f"--gcthreads={want}" in server
     assert any(re.fullmatch(r"--heap-size-hint=[1-9][0-9]*M", argument) for argument in server)
     assert not (state / "toy" / "status").exists(), "the start left the status of a daemon that exited"
 

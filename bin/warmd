@@ -491,8 +491,9 @@ def daemon(name: str) -> int:
                        "JULIA_NUM_PRECOMPILE_TASKS": threads}
     julia = ["julia", f"+{config.julia}"] if config.julia else ["julia"]
     # Julia's GC reads memory.max but not memory.high, which throttles every thread once passed.
+    # Julia marks on half of `-t` by default, which idles cores in allocation-heavy jobs; mark on all of them.
     heap = memory_budget() * 3 // 4 // 2**20
-    code = subprocess.run([*julia, "--startup-file=no", f"--project={project}", "-t", threads, f"--heap-size-hint={heap}M", "-e", SERVE],
+    code = subprocess.run([*julia, "--startup-file=no", f"--project={project}", "-t", threads, f"--gcthreads={threads}", f"--heap-size-hint={heap}M", "-e", SERVE],
                           env=environment).returncode
     # An exit after the server wrote its status (a stop, a failed revision or load) leaves no fault.
     served = home.status.exists()
