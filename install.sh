@@ -3,7 +3,7 @@
 # Install warmd on BOX and restart the daemon of REPO there. Copies the tracked files of this checkout to
 # BOX:~/.local/share/warmd, and those of REPO to the daemon's tree, so the daemon never starts on a tree that lacks a
 # hashed file. Systemd boxes get the user unit warmd@NAME, enabled and restarted; the local machine's runs in background.slice
-# under MemoryHigh=18G. Other boxes (box-b) get a new `warmd loop NAME`. Refuses while a client holds the daemon's lock.
+# under MemoryHigh=18G. Other boxes (box-b) get a new shell loop over `warmd daemon NAME`. Refuses while a client holds the daemon's lock.
 # Refuses unless this checkout's files equal main's and main equals GitHub's, and prints the main commit it installs.
 set -euo pipefail
 box=$1
@@ -42,6 +42,7 @@ if [[ $manager =~ ^(running|degraded|starting|initializing)$ ]]; then
     [ "$box" = laptop ] && unit=$(sed 's/^\[Service\]$/[Service]\nSlice=background.slice\nMemoryHigh=18G/' <<<"$unit")
     run "printf '%s\n' '$unit' > ~/.config/systemd/user/warmd@.service && systemctl --user daemon-reload && systemctl --user enable warmd@$name && systemctl --user restart warmd@$name"
 else
-    # setsid makes the loop lead its process group, so one kill ends it, its daemon start and the server.
-    run "for pid in \$(pgrep -f 'bin/warmd loop $name\$'); do kill -TERM -- -\$pid; done; sleep 2; setsid nohup ~/$code/bin/warmd loop $name > ~/$state/loop.log 2>&1 < /dev/null &"
+    # setsid makes flock lead the loop's process group, so one kill ends it, its daemon start and the server.
+    # The pattern names this home's lock of this daemon, or the Python `warmd loop` of earlier installs.
+    run "for pid in \$(pgrep -f \"^flock -n \$HOME/$state/loop.lock |bin/warmd loop $name\$\"); do kill -TERM -- -\$pid; done; sleep 2; setsid nohup flock -n ~/$state/loop.lock sh -c 'while :; do ~/$code/bin/warmd daemon $name; sleep 20; done' > ~/$state/loop.log 2>&1 < /dev/null &"
 fi

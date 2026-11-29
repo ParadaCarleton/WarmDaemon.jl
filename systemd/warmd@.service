@@ -5,12 +5,9 @@ Description=warmd warm Julia daemon %i
 Type=simple
 ExecStart=%h/.local/share/warmd/bin/warmd daemon %i
 Restart=always
-# The start takes only CPU that jobs leave free; the server clears cpu.idle once it has loaded.
-CPUWeight=idle
 RestartSec=20
 Environment=PATH=%h/.local/share/mise/shims:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=JULIA_DEPOT_PATH=%h/.julia
-Environment=WARMD_SUPERVISED=1
 TimeoutStopSec=30
 
 [Install]
