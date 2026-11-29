@@ -934,7 +934,7 @@ def test_a_live_run_leaves_no_environment_behind(live: tuple[Path, Path]) -> Non
 
 
 @JULIA_TESTS
-def test_a_live_suite_rebuilds_a_setup_that_names_a_redefined_type(live: tuple[Path, Path]) -> None:
+def test_a_live_suite_restarts_cold_when_a_cached_setup_names_a_redefined_type(live: tuple[Path, Path]) -> None:
     """Regression: a cached setup kept the old struct, so its item failed until a cold restart."""
     state, repo = live
     first = live_client(live, "test")
@@ -943,8 +943,8 @@ def test_a_live_suite_rebuilds_a_setup_that_names_a_redefined_type(live: tuple[P
     source.write_text(source.read_text().replace("    x::Int\nend", "    x::Int\n    y::Int\nend\nPoint(x::Int) = Point(x, 0)").replace("abs(point.x)", "abs(point.x) + abs(point.y)"))
     second = live_client(live, "test")
     assert first.returncode == 0 and "WARMD-SKIP 1 of 3 items: TOY_GPU unset: pass --gpu" in first.stdout, first.stdout + first.stderr
-    assert second.returncode == 0 and "rebuilt the cached test modules" in second.stdout and "Points.ORIGIN" in second.stdout, second.stdout + second.stderr
-    assert daemon_pid(state) == pid, "the daemon restarted"
+    assert second.returncode == 0 and "Revise left stale types" in second.stderr and "Points.ORIGIN" in second.stderr, second.stdout + second.stderr
+    assert daemon_pid(state) != pid, "the daemon kept the stale setup"
 
 
 @JULIA_TESTS
