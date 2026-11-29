@@ -4,14 +4,13 @@
   warmd run SCRIPT [ARGS...]     run SCRIPT in the daemon, from its tree copy; the job directory stays the working directory
   warmd test [--gpu] [FILES...]  run the repository's suite, or the named test files, in the daemon
   warmd stop                     end the daemon unless a client runs a job (exit 76); its supervisor restarts it
-  warmd status                   print the daemon's status
   warmd daemon NAME              start daemon NAME on every core; its systemd unit or shell loop calls this after every exit
 
-Call `run`, `test`, `stop` and `status` from the root of a boxrun job directory that holds a warmd.toml. The client copies
+Call `run`, `test` and `stop` from the root of a boxrun job directory that holds a warmd.toml. The client copies
 the files that `.boxrun-files` lists into the daemon's tree, restarts the daemon when a hashed file or the installed warmd
 changed, and streams the run's output. Runs and suites work in the job directory, so a relative output path lands there;
 scripts and test files load from the daemon's tree. The first run after a start compiles what it calls; later runs reuse it.
-Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 70 daemon lost; 73 wait timed out; 74 read-only state; 76 daemon busy;
+Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 70 daemon lost; 73 wait timed out; 74 no state directory; 76 daemon busy;
 77 revision failed twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start.
 """
 import contextlib
@@ -24,7 +23,7 @@ import subprocess
 import sys
 import time
 import tomllib
-from dataclasses import dataclass, fields
+from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, NoReturn
 
@@ -33,8 +32,8 @@ STATE = Path(os.environ.get("WARMD_STATE", Path.home() / ".local" / "state" / "w
 CONFIG_FILE, COPIED_LIST = "warmd.toml", ".boxrun-files"
 WAIT_SECONDS = int(os.environ.get("WARMD_WAIT_SECONDS", 7200))
 SKIPPED_ENV = {"JULIA_LOAD_PATH", "JULIA_PROJECT", "JULIA_DEPOT_PATH", "PWD", "OLDPWD", "_", "SHLVL"}
-# Request protocol and reply marks; src/request.jl defines the same.
-PROTOCOL, ACK_MARK, REVISE_MARK = "warmd-1", b"\x1eWARMD-ACK\n", b"\x1eWARMD-REVISE\n"
+# Reply marks; src/request.jl defines the same.
+ACK_MARK, REVISE_MARK = b"\x1eWARMD-ACK\n", b"\x1eWARMD-REVISE\n"
 END = b"DaemonMode::end_"
 FINAL_TOKEN = re.compile(rb"DaemonMode::end_(ok|er)(?::(-?\d+))?\n")
 TOKEN_TAIL = re.compile(rb"(?:o|ok\n?|e|er(?::-?\d*)?\n?)?")
@@ -141,20 +140,13 @@ class Home:
         return self.root / files[name]
 
 
-def home_of(name: str) -> Home:
-    return Home(STATE / name)
-
-
 def writable_home(name: str) -> Home:
-    """The state directory of daemon `name`, created; exit 74 where it is read-only."""
-    home = home_of(name)
+    """The state directory of daemon `name`, created; exit 74 when it cannot be."""
+    home = Home(STATE / name)
     try:
         home.root.mkdir(parents=True, exist_ok=True)
     except OSError as problem:
         die(f"cannot create {home.root}: {problem.strerror}", 74)
-    if not os.access(home.root, os.W_OK):
-        # boxrun binds a home path writable only when it exists at job start.
-        die(f"{home.root} is read-only here; a sandbox that started before {STATE} existed mounts it read-only; rerun the job", 74)
     return home
 
 
@@ -165,7 +157,6 @@ class Status:
     code_hash: str
     pid: int
     threads: int
-    wrapper: str
 
 
 def connect(home: Home, timeout: float = 30) -> socket.socket:
@@ -180,14 +171,11 @@ def connect(home: Home, timeout: float = 30) -> socket.socket:
 
 
 def read_status(home: Home) -> Status | None:
-    """The status of a daemon that serves at `home`, or None when none does; exit 70 on a status of another version."""
+    """The status of a daemon that serves at `home`, or None when none does."""
     try:
         table = tomllib.loads(home.status.read_text())
     except (FileNotFoundError, tomllib.TOMLDecodeError):
         return None
-    types = {field.name: field.type for field in fields(Status)}
-    if table.keys() != types.keys() or not all(isinstance(table[key], types[key]) for key in types):
-        die(f"the daemon at {home.root} wrote a status of another warmd version: {table}", 70)
     status = Status(**table)
     try:
         os.kill(status.pid, 0)
@@ -313,11 +301,11 @@ def quote_arguments(args: list[str]) -> str:
     return " ".join(map(quote, args))
 
 
-def request_bytes(directory: Path, wrapper: str, kind: str, script: str, args: list[str]) -> bytes:
-    """A DaemonMode runfile request: the wrapper runs in `directory` with the protocol, kind, environment, script and arguments."""
+def request_bytes(directory: Path, kind: str, script: str, args: list[str]) -> bytes:
+    """A DaemonMode runfile request: the wrapper runs in `directory` with the kind, environment, script and arguments."""
     environment = [f"{key}={value}" for key, value in os.environ.items() if key not in SKIPPED_ENV]
-    fields_ = [PROTOCOL, kind, str(len(environment)), *environment, script, *args]
-    return f"DaemonMode::runfile\n{directory}\n{wrapper}\n{quote_arguments(fields_)}\n".encode("utf-8", "surrogateescape")
+    fields = [kind, str(len(environment)), *environment, script, *args]
+    return f"DaemonMode::runfile\n{directory}\n{CODE / 'src' / 'wrapper.jl'}\n{quote_arguments(fields)}\n".encode("utf-8", "surrogateescape")
 
 
 def token_start(held: bytes) -> int:
@@ -389,7 +377,7 @@ def deliver(home: Home, request: bytes) -> socket.socket | None:
 def send_run(home: Home, found: Status, kind: str, script: str, args: list[str]) -> int | str:
     """Send the run to the daemon `found` and stream the reply (see `stream`). "GONE" only when that daemon exited, as for
     a restart, before it took the run."""
-    if (sock := deliver(home, request_bytes(Path.cwd(), found.wrapper, kind, script, args))) is None:
+    if (sock := deliver(home, request_bytes(Path.cwd(), kind, script, args))) is None:
         outcome: int | str = "GONE"
     else:
         with sock:
@@ -415,9 +403,6 @@ def run(kind: str, script: str, args: list[str]) -> int:
         script, files = script_request(script, files)
     home = writable_home(config.name)
     lock = take_lock(home.lock, "another warmd client")
-    # A daemon starting on another tree holds the sync lock; stop it before the sync waits on it.
-    if (found := read_status(home)) and (reason := mismatch(found, tree_hash(Path.cwd(), config))):
-        restart(home, reason)
     home.tree.mkdir(exist_ok=True)
     with take_lock(home.sync_lock, "the daemon's start"):
         sync_tree(home.tree, files)
@@ -448,25 +433,6 @@ def stop() -> int:
         if read_status(home) is None:
             die("no daemon answers", 70)
         send_stop(home)
-    return 0
-
-
-def status() -> int:
-    """Print the status of the daemon of the repository at the cwd; exit 70 when none serves."""
-    home = home_of(config_or_exit(Path.cwd()).name)
-    found = read_status(home)
-    if found is None:
-        fault = home.fault.read_text().split("\n", 1)[-1].strip() if home.fault.is_file() else "none"
-        die(f"no daemon serves at {home.root}; last start fault: {fault}", 70)
-    with open(home.lock, "a") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            busy = False
-        except BlockingIOError:
-            busy = True
-    current = "current" if found.code_hash == code_hash() else "stale: the installed warmd changed"
-    print(f"pid {found.pid}, {found.threads} threads, {'busy' if busy else 'idle'}, "
-          f"tree hash {found.hash[:8]}, code {current}")
     return 0
 
 
@@ -507,13 +473,9 @@ def daemon(name: str) -> int:
         partial.rename(home.fault)
         die(reason, 2)
 
-    # A service may inherit OMP_THREAD_LIMIT; only a job's OMP_NUM_THREADS may lower the count.
-    threads = os.environ.get("WARMD_THREADS") or os.environ.get("OMP_NUM_THREADS") or str(len(os.sched_getaffinity(0)))
+    threads = os.environ.get("WARMD_THREADS") or str(len(os.sched_getaffinity(0)))
     if not re.fullmatch(r"[1-9][0-9]*", threads):
         fail(f"bad thread count {threads!r}")
-    while not (home.tree.is_dir() and any(home.tree.iterdir())):
-        print(f"warmd daemon: waiting for the first warmd run to fill {home.tree}", flush=True)
-        time.sleep(10)
     # The start reads the tree; a client syncs it only under the sync lock. The server takes the lock again before it
     # reads; a sync between the two can only stale the hash, and a client restarts a daemon with a stale hash.
     with open(home.sync_lock, "a") as sync:
@@ -529,7 +491,7 @@ def daemon(name: str) -> int:
         environment = {**os.environ, "WARMD_HASH": tree_hash(home.tree, config), "WARMD_CODE_HASH": code_hash(), "WARMD_CODE": str(CODE),
                        "WARMD_PROJECT": str(project), "WARMD_TREE": str(home.tree), "WARMD_SOCKET": str(home.sock),
                        "WARMD_STATUS": str(home.status), "WARMD_START_PROBLEM": str(home.start_problem), "WARMD_DURATIONS": str(home.durations), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),
-                       "RETESTITEMS_NWORKERS": "0", "JULIA_NUM_PRECOMPILE_TASKS": threads}
+                       "JULIA_NUM_PRECOMPILE_TASKS": threads}
         julia = ["julia", f"+{config.julia}"] if config.julia else ["julia"]
         # Idle priority: hq reserves no CPUs for a start after boot or a crash, so jobs on the box keep theirs.
         if subprocess.run(["nice", "-n", "19", *julia, "--startup-file=no", f"--project={project}", "-e", PRECOMPILE], env=environment).returncode:
@@ -547,7 +509,7 @@ def daemon(name: str) -> int:
     return code
 
 
-USAGE = "usage: warmd run SCRIPT [ARGS...] | warmd test [--gpu] [FILES...] | warmd stop | warmd status | warmd daemon NAME"
+USAGE = "usage: warmd run SCRIPT [ARGS...] | warmd test [--gpu] [FILES...] | warmd stop | warmd daemon NAME"
 
 
 def main(argv: list[str]) -> int:
@@ -562,8 +524,8 @@ def main(argv: list[str]) -> int:
         if gpu_env and os.environ.get(gpu_env, "1") != "1":
             die(f"{gpu_env}={os.environ[gpu_env]}: GPU items run whenever it is set; unset it, or pass --gpu", 64)
         return run("test", "", [name for name in rest if name != "--gpu"])
-    if command in ("stop", "status") and not rest:
-        return stop() if command == "stop" else status()
+    if command == "stop" and not rest:
+        return stop()
     if command == "daemon" and len(rest) == 1 and NAME.fullmatch(rest[0]):
         return daemon(rest[0])
     die(USAGE, 64)

@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -82,7 +83,7 @@ def write_status(state: Path, tree_hash: str, threads: int, pid: int | None = No
     home = state / "toy"
     home.mkdir(parents=True, exist_ok=True)
     (home / "status").write_text(f'hash = "{tree_hash}"\ncode_hash = "{warmd.code_hash()}"\npid = {pid or os.getpid()}\n'
-                                 f'threads = {threads}\nwrapper = "/warmd/wrapper.jl"\n')
+                                 f'threads = {threads}\n')
 
 
 def serve(state: Path, threads: int, tree_hash: str, requests: list[list[str]], replies: tuple[bytes, ...] = ()) -> socket.socket:
@@ -118,7 +119,7 @@ def arguments(request: list[str]) -> list[str]:
     return re.findall(r'"((?:[^"\\]|\\.)*)"|\'\'', request[2])
 
 
-@pytest.mark.parametrize("command", [["run", SCRIPT], ["test"], ["stop"], ["status"]])
+@pytest.mark.parametrize("command", [["run", SCRIPT], ["test"], ["stop"]])
 def test_the_client_refuses_a_cwd_without_warmd_toml(state: Path, tmp_path: Path, command: list[str]) -> None:
     done = client(state, tmp_path, *command)
     assert done.returncode == 64 and "warmd.toml" in done.stderr
@@ -178,9 +179,8 @@ def fake_julia(tmp_path: Path, body: str) -> str:
     return f"{fake.parent}:{os.environ['PATH']}"
 
 
-@pytest.mark.parametrize(("override", "want"), [({"WARMD_THREADS": "3"}, "3"), ({"OMP_NUM_THREADS": "2"}, "2"),
-                                                ({"WARMD_THREADS": "3", "OMP_NUM_THREADS": "2"}, "3"), ({}, str(len(os.sched_getaffinity(0)))),
-                                                ({"OMP_THREAD_LIMIT": "2"}, str(len(os.sched_getaffinity(0))))])
+@pytest.mark.parametrize(("override", "want"), [({"WARMD_THREADS": "3"}, "3"), ({}, str(len(os.sched_getaffinity(0)))),
+                                                ({"OMP_NUM_THREADS": "2"}, str(len(os.sched_getaffinity(0))))])
 def test_the_daemon_runs_and_precompiles_on_every_core_unless_told(state: Path, tmp_path: Path, override: dict[str, str], want: str) -> None:
     """The daemon takes every core of its box; the start's precompile uses the same count."""
     make_repo(state / "toy" / "tree")
@@ -230,12 +230,6 @@ def test_the_daemon_holds_the_sync_lock_while_it_precompiles_the_tree(state: Pat
 def test_the_daemon_needs_a_fixed_thread_count(state: Path, threads: str) -> None:
     done = start(state, WARMD_THREADS=threads)
     assert done.returncode == 2 and "thread count" in done.stderr
-
-
-def test_the_daemon_waits_with_a_message_for_an_empty_tree(state: Path) -> None:
-    with pytest.raises(subprocess.TimeoutExpired) as waiting:
-        start(state)
-    assert b"waiting for the first warmd run" in waiting.value.stdout
 
 
 @pytest.mark.parametrize(("failing", "code", "reason"), [
@@ -306,11 +300,11 @@ def test_the_client_runs_the_script_with_its_arguments_and_environment(state: Pa
     assert done.returncode == 0 and done.stdout == "hi\n", done.stderr
     directory, wrapper, _ = requests[0]
     # The run works in the job directory; the daemon reads the script from its tree.
-    assert directory == str(repo.resolve()) and wrapper == "/warmd/wrapper.jl"
+    assert directory == str(repo.resolve()) and wrapper == str(ROOT / "src" / "wrapper.jl")
     fields = arguments(requests[0])
-    count = int(fields[2])
-    assert fields[:2] == ["warmd-1", "run"] and r'WARMD_PROBE=x\"y' in fields[3:3 + count]
-    assert fields[3 + count:] == [SCRIPT, "a b", ""]
+    count = int(fields[1])
+    assert fields[0] == "run" and r'WARMD_PROBE=x\"y' in fields[2:2 + count]
+    assert fields[2 + count:] == [SCRIPT, "a b", ""]
 
 
 @pytest.mark.parametrize(("args", "env", "expected"), [(["test"], {}, None), (["test", "--gpu"], {}, "1"), (["test"], {"TOY_GPU": "1"}, "1")])
@@ -323,7 +317,7 @@ def test_the_client_sends_the_gpu_variable_only_for_gpu_runs(state: Path, tmp_pa
     done = client(state, repo, *args, "test/a_tests.jl", OMP_NUM_THREADS="6", **env)
     server.close()
     fields = arguments(requests[0])
-    assert done.returncode == 0 and fields[1] == "test" and fields[-2:] == ["", "test/a_tests.jl"] and "--gpu" not in fields
+    assert done.returncode == 0 and fields[0] == "test" and fields[-2:] == ["", "test/a_tests.jl"] and "--gpu" not in fields
     assert next((field for field in fields if field.startswith("TOY_GPU=")), None) == (None if expected is None else f"TOY_GPU={expected}")
 
 
@@ -360,7 +354,7 @@ def test_the_client_restarts_a_daemon_whose_hashed_files_changed(state: Path, tm
     server = serve(state, 6, "0" * 40, requests)
     done = client(state, repo, "test", OMP_NUM_THREADS="6")
     server.close()
-    # The fake never restarts, so the client times out waiting for a new daemon; it stops the old one before the sync.
+    # The fake never restarts, so the client times out waiting for a new daemon.
     assert done.returncode == 73 and requests and all(request == ["STOP"] for request in requests) and "hashed file changed" in done.stderr, done.stderr
 
 
@@ -489,14 +483,6 @@ def test_the_client_reads_the_exit_code_from_the_end_of_the_reply(state: Path, t
     assert (done.returncode, done.stdout) == (code, stdout), done.stderr
 
 
-def test_the_client_refuses_a_status_of_another_version(state: Path, tmp_path: Path) -> None:
-    repo = make_repo(tmp_path)
-    (state / "toy").mkdir(parents=True)
-    (state / "toy" / "status").write_text(f'hash = "{repo_hash(repo)}"\npid = {os.getpid()}\n')
-    done = client(state, repo, "test", OMP_NUM_THREADS="6", WARMD_WAIT_SECONDS="60")
-    assert done.returncode == 70 and "another warmd version" in done.stderr, done.stderr
-
-
 def test_a_status_without_a_live_server_counts_as_no_daemon(state: Path, tmp_path: Path) -> None:
     """A daemon that crashed leaves its status file; the client waits for a new one."""
     repo = make_repo(tmp_path)
@@ -549,7 +535,7 @@ def test_the_client_syncs_a_script_the_job_wrote_and_sends_an_outside_script_by_
     server.close()
     assert written.returncode == 0 and far.returncode == 0, written.stderr + far.stderr
     assert synced == "println(1)"
-    scripts = [fields[3 + int(fields[2])] for fields in map(arguments, requests)]
+    scripts = [fields[2 + int(fields[1])] for fields in map(arguments, requests)]
     assert scripts == ["written.jl", str(outside.resolve())]
     # Each run syncs the copied files and its own script, so the earlier run's script leaves the tree.
     assert not (state / "toy" / "tree" / "outside.jl").exists() and not (state / "toy" / "tree" / "written.jl").exists()
@@ -559,18 +545,6 @@ def test_the_client_syncs_a_script_the_job_wrote_and_sends_an_outside_script_by_
 def test_a_script_joins_the_file_list_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: str, want: str) -> None:
     monkeypatch.chdir(tmp_path)
     assert warmd.script_request("x.jl", files) == ("x.jl", want)
-
-
-@pytest.mark.parametrize("command", [["run", SCRIPT], ["test"], ["stop"]])
-def test_the_client_names_a_read_only_state_directory(state: Path, tmp_path: Path, command: list[str]) -> None:
-    """Regression: a job sandbox mounted the state directory read-only, and the client died in a traceback."""
-    (state / "toy").mkdir()
-    (state / "toy").chmod(0o555)
-    try:
-        done = client(state, make_repo(tmp_path), *command)
-    finally:
-        (state / "toy").chmod(0o755)
-    assert done.returncode == 74 and "is read-only here" in done.stderr and "Traceback" not in done.stderr, done.stderr
 
 
 def test_the_client_refuses_a_job_directory_without_the_copied_file_list(state: Path, tmp_path: Path) -> None:
@@ -630,16 +604,8 @@ def test_stop_leaves_a_daemon_running_while_a_client_holds_the_lock(state: Path,
     with open(state / "toy" / "lock", "w") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
         done = client(state, repo, "stop")
-        busy = client(state, repo, "status")
     server.close()
     assert done.returncode == 76 and "stop refused" in done.stderr and not requests
-    assert busy.returncode == 0 and "busy" in busy.stdout
-
-
-def test_status_names_the_last_start_fault(state: Path, tmp_path: Path) -> None:
-    assert start(state, WARMD_THREADS="0").returncode == 2
-    done = client(state, make_repo(tmp_path), "status")
-    assert done.returncode == 70 and "bad thread count" in done.stderr
 
 
 @given(st.lists(st.text(), max_size=8))
@@ -836,6 +802,11 @@ def live() -> Iterator[tuple[Path, Path]]:
             print((state / "loop.log").read_text()[-4000:])
 
 
+def daemon_pid(state: Path) -> int:
+    """The pid in the serving daemon's status file."""
+    return tomllib.loads((state / "toy" / "status").read_text())["pid"]
+
+
 def live_client(live: tuple[Path, Path], *args: str, **env: str) -> subprocess.CompletedProcess[str]:
     state, repo = live
     return subprocess.run([str(CLIENT), *args], cwd=repo, capture_output=True, text=True, timeout=1200,
@@ -975,13 +946,13 @@ def test_a_live_suite_rebuilds_a_setup_that_names_a_redefined_type(live: tuple[P
     """Regression: a cached setup kept the old struct, so its item failed until a cold restart."""
     state, repo = live
     first = live_client(live, "test")
-    pid = client(state, repo, "status").stdout.split()[1]
+    pid = daemon_pid(state)
     source = repo / "Toy" / "src" / "Toy.jl"
     source.write_text(source.read_text().replace("    x::Int\nend", "    x::Int\n    y::Int\nend\nPoint(x::Int) = Point(x, 0)").replace("abs(point.x)", "abs(point.x) + abs(point.y)"))
     second = live_client(live, "test")
     assert first.returncode == 0 and "WARMD-SKIP 1 of 3 items: TOY_GPU unset: pass --gpu" in first.stdout, first.stdout + first.stderr
     assert second.returncode == 0 and "rebuilt the cached test modules" in second.stdout and "Points.ORIGIN" in second.stdout, second.stdout + second.stderr
-    assert client(state, repo, "status").stdout.split()[1] == pid, "the daemon restarted"
+    assert daemon_pid(state) == pid, "the daemon restarted"
 
 
 @JULIA_TESTS
@@ -996,12 +967,12 @@ def test_a_live_run_of_only_skipped_items_fails_and_says_why(live: tuple[Path, P
 @JULIA_TESTS
 def test_a_live_daemon_restarts_for_a_hashed_file(live: tuple[Path, Path]) -> None:
     state, repo = live
-    pid = client(state, repo, "status").stdout.split()[1]
+    pid = daemon_pid(state)
     project = repo / "Toy" / "test" / "Project.toml"
     project.write_text(project.read_text() + "\n")
     done = live_client(live, "run", "args.jl")
     assert done.returncode == 0 and "a hashed file changed" in done.stderr, done.stdout + done.stderr
-    assert client(state, repo, "status").stdout.split()[1] != pid
+    assert daemon_pid(state) != pid
 
 
 @JULIA_TESTS
@@ -1023,8 +994,7 @@ def test_a_live_daemon_restarts_after_edits_revise_cannot_apply(live: tuple[Path
 @JULIA_TESTS
 def test_a_live_stop_ends_the_daemon_and_the_loop_starts_another(live: tuple[Path, Path]) -> None:
     state, repo = live
-    pid = client(state, repo, "status").stdout.split()[1]
+    pid = daemon_pid(state)
     assert client(state, repo, "stop").returncode == 0
     assert live_client(live, "run", "args.jl").returncode == 0
-    status = client(state, repo, "status").stdout
-    assert status.split()[1] != pid and ", idle" in status, status
+    assert daemon_pid(state) != pid

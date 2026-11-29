@@ -1,5 +1,3 @@
-"""The first argument of every request; a client of another version gets an error that names both."""
-const PROTOCOL = "warmd-1"
 """The first reply line when the run goes on."""
 const ACK_MARK = "\x1eWARMD-ACK"
 """The first reply line when the daemon exits for a cold restart; the reason follows."""
@@ -14,18 +12,17 @@ struct Request
 end
 
 """
-The request in the wrapper's `ARGS`: the protocol, the kind (`run` or `test`), the count of environment entries, the
+The request in the wrapper's `ARGS`: the kind (`run` or `test`), the count of environment entries, the
 `KEY=VALUE` entries, the script (empty for `test`), then the script's arguments.
 """
 function parse_request(args::Vector{String})::Request
-    (length(args) >= 4 && args[1] == PROTOCOL) || error("warmd: a request of another protocol ($(repr(first(args, 1)))); this daemon speaks $PROTOCOL")
-    kind = Symbol(args[2])
-    kind in (:run, :test) || error("warmd: unknown request kind $(repr(args[2]))")
-    count = parse(Int, args[3])
-    entries = args[4:(3 + count)]
+    kind = Symbol(args[1])
+    kind in (:run, :test) || error("warmd: unknown request kind $(repr(args[1]))")
+    count = parse(Int, args[2])
+    entries = args[3:(2 + count)]
     all(contains('='), entries) || error("warmd: an environment entry lacks '='")
     environment = Dict(String(key) => String(value) for (key, value) in (split(entry, '='; limit = 2) for entry in entries))
-    return Request(kind, environment, args[4 + count], args[(5 + count):end])
+    return Request(kind, environment, args[3 + count], args[(4 + count):end])
 end
 
 """
@@ -51,7 +48,6 @@ the client's job directory. Returns the exit code.
 function perform(request::Request, script_module::Module)::Int
     request.kind === :test && return run_tests(SETTINGS[].suite, request.args, script_module)
     script = joinpath(SETTINGS[].tree, request.script)
-    isfile(script) || (println(stderr, "warmd: no script $script"); return 66)
     Core.eval(Base, :(PROGRAM_FILE = $script))
     Base.include(script_module, script)
     return 0
