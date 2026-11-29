@@ -16,6 +16,7 @@ import tempfile
 import threading
 import time
 import tomllib
+import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -181,13 +182,13 @@ def fake_julia(tmp_path: Path, body: str) -> str:
 @pytest.mark.parametrize(("override", "want"), [({"WARMD_THREADS": "3"}, "3"), ({}, str(len(os.sched_getaffinity(0)))),
                                                 ({"OMP_NUM_THREADS": "2"}, str(len(os.sched_getaffinity(0))))])
 def test_the_daemon_runs_and_precompiles_on_every_core_unless_told(state: Path, tmp_path: Path, override: dict[str, str], want: str) -> None:
-    """The daemon takes every core of its box; the start's precompile uses the same count."""
+    """The daemon takes every core of its box; its precompile uses the same count."""
     make_repo(state / "toy" / "tree")
     path = fake_julia(tmp_path, f'echo "$JULIA_NUM_PRECOMPILE_TASKS $ARGV" >> {tmp_path / "calls"}\n[[ $* == *serve* ]] && touch "$WARMD_STATUS"\nexit 0')
     done = start(state, PATH=path, **override)
     assert done.returncode == 0, done.stderr
-    precompile, server = [line.split() for line in (tmp_path / "calls").read_text().splitlines()]
-    assert precompile[0] == server[0] == server[server.index("-t") + 1] == want
+    server = (tmp_path / "calls").read_text().split()
+    assert server[0] == server[server.index("-t") + 1] == want
     assert any(re.fullmatch(r"--heap-size-hint=[1-9][0-9]*M", argument) for argument in server)
     assert not (state / "toy" / "status").exists(), "the start left the status of a daemon that exited"
 
@@ -196,7 +197,7 @@ def test_the_daemon_runs_the_configured_julia_channel(state: Path, tmp_path: Pat
     make_repo(state / "toy" / "tree", 'julia = "fork"\n' + CONFIG)
     path = fake_julia(tmp_path, f'echo "$1" >> {tmp_path / "calls"}\n[[ $* == *serve* ]] && touch "$WARMD_STATUS"\nexit 0')
     assert start(state, WARMD_THREADS="2", PATH=path).returncode == 0
-    assert (tmp_path / "calls").read_text().split() == ["+fork", "+fork"]
+    assert (tmp_path / "calls").read_text().split() == ["+fork"]
 
 
 def test_the_daemon_stacks_the_preload_environments_and_warmd(state: Path, tmp_path: Path) -> None:
@@ -204,17 +205,7 @@ def test_the_daemon_stacks_the_preload_environments_and_warmd(state: Path, tmp_p
     path = fake_julia(tmp_path, f'echo "$JULIA_LOAD_PATH" >> {tmp_path / "calls"}\n[[ $* == *serve* ]] && touch "$WARMD_STATUS"\nexit 0')
     assert start(state, WARMD_THREADS="2", PATH=path).returncode == 0
     tree = state / "toy" / "tree"
-    assert (tmp_path / "calls").read_text().splitlines()[1] == f"@:{tree / 'Toy' / 'benchmark'}:{ROOT}:@stdlib"
-
-
-def test_the_daemon_holds_the_sync_lock_while_it_precompiles_the_tree(state: Path, tmp_path: Path) -> None:
-    """The precompile reads the tree; a client syncing then would mix two revisions."""
-    make_repo(state / "toy" / "tree")
-    probe = f"flock -n {state / 'toy' / 'sync.lock'} true && echo free || echo held"
-    path = fake_julia(tmp_path, f'[[ $* == *Pkg.precompile* ]] && {{ {probe}; }} >> {tmp_path / "lock"}\n'
-                                f'[[ $* == *serve* ]] && {{ {probe}; }} >> {tmp_path / "lock"}\nexit 0')
-    start(state, WARMD_THREADS="2", PATH=path)
-    assert (tmp_path / "lock").read_text().split() == ["held", "free"]
+    assert (tmp_path / "calls").read_text().strip() == f"@:{tree / 'Toy' / 'benchmark'}:{ROOT}:@stdlib"
 
 
 @pytest.mark.parametrize("threads", ["auto", "0", "-1"])
@@ -223,31 +214,16 @@ def test_the_daemon_needs_a_fixed_thread_count(state: Path, threads: str) -> Non
     assert done.returncode == 2 and "thread count" in done.stderr
 
 
-@pytest.mark.parametrize(("failing", "code", "reason"), [
-    ("Pkg.precompile", 9, "precompile failed"),
-    ("serve", 9, "code 9 before it served"),
-    ("serve", 0, "code 0 before it served"),
-])
-def test_the_daemon_leaves_a_fault_only_for_a_start_that_never_served(state: Path, tmp_path: Path, failing: str, code: int, reason: str) -> None:
+@pytest.mark.parametrize("code", [9, 0])
+def test_the_daemon_leaves_a_fault_only_for_a_start_that_never_served(state: Path, tmp_path: Path, code: int) -> None:
     """A planned restart (exit 3 after the status exists) clears the last fault and leaves none."""
     make_repo(state / "toy" / "tree")
-    done = start(state, WARMD_THREADS="2", PATH=fake_julia(tmp_path, f"[[ $* == *{failing}* ]] && exit {code}\nexit 0"))
+    reason = f"code {code} before it served"
+    done = start(state, WARMD_THREADS="2", PATH=fake_julia(tmp_path, f"exit {code}"))
     assert done.returncode == 2 and reason in (state / "toy" / "fault").read_text(), done.stderr
     (tmp_path / "bin" / "julia").write_text('#!/usr/bin/env bash\n[[ $* == *serve* ]] && { touch "$WARMD_STATUS"; exit 3; }\nexit 0\n')
     done = start(state, WARMD_THREADS="2", PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}")
     assert done.returncode == 3 and not (state / "toy" / "fault").exists(), done.stderr
-
-
-def test_a_start_fault_quotes_what_the_server_failed_to_load(state: Path, tmp_path: Path) -> None:
-    """A later start that fails for another reason quotes no earlier problem."""
-    make_repo(state / "toy" / "tree")
-    path = fake_julia(tmp_path, '[[ $* == *serve* ]] && { printf "extension E of P failed to load" > "$WARMD_START_PROBLEM"; exit 1; }\nexit 0')
-    done = start(state, WARMD_THREADS="2", PATH=path)
-    assert done.returncode == 2 and "warmd daemon: extension E of P failed to load" in (state / "toy" / "fault").read_text(), done.stderr
-    (tmp_path / "bin" / "julia").write_text('#!/usr/bin/env bash\n[[ $* == *serve* ]] && exit 9\nexit 0\n')
-    done = start(state, WARMD_THREADS="2", PATH=path)
-    fault = (state / "toy" / "fault").read_text()
-    assert done.returncode == 2 and "code 9" in fault and "extension E" not in fault, done.stderr
 
 
 def test_a_failed_daemon_start_fails_the_waiting_client_at_once(state: Path, tmp_path: Path) -> None:
@@ -784,14 +760,15 @@ ARGUMENTS = ["a b", "", 'c"d', "e\\f", "it's", '\\"', "line\nbreak", "cr\rx", "t
 
 @contextmanager
 def own_daemon(repo: Path, files: dict[str, str], config: str) -> Iterator[Path]:
-    """Write `files` and `config` into `repo`, and run a daemon for it under its own restart loop; yield its state."""
-    for name, text in files.items():
-        (repo / name).parent.mkdir(parents=True, exist_ok=True)
-        (repo / name).write_text(text)
-    (repo / "warmd.toml").write_text(config)
-    (repo / ".boxrun-files").write_text("".join(f"{name}\n" for name in ("warmd.toml", *files)))
+    """Write `files` and `config` into `repo` and, as install.sh does, into the daemon's tree; run the daemon under its own
+    restart loop and yield its state."""
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="warmd") as state_name:
         state = Path(state_name)
+        for root in (repo, state / "toy" / "tree"):
+            for name, text in {**files, "warmd.toml": config}.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
+        (repo / ".boxrun-files").write_text("".join(f"{name}\n" for name in ("warmd.toml", *files)))
         env = {**os.environ, "WARMD_STATE": str(state), "WARMD_THREADS": "2"}
         with open(state / "loop.log", "w") as log:
             loop = subprocess.Popen(RESTART_LOOP, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
@@ -823,7 +800,7 @@ def test_a_live_script_suite_without_preload_runs_warm_twice(tmp_path: Path) -> 
 
 
 RANDOM = 'Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"\n'
-# Each broken tree, by the problem its start must name: files over the toy's, and the config lines before LIVE_CONFIG.
+# Each broken tree, by the problem its load must name: files over the toy's, and the config lines before LIVE_CONFIG.
 BROKEN_TREES = {
     "package NoSuchPackage failed to load": ({"Toy/bench/Project.toml": '[deps]\nNoSuchPackage = "5b7e3c1a-2d4f-4e6a-8b9c-0d1e2f3a4b5c"\n'}, 'preload = ["bench"]\n'),
     "extension ToyRandomExt of Toy failed to load": ({
@@ -837,14 +814,96 @@ BROKEN_TREES = {
 
 @JULIA_TESTS
 @pytest.mark.parametrize("problem", BROKEN_TREES)
-def test_a_live_start_that_fails_to_load_a_package_or_an_extension_fails_the_waiting_client(tmp_path: Path, problem: str) -> None:
-    """Regression: a start whose extension failed to load served without it. A failed preload too."""
+def test_a_live_first_run_whose_tree_fails_to_load_exits_79_with_the_problem(tmp_path: Path, problem: str) -> None:
+    """Regression: a start whose extension failed to load served without it. A failed preload too.
+    Then a start that failed its load retried it every 20 s outside any job (box-b, 0.8 cores)."""
     repo, (broken, config) = tmp_path / "repo", BROKEN_TREES[problem]
     files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/") or name == "args.jl"}, **broken}
     with own_daemon(repo, files, config + LIVE_CONFIG) as state:
         done = live_client((state, repo), "run", "args.jl")
         log = (state / "loop.log").read_text()[-4000:]
-    assert done.returncode == 79 and problem in done.stderr and "warmd ready" not in log, done.stdout + done.stderr + log
+    assert done.returncode == 79 and problem in done.stdout and "the tree failed to load; exiting" in log, done.stdout + done.stderr + log
+    assert "ARGS" not in done.stdout, "the script ran on a tree that failed to load"
+
+
+def served_pid(state: Path, seconds: float = 300) -> int:
+    """The pid of the daemon that serves at `state`, once its status file appears."""
+    deadline = time.monotonic() + seconds
+    while not (state / "toy" / "status").is_file():
+        assert time.monotonic() < deadline, (state / "loop.log").read_text()[-4000:]
+        time.sleep(0.2)
+    return daemon_pid(state)
+
+
+def children(pid: int) -> list[int]:
+    """The child processes of `pid`, from Linux's per-thread lists."""
+    return [int(child) for thread in Path(f"/proc/{pid}/task").iterdir() for child in (thread / "children").read_text().split()]
+
+
+def cpu_seconds(pid: int) -> float:
+    """The user and system CPU seconds of process `pid`."""
+    fields = Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()
+    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
+
+@JULIA_TESTS
+def test_a_live_daemon_idles_unloaded_until_a_run_asks(tmp_path: Path) -> None:
+    """Regression: every start precompiled and loaded the tree at once, outside the job of any client (box-b)."""
+    repo = tmp_path / "repo"
+    with own_daemon(repo, {name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/")}, LIVE_CONFIG) as state:
+        pid = served_pid(state)
+        time.sleep(2)  # the server's first accept
+        before = cpu_seconds(pid)
+        time.sleep(5)
+        idle, kids, log = cpu_seconds(pid) - before, children(pid), (state / "loop.log").read_text()
+    assert idle < 0.5 and not kids and "warmd ready, unloaded" in log and "warmd loaded" not in log, f"{idle} s, children {kids}\n{log}"
+
+
+@JULIA_TESTS
+def test_a_live_first_run_loads_the_tree_in_the_daemon_that_took_it(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    files = {name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/") or name == "args.jl"}
+    with own_daemon(repo, files, LIVE_CONFIG) as state:
+        pid = served_pid(state)
+        done = live_client((state, repo), "run", "args.jl", "x")
+        log = (state / "loop.log").read_text()
+        after = daemon_pid(state)
+    assert done.returncode == 0 and done.stdout.endswith("ARGS 78 args.jl\n"), done.stdout + done.stderr + log
+    assert after == pid and log.count("warmd loaded") == 1 and "restarting" not in done.stderr, done.stderr + log
+
+
+@JULIA_TESTS
+def test_a_live_client_that_leaves_during_the_load_ends_it_and_its_precompile(tmp_path: Path) -> None:
+    """A job cancelled during the load must leave no precompile to run on outside it."""
+    # A new package each run: its precompile never finishes, so no cache of it from an earlier run can skip it.
+    identity = uuid.uuid4()
+    repo, name = tmp_path / "repo", f"Slow{identity.hex[:12]}"
+    slow = f'name = "{name}"\nuuid = "{identity}"\nversion = "0.1.0"\n'
+    test_project = (LIVE_FILES["Toy/test/Project.toml"].replace("\n\n[sources]\n", f'\n{name} = "{identity}"\n\n[sources]\n')
+                    + f'{name} = {{path = "../../{name}"}}\n')
+    files = {**{path: text for path, text in LIVE_FILES.items() if path.startswith("Toy/") or path == "args.jl"},
+             "Toy/test/Project.toml": test_project, f"{name}/Project.toml": slow, f"{name}/src/{name}.jl": f"module {name}\nsleep(600)\nend\n"}
+    try:
+        with own_daemon(repo, files, LIVE_CONFIG) as state:
+            pid = served_pid(state)
+            leaving = subprocess.Popen([str(CLIENT), "run", "args.jl"], cwd=repo, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                       env={**os.environ, "WARMD_STATE": str(state), "WARMD_WAIT_SECONDS": "900", "OMP_NUM_THREADS": "2"})
+            deadline = time.monotonic() + 600
+            while not (workers := [child for child in children(pid) if f"/{name}/" in Path(f"/proc/{child}/cmdline").read_text()]):
+                assert time.monotonic() < deadline and leaving.poll() is None, (state / "loop.log").read_text()[-4000:]
+                time.sleep(0.5)
+            leaving.kill()
+            leaving.wait()
+            deadline = time.monotonic() + 30
+            while any(map(running, (pid, *workers))) and time.monotonic() < deadline:
+                time.sleep(0.2)
+            left = [process for process in (pid, *workers) if running(process)]
+            log = (state / "loop.log").read_text()[-4000:]
+    finally:
+        depot = Path(os.environ.get("JULIA_DEPOT_PATH", "").split(":")[0] or Path.home() / ".julia")
+        for compiled in depot.glob(f"compiled/*/{name}"):
+            shutil.rmtree(compiled)
+    assert not left and "the client left a running job; exiting" in log, f"still running: {left}\n{log}"
 
 
 @JULIA_TESTS
@@ -942,7 +1001,7 @@ def test_a_live_daemon_restarts_for_a_hashed_file(live: tuple[Path, Path]) -> No
 
 @JULIA_TESTS
 def test_a_live_daemon_restarts_after_edits_revise_cannot_apply(live: tuple[Path, Path]) -> None:
-    """A syntax error fails the revision, then the cold start's precompile; the fixed file serves again."""
+    """A syntax error fails the revision, then the next daemon's load; the fixed file serves again."""
     state, repo = live
     source = repo / "Toy" / "src" / "Toy.jl"
     good = source.read_text()
@@ -951,7 +1010,7 @@ def test_a_live_daemon_restarts_after_edits_revise_cannot_apply(live: tuple[Path
         broken = live_client(live, "run", "args.jl")
     finally:
         source.write_text(good)  # later tests share the daemon
-    assert broken.returncode == 79 and "Revise could not apply the edits" in broken.stderr and "precompile failed" in broken.stderr, broken.stderr
+    assert broken.returncode == 79 and "Revise could not apply the edits" in broken.stderr and "failed to precompile" in broken.stdout, broken.stdout + broken.stderr
     fixed = live_client(live, "run", "args.jl")
     assert fixed.returncode == 0, fixed.stdout + fixed.stderr
 

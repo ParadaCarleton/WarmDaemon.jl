@@ -1,13 +1,32 @@
 """The daemon's own stderr, for its log. A run points fds 1 and 2 at its client's socket, which can close under it."""
 const JOURNAL = Ref{IO}()
 
-"""Leave at once, skipping `atexit` hooks and finalizers, which can hang a process that served many runs."""
+"""Write `parts` as one line of the daemon log, stamped with the local time, and flush it: a test or a reader may look next."""
+journal(parts...)::Nothing = (println(JOURNAL[], Libc.strftime("%F %T ", time()), parts...); flush(JOURNAL[]))
+
+"""
+Leave at once, skipping `atexit` hooks and finalizers, which can hang a process that served many runs. Child processes,
+such as the precompile of a load whose client left, die first: they would run on outside any job.
+"""
 function hard_exit(code::Integer)::Union{}
+    try
+        kill_children()
+    catch problem
+        journal("warmd: could not kill the child processes: ", sprint(showerror, problem))
+    end
     # During a run stdout and stderr are the client's socket, and flushing a closed one throws; the exit goes on.
     for stream in (JOURNAL[], stdout, stderr)
         try flush(stream) catch end
     end
     ccall(:_exit, Union{}, (Cint,), code)
+end
+
+"""Kill each child process of this one: Linux lists them per thread that started them."""
+function kill_children()::Nothing
+    for thread in readdir("/proc/self/task"), child in split(read("/proc/self/task/$thread/children", String))
+        ccall(:kill, Cint, (Cint, Cint), parse(Cint, child), 9)  # 9 is SIGKILL
+    end
+    return nothing
 end
 
 """CUDACore, which owns CUDA.jl's memory pool."""

@@ -1,4 +1,4 @@
-@testset "a preload that throws is a start problem" begin
+@testset "a preload that throws is a load problem" begin
     # Regression: a failed preload only warned into the daemon log, so a run that needed the package failed unexplained.
     env = mktempdir()
     missing_id, skipped_id = Base.UUID(rand(UInt128)), Base.UUID(rand(UInt128))
@@ -8,7 +8,7 @@
     @test startswith(only(problems), "package NoSuchPackage failed to load: ")
 end
 
-@testset "a failed extension is a start problem, and a start problem fails the start" begin
+@testset "a failed extension is a load problem, and a load problem fails the load" begin
     # Regression: an extension that failed to load at the start left a daemon that served without it.
     extension = Base.ExtensionId(Base.PkgId(Base.UUID(1), "FailedExt"), Base.PkgId(Test), 1, 0)
     @test isempty(W.extension_problems())
@@ -18,10 +18,25 @@ end
     finally
         @lock Base.require_lock filter!(entry -> entry !== extension, Base.EXT_DORMITORY_FAILED)
     end
-    @test problems == ["extension FailedExt of Test failed to load; the daemon log has the error"]
-    file = tempname()
-    @test W.refuse_start(String[], file) === nothing
-    @test !ispath(file)
-    @test_throws "the daemon does not serve:\nfirst\nsecond" W.refuse_start(["first", "second"], file)
-    @test read(file, String) == "first\nsecond"
+    @test problems == ["extension FailedExt of Test failed to load"]
+    @test W.refuse_load(String[]) === nothing
+    @test_throws "the daemon cannot load the tree:\nfirst\nsecond" W.refuse_load(["first", "second"])
+end
+
+@testset "kill_children ends each child process" begin
+    child = run(`sleep 60`; wait = false)
+    W.kill_children()
+    wait(child)
+    @test child.termsignal == 9
+end
+
+@testset "a journal line carries the local time and reaches the log at once" begin
+    saved, log = W.JOURNAL[], IOBuffer()
+    W.JOURNAL[] = log
+    try
+        W.journal("warmd loaded: ", 3)
+    finally
+        W.JOURNAL[] = saved
+    end
+    @test occursin(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d warmd loaded: 3\n$", String(take!(log)))
 end

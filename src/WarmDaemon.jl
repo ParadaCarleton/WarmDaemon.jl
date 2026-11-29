@@ -7,12 +7,13 @@ module WarmDaemon
 
 using DaemonMode: DaemonMode
 using Logging: ConsoleLogger, with_logger
+using Pkg: Pkg
 using Random: Random
 using Revise: Revise
 using TOML: TOML
 using Test: Test, DefaultTestSet, TestSetException
 
-public load!, serve, process_cpu_seconds
+public serve, process_cpu_seconds
 
 include("settings.jl")
 include("system.jl")

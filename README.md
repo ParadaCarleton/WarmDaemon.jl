@@ -1,7 +1,7 @@
 # WarmDaemon
 
 `warmd` runs Julia scripts and test suites in a warm daemon, one daemon per repository and box.
-The first run after a start compiles what it calls. Later runs reuse that compiled code.
+The first run after a start loads the repository's packages and compiles what it calls. Later runs reuse that work.
 
 DaemonMode comes from the `warmd` branch of the fork `ParadaCarleton/DaemonMode.jl`, pinned in `Project.toml`.
 Each fix on that branch also has its own branch in the fork.
@@ -41,7 +41,7 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 | `project` | Environment the daemon runs, from `package` |
 | `julia` | Optional juliaup channel, such as `fork` |
 | `hashed` | Files whose change restarts the daemon (Project and Manifest files) |
-| `preload` | Optional environments, from `package`, whose packages load at start; a load that fails fails the start |
+| `preload` | Optional environments, from `package`, whose packages load at the first run; a load that fails fails that run |
 | `gpu_packages` | Optional packages that load only in GPU items |
 | `startup` | Optional Julia code that runs in `Main` after the packages load |
 | `test.mode` | `testitems` (needs `dir`) or `script` (needs `entry`) |
@@ -56,7 +56,11 @@ Run the commands from the root of a boxrun job directory. `bin/warmd` lists the 
 
 ## Restarts
 
-- A start fails when the tree's package, a preload package or an extension fails to load. The waiting client exits 79 and names it.
+- A start serves at once and loads nothing. hq owns every box's CPUs, so the daemon works only while a client waits.
+- The first run precompiles and loads the tree. Its client gets the output.
+- The load fails when the tree's package, a preload package, an extension or the startup code fails. That run exits 79 and names the problem, then the daemon exits.
+- A start that fails before it serves fails the waiting client with exit 79.
+- A client that leaves during a load or a run ends the daemon and its child processes.
 - A run that leaves an extension failed to load fails and names it. The next run restarts the daemon cold.
 - The gate queues each tracked file whose inode, mtime or size changed since the last gate stamped it. It stamps before Revise reads and does not wait for Revise's file watcher.
 - A change to a hashed file or to the installed warmd restarts the daemon before the run.

@@ -13,11 +13,10 @@ function preload(envs::Vector{String}, skipped::Vector{String})::Vector{String}
     return problems
 end
 
-"""Fail the start unless `problems` is empty: write them to `problem_file`, which the start's fault quotes, and throw."""
-function refuse_start(problems::Vector{String}, problem_file::AbstractString)::Nothing
+"""Fail the load unless `problems` is empty."""
+function refuse_load(problems::Vector{String})::Nothing
     isempty(problems) && return nothing
-    write(problem_file, join(problems, "\n"))
-    error("the daemon does not serve:\n" * join(problems, "\n"))
+    error("the daemon cannot load the tree:\n" * join(problems, "\n"))
 end
 
 """Take the exclusive lock on the open file `lock`; closing the file releases it."""
@@ -28,15 +27,19 @@ function flock_exclusive(lock::IOStream)::Nothing
 end
 
 """
-Load what the daemon keeps warm, under the sync lock (a client syncs the tree only under it): the tree's package, the
-packages of the preload environments but the GPU packages, then the startup code in `Main`. Revise loaded first, with
-this package, so it tracks them all; the run's Revise gate needs the tree's package tracked. A GPU package loads at the first run that needs it, and the daemon keeps it.
+Install and precompile the tree's project, then load what the daemon keeps warm, under the sync lock (a client syncs the
+tree only under it): the tree's package, the packages of the preload environments but the GPU packages, then the startup
+code in `Main`. Revise loaded first, with this package, so it tracks them all; the run's Revise gate needs the tree's
+package tracked. A GPU package loads at the first run that needs it, and the daemon keeps it.
 """
 function load!()::Nothing
     lock = open(ENV["WARMD_SYNC_LOCK"], "a")
     flock_exclusive(lock)
+    Pkg.instantiate()
+    # `Pkg.precompile()` with no names drops every package's error; the errors of named packages throw.
+    Pkg.precompile(collect(keys(Pkg.project().dependencies)))
     settings = SETTINGS[] = read_settings(ENV["WARMD_TREE"])
-    # A failure here fails the start: no run can serve without the package.
+    # A failure here fails the load: no run can serve without the package.
     Base.require(Base.PkgId(Base.UUID(TOML.parsefile(joinpath(settings.package, "Project.toml"))["uuid"]), settings.package_name))
     problems = preload(settings.preload, settings.gpu_packages)
     try
@@ -46,10 +49,30 @@ function load!()::Nothing
     end
     settings.suite isa ItemSuite && make_skip_module!()
     # A run on a daemon without a package or an extension would differ from a cold run unseen.
-    refuse_start([problems; extension_problems()], ENV["WARMD_START_PROBLEM"])
+    refuse_load([problems; extension_problems()])
     # The lock kept the tree as the loads read it; the first gate compares each tracked file against these stamps.
     record_stamps!(settings.tree)
     close(lock)
+    return nothing
+end
+
+"""
+Load the tree for the daemon's first run, on a default thread, with Pkg's and the packages' output to the run's client.
+A failed load ends the reply with exit code 79, then the daemon exits, so the next run meets a fresh daemon.
+"""
+function load_for_first_run()::Nothing
+    started = time()
+    loading = Threads.@spawn :default load!()
+    try
+        wait(loading)
+    catch problem
+        problem isa TaskFailedException || rethrow()
+        Base.invokelatest(Base.display_error, stderr, Base.current_exceptions(loading))
+        journal("warmd: the tree failed to load; exiting")
+        println(stdout, DaemonMode.end_token(79))
+        hard_exit(2)
+    end
+    journal("warmd loaded: hash $(ENV["WARMD_HASH"]) in $(round(time() - started; digits = 1)) s")
     return nothing
 end
 
@@ -62,12 +85,14 @@ function write_status(path::AbstractString)::Nothing
     return nothing
 end
 
-"""Serve requests on the Unix socket until a client sends DaemonMode's end request, then exit 0."""
+"""
+Serve requests on the Unix socket until a client sends DaemonMode's end request, then exit 0. The tree loads at the first
+run, inside the job that asked: hq owns every box's CPUs, so the daemon does no work while no client waits.
+"""
 function serve()::Union{}
     socket = ENV["WARMD_SOCKET"]
     write_status(ENV["WARMD_STATUS"])
-    println("warmd ready: hash $(ENV["WARMD_HASH"]) pid $(getpid()) threads $(Threads.nthreads()) socket $socket")
-    flush(stdout)
+    journal("warmd ready, unloaded: hash $(ENV["WARMD_HASH"]) pid $(getpid()) threads $(Threads.nthreads()) socket $socket")
     # The gate revises on its own terms, so DaemonMode gets no reviser.
     DaemonMode.serve_sync(socket, false, DaemonMode.noreviser; print_stack = true)
     hard_exit(0)

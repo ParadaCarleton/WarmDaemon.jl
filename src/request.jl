@@ -53,15 +53,18 @@ function perform(request::Request, script_module::Module)::Int
     return 0
 end
 
-"""End the process when the client leaves while `job` runs: no API stops a running task, and nobody reads its output."""
-function watch_client(client::IO, job::Task)::Task
+"""
+End the process when the client leaves while `busy`, as during a load or a job: no API stops a running task, and nobody
+reads its output.
+"""
+function watch_client(client::IO, busy::Threads.Atomic{Bool})::Task
     return @async begin
         try
             eof(client)
         catch
             # DaemonMode closed the connection after the reply.
         end
-        istaskdone(job) || (println(JOURNAL[], "warmd: the client left a running job; exiting"); hard_exit(4))
+        busy[] && (journal("warmd: the client left a running job; exiting"); hard_exit(4))
     end
 end
 
@@ -75,30 +78,35 @@ function set_arguments!(script_module::Module, args::Vector{String})::Nothing
 end
 
 """
-Serve one request from the wrapper that DaemonMode runs in `script_module`; return its exit code. Revise first: a
-failure sends `REVISE_MARK` and exits for a cold restart. The job runs on a default thread with the client's environment;
-memory goes back to the OS before DaemonMode sends the exit code. A job that leaves an extension failed fails.
+Serve one request from the wrapper that DaemonMode runs in `script_module`; return its exit code. The first request
+loads the tree; a later one runs the Revise gate first, whose failure sends `REVISE_MARK` and exits for a cold restart.
+The job runs on a default thread with the client's environment; memory goes back to the OS before DaemonMode sends the
+exit code. A job that leaves an extension failed fails.
 """
 function run_request(script_module::Module, args::Vector{String})::Int
     request = parse_request(args)
-    restart = revise_gate(SETTINGS[].tree)
+    loaded = isassigned(SETTINGS)
+    restart = loaded ? revise_gate(SETTINGS[].tree) : nothing
     if !isnothing(restart)
         print(stdout, REVISE_MARK, "\n", restart, "\n")
-        println(JOURNAL[], "warmd: revision failed; restarting cold: ", restart)
+        journal("warmd: revision failed; restarting cold: ", restart)
         hard_exit(3)
     end
     println(stdout, ACK_MARK)
     # DaemonMode points stdout at the client's socket for the run.
     client = stdout
     client isa Base.LibuvStream || error("warmd: stdout is a $(typeof(client)), not the client's socket")
+    busy = Threads.Atomic{Bool}(true)
+    watch_client(client, busy)
+    # The load reads the daemon's environment: a client's would set what every later run's packages saw at their start.
+    loaded || load_for_first_run()
     saved, program, failed_before = copy(ENV), Base.PROGRAM_FILE, extension_problems()
     code = try
         merge!(ENV, request.environment)
         set_arguments!(script_module, request.args)
-        job = Threads.@spawn :default perform(request, script_module)
-        watch_client(client, job)
-        job_exit_code(job)
+        job_exit_code(Threads.@spawn :default perform(request, script_module))
     finally
+        busy[] = false
         set_arguments!(script_module, String[])
         Core.eval(Base, :(PROGRAM_FILE = $program))
         foreach(key -> delete!(ENV, key), setdiff(keys(ENV), keys(saved)))

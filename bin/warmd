@@ -4,14 +4,15 @@
   warmd run SCRIPT [ARGS...]     run SCRIPT in the daemon, from its tree copy; the job directory stays the working directory
   warmd test [FILES...]          run the repository's suite, or the named test files, in the daemon
   warmd stop                     end the daemon unless a client runs a job (exit 76); its supervisor restarts it
-  warmd daemon NAME              start daemon NAME on every core; its systemd unit or shell loop calls this after every exit
+  warmd daemon NAME              start daemon NAME on every core, unloaded; its systemd unit or shell loop calls this after every exit
 
 Call `run`, `test` and `stop` from the root of a boxrun job directory that holds a warmd.toml. The client copies
 the files that `.boxrun-files` lists into the daemon's tree, restarts the daemon when a hashed file or the installed warmd
 changed, and streams the run's output. Runs and suites work in the job directory, so a relative output path lands there;
-scripts and test files load from the daemon's tree. The first run after a start compiles what it calls; later runs reuse it.
+scripts and test files load from the daemon's tree. The first run after a start precompiles and loads the tree, then compiles
+what it calls; later runs reuse it.
 Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 70 daemon lost; 73 wait timed out; 74 no state directory; 76 daemon busy;
-77 revision failed twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start.
+77 revision failed twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start or to load the tree.
 """
 import contextlib
 import fcntl
@@ -133,7 +134,7 @@ class Home:
     root: Path
 
     def __getattr__(self, name: str) -> Path:
-        files = {"tree": "tree", "sock": "sock", "status": "status", "fault": "fault", "start_problem": "start-problem", "lock": "lock", "sync_lock": "sync.lock"}
+        files = {"tree": "tree", "sock": "sock", "status": "status", "fault": "fault", "lock": "lock", "sync_lock": "sync.lock"}
         if name not in files:
             raise AttributeError(name)
         return self.root / files[name]
@@ -435,13 +436,10 @@ def stop() -> int:
     return 0
 
 
-# Julia code the daemon start runs at idle priority: install and precompile both environments, then this package.
-# `Pkg.precompile()` with no names drops every package's error and exits 0; the errors of named packages throw.
-PRECOMPILE = """using Pkg
-Pkg.activate(ENV["WARMD_CODE"]; io = devnull); Pkg.instantiate()
-Pkg.activate(ENV["WARMD_PROJECT"]; io = devnull); Pkg.instantiate(); Pkg.precompile(collect(keys(Pkg.project().dependencies)))
-using WarmDaemon"""
-SERVE = "using WarmDaemon; WarmDaemon.load!(); WarmDaemon.serve()"
+# Julia code the daemon start runs: install warmd's environment, then serve; the first run loads the tree.
+SERVE = """using Pkg
+Pkg.activate(ENV["WARMD_CODE"]; io = devnull); Pkg.instantiate(); Pkg.activate(ENV["WARMD_PROJECT"]; io = devnull)
+using WarmDaemon; WarmDaemon.serve()"""
 
 
 def memory_budget() -> int:
@@ -459,11 +457,11 @@ def memory_budget() -> int:
 
 
 def daemon(name: str) -> int:
-    """Start daemon `name` on its tree and return the server's exit code. A start that fails before it serves leaves its
-    reason in the fault file, stamped with the time it began, and exits 2."""
+    """Start daemon `name` on its tree, unloaded, and return the server's exit code. A start that fails before it serves
+    leaves its reason in the fault file, stamped with the time it began, and exits 2."""
     started = time.time()
     home = writable_home(name)
-    for path in (home.fault, home.start_problem, home.sock, home.status):
+    for path in (home.fault, home.sock, home.status):
         path.unlink(missing_ok=True)
 
     def fail(reason: str) -> NoReturn:
@@ -475,8 +473,8 @@ def daemon(name: str) -> int:
     threads = os.environ.get("WARMD_THREADS") or str(len(os.sched_getaffinity(0)))
     if not re.fullmatch(r"[1-9][0-9]*", threads):
         fail(f"bad thread count {threads!r}")
-    # The start reads the tree; a client syncs it only under the sync lock. The server takes the lock again before it
-    # reads; a sync between the two can only stale the hash, and a client restarts a daemon with a stale hash.
+    # The start reads the tree; a client syncs it only under the sync lock. The first run's load takes the lock again
+    # before it reads; a sync between the two can only stale the hash, and a client restarts a daemon with a stale hash.
     with open(home.sync_lock, "a") as sync:
         fcntl.flock(sync, fcntl.LOCK_EX)
         try:
@@ -489,22 +487,18 @@ def daemon(name: str) -> int:
         load_path = ["@", *(str(home.tree / config.package / env) for env in config.preload), str(CODE), "@stdlib"]
         environment = {**os.environ, "WARMD_HASH": tree_hash(home.tree, config), "WARMD_CODE_HASH": code_hash(), "WARMD_CODE": str(CODE),
                        "WARMD_PROJECT": str(project), "WARMD_TREE": str(home.tree), "WARMD_SOCKET": str(home.sock),
-                       "WARMD_STATUS": str(home.status), "WARMD_START_PROBLEM": str(home.start_problem), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),
+                       "WARMD_STATUS": str(home.status), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),
                        "JULIA_NUM_PRECOMPILE_TASKS": threads}
-        julia = ["julia", f"+{config.julia}"] if config.julia else ["julia"]
-        # Idle priority: hq reserves no CPUs for a start after boot or a crash, so jobs on the box keep theirs.
-        if subprocess.run(["nice", "-n", "19", *julia, "--startup-file=no", f"--project={project}", "-e", PRECOMPILE], env=environment).returncode:
-            fail("precompile failed; read the daemon log")
+    julia = ["julia", f"+{config.julia}"] if config.julia else ["julia"]
     # Julia's GC reads memory.max but not memory.high, which throttles every thread once passed.
     heap = memory_budget() * 3 // 4 // 2**20
     code = subprocess.run([*julia, "--startup-file=no", f"--project={project}", "-t", threads, f"--heap-size-hint={heap}M", "-e", SERVE],
                           env=environment).returncode
-    # A planned restart (a stop, a failed revision) exits after the server wrote its status, so it leaves no fault.
+    # An exit after the server wrote its status (a stop, a failed revision or load) leaves no fault.
     served = home.status.exists()
     home.status.unlink(missing_ok=True)
     if not served:
-        # The server names what failed to load; another failure leaves only the daemon log.
-        fail(home.start_problem.read_text() if home.start_problem.is_file() else f"julia exited with code {code} before it served; read the daemon log")
+        fail(f"julia exited with code {code} before it served; read the daemon log")
     return code
 
 

@@ -6,6 +6,7 @@ authors = ["Carlos Parada"]
 [deps]
 DaemonMode = "d749ddd5-2b29-4920-8305-6ff5a704e36e"
 Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
+Pkg = "44cfe95a-1eb2-52ea-b672-e2afdf69b78f"
 Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 Revise = "295af30f-e4ad-537b-8983-00126c2a3abe"
 TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
@@ -17,6 +18,7 @@ DaemonMode = {url = "https://github.com/ParadaCarleton/DaemonMode.jl", rev = "wa
 [compat]
 DaemonMode = "0.1.10"
 Logging = "1"
+Pkg = "1"
 Random = "1"
 Revise = "3.13"
 TOML = "1"

@@ -12,7 +12,7 @@ end
 """A problem line for each extension that failed to load. Base logs the error, goes on without it, and never retries it."""
 function extension_problems()::Vector{String}
     failed = @lock Base.require_lock copy(Base.EXT_DORMITORY_FAILED)
-    return ["extension $(extension.id.name) of $(extension.parentid.name) failed to load; the daemon log has the error" for extension in failed]
+    return ["extension $(extension.id.name) of $(extension.parentid.name) failed to load" for extension in failed]
 end
 
 """Whether `mod` is still the module its parent binds under its name; top-level and `Main` children always are."""
