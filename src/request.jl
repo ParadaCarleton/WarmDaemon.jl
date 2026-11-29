@@ -93,7 +93,6 @@ function run_request(script_module::Module, args::Vector{String})::Int
     end
     println(stdout, ACK_MARK)
     isempty(verdict.dropped) || println(stderr, "warmd: rebuilt the cached test modules, which named types Revise replaced:\n  ", join(first(verdict.dropped, 5), "\n  "))
-    foreach(fault -> println(stderr, "warmd: ", fault), START_FAULTS)
     # DaemonMode points stdout at the client's socket for the run.
     client = stdout
     client isa Base.LibuvStream || error("warmd: stdout is a $(typeof(client)), not the client's socket")

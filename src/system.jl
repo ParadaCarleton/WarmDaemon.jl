@@ -44,20 +44,6 @@ end
 """This process's cgroup directory under `/sys/fs/cgroup` (cgroup v2)."""
 cgroup_dir()::String = "/sys/fs/cgroup" * last(split(readchomp("/proc/self/cgroup"), "::"; limit = 2))
 
-"""
-Give this process normal CPU priority: clear its cgroup's `cpu.idle` and set each thread's nice value to 0. The unit
-starts the daemon at idle CPU weight and the loop at nice 19 where `RLIMIT_NICE` allows the renice, for its start. Throws when `RLIMIT_NICE` forbids the renice.
-"""
-function normal_priority!()::Nothing
-    idle = joinpath(cgroup_dir(), "cpu.idle")
-    isfile(idle) && readchomp(idle) != "0" && write(idle, "0")
-    for task in readdir("/proc/self/task")
-        # PRIO_PROCESS (0) with a thread id sets that thread's nice value on Linux.
-        ccall(:setpriority, Cint, (Cint, Cuint, Cint), 0, parse(Cuint, task), 0) == 0 || error("renice of thread $task failed: $(Libc.strerror())")
-    end
-    return nothing
-end
-
 """CPU seconds (user and system) this process used, from `getrusage`; its `struct rusage` layout is Linux's."""
 function process_cpu_seconds()::Float64
     Sys.islinux() || error("process_cpu_seconds reads Linux's struct rusage")

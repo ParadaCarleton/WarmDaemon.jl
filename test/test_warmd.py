@@ -71,26 +71,25 @@ def client(state: Path, cwd: Path, *args: str, **env: str) -> subprocess.Complet
 def start(state: Path, **env: str) -> subprocess.CompletedProcess[str]:
     """Run `warmd daemon toy` for at most 8 s."""
     return subprocess.run([str(CLIENT), "daemon", "toy"], capture_output=True, text=True, timeout=8,
-                          env={**{k: v for k, v in os.environ.items() if k not in THREAD_VARIABLES}, "WARMD_STATE": str(state), "WARMD_SUPERVISED": "1", **env})
+                          env={**{k: v for k, v in os.environ.items() if k not in THREAD_VARIABLES}, "WARMD_STATE": str(state), **env})
 
 
 def repo_hash(repo: Path) -> str:
     return warmd.tree_hash(repo, warmd.read_config(repo))
 
 
-def write_status(state: Path, tree_hash: str, threads: int, supervised: bool = True, pid: int | None = None) -> None:
+def write_status(state: Path, tree_hash: str, threads: int, pid: int | None = None) -> None:
     home = state / "toy"
     home.mkdir(parents=True, exist_ok=True)
     (home / "status").write_text(f'hash = "{tree_hash}"\ncode_hash = "{warmd.code_hash()}"\npid = {pid or os.getpid()}\n'
-                                 f'threads = {threads}\nsupervised = {str(supervised).lower()}\nwrapper = "/warmd/wrapper.jl"\n')
+                                 f'threads = {threads}\nwrapper = "/warmd/wrapper.jl"\n')
 
 
-def serve(state: Path, threads: int, tree_hash: str, requests: list[list[str]], replies: tuple[bytes, ...] = (),
-          supervised: bool = True) -> socket.socket:
+def serve(state: Path, threads: int, tree_hash: str, requests: list[list[str]], replies: tuple[bytes, ...] = ()) -> socket.socket:
     """A fake daemon: it writes a status file and speaks DaemonMode. An end request is recorded as ["STOP"]; a runfile
     request as its lines, answered with the next of `replies`, then with an ACK, `hi` and exit code 0."""
     pending = list(replies)
-    write_status(state, tree_hash, threads, supervised)
+    write_status(state, tree_hash, threads)
     server = socket.socket(socket.AF_UNIX)
     server.bind(str(state / "toy" / "sock"))
     server.listen()
@@ -233,13 +232,6 @@ def test_the_daemon_needs_a_fixed_thread_count(state: Path, threads: str) -> Non
     assert done.returncode == 2 and "thread count" in done.stderr
 
 
-@pytest.mark.parametrize("flag", ["", "yes"])
-def test_the_daemon_needs_to_know_whether_a_supervisor_restarts_it(state: Path, flag: str) -> None:
-    """A client restarts only a supervised daemon, so the start must say which it is."""
-    done = start(state, WARMD_THREADS="2", WARMD_SUPERVISED=flag)
-    assert done.returncode == 2 and "WARMD_SUPERVISED" in done.stderr and "WARMD_SUPERVISED" in (state / "toy" / "fault").read_text()
-
-
 def test_the_daemon_waits_with_a_message_for_an_empty_tree(state: Path) -> None:
     with pytest.raises(subprocess.TimeoutExpired) as waiting:
         start(state)
@@ -362,7 +354,7 @@ def test_the_client_syncs_only_after_the_daemon_releases_the_sync_lock(state: Pa
     assert not synced_while_held and waiting.returncode == 0 and (state / "toy" / "tree" / SCRIPT).exists(), stderr
 
 
-def test_the_client_restarts_a_supervised_daemon_whose_hashed_files_changed(state: Path, tmp_path: Path) -> None:
+def test_the_client_restarts_a_daemon_whose_hashed_files_changed(state: Path, tmp_path: Path) -> None:
     repo = make_repo(tmp_path)
     requests: list[list[str]] = []
     server = serve(state, 6, "0" * 40, requests)
@@ -383,27 +375,8 @@ def test_the_client_restarts_a_daemon_of_another_installed_warmd(state: Path, tm
     assert done.returncode == 73 and requests[0] == ["STOP"] and "installed warmd changed" in done.stderr, done.stderr
 
 
-def test_the_client_exits_at_once_rather_than_restart_an_unsupervised_daemon(state: Path, tmp_path: Path) -> None:
-    """Regression: a client stopped a private daemon for its changed Manifest, then waited an hour for a restart."""
-    repo = make_repo(tmp_path)
-    requests: list[list[str]] = []
-    server = serve(state, 6, "0" * 40, requests, supervised=False)
-    done = client(state, repo, "test", OMP_NUM_THREADS="6", WARMD_WAIT_SECONDS="60")
-    server.close()
-    assert done.returncode == 80 and not requests and "no unit or loop" in done.stderr, done.stderr
-
-
-def test_the_client_exits_at_once_when_a_failed_revision_ends_an_unsupervised_daemon(state: Path, tmp_path: Path) -> None:
-    repo = make_repo(tmp_path)
-    requests: list[list[str]] = []
-    server = serve(state, 6, repo_hash(repo), requests, replies=(b"\x1eWARMD-REVISE\nsyntax error\n",), supervised=False)
-    done = client(state, repo, "test", OMP_NUM_THREADS="6", WARMD_WAIT_SECONDS="60")
-    server.close()
-    assert done.returncode == 80 and len(requests) == 1 and "syntax error" in done.stderr and "Revise could not apply" in done.stderr, done.stderr
-
-
 def test_the_client_retries_once_after_a_failed_revision_then_gives_up(state: Path, tmp_path: Path) -> None:
-    """A supervised daemon exits after REVISE; the client waits for the next one and gives up after its second REVISE."""
+    """A daemon exits after REVISE; the client waits for the next one and gives up after its second REVISE."""
     repo = make_repo(tmp_path)
     requests: list[list[str]] = []
     server = serve(state, 6, repo_hash(repo), requests, replies=(b"\x1eWARMD-REVISE\nfirst\n",) * 2)
@@ -793,44 +766,36 @@ def test_install_leaves_everything_alone_while_a_client_holds_the_lock(tmp_path:
     assert not (tmp_path / "at_restart").exists() and not (Path(env["HOME"]) / ".local" / "share" / "warmd").exists()
 
 
-@pytest.mark.parametrize(("soft", "priority"), [(0, []), (19, []), (20, ["nice", "-n", "19"]), (31, ["nice", "-n", "19"]), (resource.RLIM_INFINITY, ["nice", "-n", "19"])])
-def test_the_loop_starts_at_nice_19_only_where_the_server_can_renice_to_0(monkeypatch: pytest.MonkeyPatch, soft: int, priority: list[str]) -> None:
-    """Regression: on box-mac (RLIMIT_NICE 0) the loop's daemon kept nice 19, and every run printed the priority fault."""
-    monkeypatch.setattr(warmd.resource, "getrlimit", lambda limit: (soft, soft) if limit == resource.RLIMIT_NICE else resource.getrlimit(limit))
-    assert warmd.start_priority() == priority
-
-
-def test_the_loop_restarts_through_its_installed_copy_and_keeps_its_lock(state: Path, tmp_path: Path) -> None:
-    """Regression: install replaced the loop, but the running loop kept its old body and crash-looped the daemon."""
-    code = tmp_path / "code"
-    (code / "bin").mkdir(parents=True)
-    text = CLIENT.read_text()
-    marker = f'Path("{state}/reinstalled").touch()\n'
-    # The first daemon start installs a new copy as rsync does: a new file renamed over the old one.
-    first_daemon = f'def daemon(name):\n    Path("{code}/bin/next").write_text(NEW)\n    Path("{code}/bin/next").rename(Path("{code}/bin/warmd"))\n    return 0\n'
-    later_daemon = f'def daemon(name):\n    Path("{state}/restarted").touch()\n    time.sleep(30)\n    return 0\n'
-    new = text.replace("def daemon(name: str) -> int:", later_daemon + "\ndef old_daemon(name: str) -> int:").replace('if __name__ == "__main__":', marker + 'if __name__ == "__main__":')
-    old = text.replace("def daemon(name: str) -> int:", first_daemon + "\ndef old_daemon(name: str) -> int:").replace("CODE = Path(", f"NEW = {new!r}\nCODE = Path(")
-    (code / "bin" / "warmd").write_text(old)
-    env = {**os.environ, "WARMD_STATE": str(state), "WARMD_RESTART_SECONDS": "0"}
-    loop = subprocess.Popen([sys.executable, str(code / "bin" / "warmd"), "loop", "toy"], env=env, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, text=True, start_new_session=True)
+def running(pid: int) -> bool:
+    """Whether process `pid` exists and is no zombie."""
     try:
-        for _ in range(100):
-            if (state / "restarted").exists() or loop.poll() is not None:
-                break
-            time.sleep(0.1)
-        assert (state / "reinstalled").exists(), "the loop did not restart through its installed copy"
-        assert (state / "restarted").exists(), "the restarted loop lost its lock"
-        # A second loop is refused, even when told to reuse an unrelated descriptor.
-        for extra in ({}, {"WARMD_LOOP_FD": "0"}):
-            second = subprocess.run([str(CLIENT), "loop", "toy"], env={**env, **extra}, capture_output=True, text=True, timeout=10)
-            assert second.returncode == 1 and "another warmd loop" in second.stderr
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0] != "Z"
+    except FileNotFoundError:
+        return False
+
+
+def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> None:
+    """A box without user systemd runs one shell loop over `warmd daemon NAME`; a second install replaces it."""
+    code, repo, env = install_fixture(tmp_path, systemd="offline")
+    starts, lock = tmp_path / "starts", Path(env["HOME"]) / ".local" / "state" / "warmd" / "toy" / "loop.lock"
+    (code / "bin" / "warmd").write_text(f'#!/bin/sh\necho "$1 $2 $$" >> {starts}\nexec sleep 600\n')
+    try:
+        for count in (1, 2):
+            subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+            for _ in range(50):
+                if starts.is_file() and len(starts.read_text().splitlines()) == count:
+                    break
+                time.sleep(0.1)
+        lines = [line.split() for line in starts.read_text().splitlines()]
+        assert [line[:2] for line in lines] == [["daemon", "toy"]] * 2, lines
+        assert not running(int(lines[0][2])) and running(int(lines[1][2]))
     finally:
-        os.killpg(loop.pid, signal.SIGKILL)
-        loop.wait()
+        for pid in subprocess.run(["pgrep", "-f", str(lock)], capture_output=True, text=True).stdout.split():
+            os.killpg(int(pid), signal.SIGKILL)
 
 
+# The restart loop that install.sh starts on a box without systemd, with a 1 s pause.
+RESTART_LOOP = ["sh", "-c", f'while :; do "{CLIENT}" daemon toy; sleep 1; done']
 JULIA_TESTS = pytest.mark.skipif(os.environ.get("WARMD_JULIA_TESTS") != "1", reason="starts Julia daemons; set WARMD_JULIA_TESTS=1 inside a boxrun job")
 LIVE_CONFIG = CONFIG + 'cpu_use_floor = 0.0\n'
 LIVE_FILES = {
@@ -852,7 +817,7 @@ LIVE_FILES = {
 
 @pytest.fixture(scope="module")
 def live() -> Iterator[tuple[Path, Path]]:
-    """A toy repository and its daemon on 2 threads under `warmd loop`, which restarts it as a unit would."""
+    """A toy repository and its daemon on 2 threads under the restart loop."""
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="warmd") as state_name, tempfile.TemporaryDirectory() as repo_name:
         state, repo = Path(state_name), Path(repo_name)
         for name, text in LIVE_FILES.items():
@@ -860,9 +825,9 @@ def live() -> Iterator[tuple[Path, Path]]:
             (repo / name).write_text(text)
         (repo / "warmd.toml").write_text(LIVE_CONFIG)
         (repo / ".boxrun-files").write_text("".join(f"{name}\n" for name in ("warmd.toml", *LIVE_FILES)))
-        env = {**os.environ, "WARMD_STATE": str(state), "WARMD_THREADS": "2", "WARMD_RESTART_SECONDS": "1"}
+        env = {**os.environ, "WARMD_STATE": str(state), "WARMD_THREADS": "2"}
         with open(state / "loop.log", "w") as log:
-            loop = subprocess.Popen([str(CLIENT), "loop", "toy"], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            loop = subprocess.Popen(RESTART_LOOP, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             yield state, repo
         finally:
@@ -883,7 +848,7 @@ ARGUMENTS = ["a b", "", 'c"d', "e\\f", "it's", '\\"', "line\nbreak", "cr\rx", "t
 
 @contextmanager
 def own_daemon(repo: Path, files: dict[str, str], config: str) -> Iterator[Path]:
-    """Write `files` and `config` into `repo`, and run a daemon for it under its own `warmd loop`; yield its state."""
+    """Write `files` and `config` into `repo`, and run a daemon for it under its own restart loop; yield its state."""
     for name, text in files.items():
         (repo / name).parent.mkdir(parents=True, exist_ok=True)
         (repo / name).write_text(text)
@@ -891,9 +856,9 @@ def own_daemon(repo: Path, files: dict[str, str], config: str) -> Iterator[Path]
     (repo / ".boxrun-files").write_text("".join(f"{name}\n" for name in ("warmd.toml", *files)))
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="warmd") as state_name:
         state = Path(state_name)
-        env = {**os.environ, "WARMD_STATE": str(state), "WARMD_THREADS": "2", "WARMD_RESTART_SECONDS": "1"}
+        env = {**os.environ, "WARMD_STATE": str(state), "WARMD_THREADS": "2"}
         with open(state / "loop.log", "w") as log:
-            loop = subprocess.Popen([str(CLIENT), "loop", "toy"], env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            loop = subprocess.Popen(RESTART_LOOP, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         try:
             yield state
         finally:
@@ -1062,16 +1027,4 @@ def test_a_live_stop_ends_the_daemon_and_the_loop_starts_another(live: tuple[Pat
     assert client(state, repo, "stop").returncode == 0
     assert live_client(live, "run", "args.jl").returncode == 0
     status = client(state, repo, "status").stdout
-    assert status.split()[1] != pid and "supervised, idle" in status, status
-
-
-@JULIA_TESTS
-@pytest.mark.skipif(resource.getrlimit(resource.RLIMIT_NICE)[0] < 20, reason="this box's RLIMIT_NICE forbids a renice to 0")
-def test_the_daemon_restores_normal_priority_after_a_niced_start() -> None:
-    """The loop starts the daemon at nice 19 for its warm-up; client runs hold every core and need normal priority."""
-    nices = 'sort(unique(Int[ccall(:getpriority, Cint, (Cint, Cuint), 0, parse(Cuint, task)) for task in readdir("/proc/self/task")]))'
-    script = f"using WarmDaemon; println({nices}); WarmDaemon.normal_priority!(); println({nices})"
-    done = subprocess.run(["nice", "-n", "19", "julia", "--startup-file=no", "-t2", f"--project={ROOT}", "-e", script], capture_output=True, text=True, timeout=600)
-    before, after = done.stdout.splitlines()
-    # `nice -n 19` adds to the caller's nice value, which may be negative.
-    assert before != "[0]" and after == "[0]", done.stdout + done.stderr
+    assert status.split()[1] != pid and ", idle" in status, status

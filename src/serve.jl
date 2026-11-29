@@ -1,6 +1,3 @@
-"""What the daemon's start failed to do, with the effect on runs; every client run prints each line."""
-const START_FAULTS = String[]
-
 """Load each package of the environments `envs` except the `skipped`; return a problem line for each load that threw."""
 function preload(envs::Vector{String}, skipped::Vector{String})::Vector{String}
     problems = String[]
@@ -54,22 +51,16 @@ function load!()::Nothing
     # The lock kept the tree as the loads read it; the first gate compares each tracked file against these stamps.
     record_stamps!(settings.tree)
     close(lock)
-    try
-        normal_priority!()
-    catch problem
-        push!(START_FAULTS, "the daemon kept its start-up CPU priority, so this run's CPU use may read low: $(sprint(showerror, problem))")
-        @error "the daemon keeps its start-up priority, so client runs compete with other work" exception = (problem, catch_backtrace())
-    end
     return nothing
 end
 
 """The request wrapper that DaemonMode runs for every client request."""
 const WRAPPER = joinpath(dirname(@__DIR__), "src", "wrapper.jl")
 
-"""Write the status file the client reads: hashes, pid, threads, supervision and the wrapper path."""
+"""Write the status file the client reads: hashes, pid, threads and the wrapper path."""
 function write_status(path::AbstractString)::Nothing
     status = Dict("hash" => ENV["WARMD_HASH"], "code_hash" => ENV["WARMD_CODE_HASH"], "pid" => getpid(),
-                  "threads" => Threads.nthreads(), "supervised" => ENV["WARMD_SUPERVISED"] == "1", "wrapper" => WRAPPER)
+                  "threads" => Threads.nthreads(), "wrapper" => WRAPPER)
     open(io -> TOML.print(io, status), path * ".partial", "w")
     mv(path * ".partial", path; force = true)
     return nothing

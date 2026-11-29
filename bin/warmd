@@ -3,25 +3,22 @@
 
   warmd run SCRIPT [ARGS...]     run SCRIPT in the daemon, from its tree copy; the job directory stays the working directory
   warmd test [--gpu] [FILES...]  run the repository's suite, or the named test files, in the daemon
-  warmd stop                     end the daemon unless a client runs a job (exit 76); its unit or loop restarts it
+  warmd stop                     end the daemon unless a client runs a job (exit 76); its supervisor restarts it
   warmd status                   print the daemon's status
-  warmd daemon NAME              start daemon NAME on every core (its systemd unit and loop call this)
-  warmd loop NAME                restart daemon NAME after every exit, on boxes without systemd
+  warmd daemon NAME              start daemon NAME on every core; its systemd unit or shell loop calls this after every exit
 
 Call `run`, `test`, `stop` and `status` from the root of a boxrun job directory that holds a warmd.toml. The client copies
 the files that `.boxrun-files` lists into the daemon's tree, restarts the daemon when a hashed file or the installed warmd
 changed, and streams the run's output. Runs and suites work in the job directory, so a relative output path lands there;
 scripts and test files load from the daemon's tree. The first run after a start compiles what it calls; later runs reuse it.
 Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 70 daemon lost; 73 wait timed out; 74 read-only state; 76 daemon busy;
-77 revision failed twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start; 80 an unsupervised
-daemon needs a restart.
+77 revision failed twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start.
 """
 import contextlib
 import fcntl
 import hashlib
 import os
 import re
-import resource
 import socket
 import subprocess
 import sys
@@ -138,7 +135,7 @@ class Home:
     root: Path
 
     def __getattr__(self, name: str) -> Path:
-        files = {"tree": "tree", "sock": "sock", "status": "status", "fault": "fault", "start_problem": "start-problem", "durations": "durations.toml", "lock": "lock", "sync_lock": "sync.lock", "loop_lock": "loop.lock"}
+        files = {"tree": "tree", "sock": "sock", "status": "status", "fault": "fault", "start_problem": "start-problem", "durations": "durations.toml", "lock": "lock", "sync_lock": "sync.lock"}
         if name not in files:
             raise AttributeError(name)
         return self.root / files[name]
@@ -168,7 +165,6 @@ class Status:
     code_hash: str
     pid: int
     threads: int
-    supervised: bool
     wrapper: str
 
 
@@ -217,15 +213,8 @@ def send_stop(home: Home) -> None:
         sock.makefile("rb").readline()
 
 
-def require_supervised(found: Status, home: Home, reason: str) -> None:
-    """Exit 80 unless a unit or loop restarts the daemon `found`: the client would wait for good for the restart `reason` needs."""
-    if not found.supervised:
-        die(f"{reason}, but the daemon at {home.root} has no unit or loop to restart it; start it with WARMD_SUPERVISED=1 under one", 80)
-
-
-def restart(found: Status, home: Home, reason: str) -> None:
-    """Stop the daemon `found` so its unit or loop starts a new one."""
-    require_supervised(found, home, reason)
+def restart(home: Home, reason: str) -> None:
+    """Stop the daemon at `home` so its supervisor starts a new one."""
     print(f"warmd: {reason}; restarting the daemon", file=sys.stderr, flush=True)
     try:
         send_stop(home)
@@ -248,7 +237,7 @@ def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> S
         if found and found.pid != not_pid:
             if not (reason := mismatch(found, want_hash)):
                 return found
-            restart(found, home, reason)
+            restart(home, reason)
             not_pid = found.pid
         if not found and (fault := start_fault(home, since)):
             die(f"the daemon failed to start (its restart repeats this until fixed): {fault}", 79)
@@ -428,7 +417,7 @@ def run(kind: str, script: str, args: list[str]) -> int:
     lock = take_lock(home.lock, "another warmd client")
     # A daemon starting on another tree holds the sync lock; stop it before the sync waits on it.
     if (found := read_status(home)) and (reason := mismatch(found, tree_hash(Path.cwd(), config))):
-        restart(found, home, reason)
+        restart(home, reason)
     home.tree.mkdir(exist_ok=True)
     with take_lock(home.sync_lock, "the daemon's start"):
         sync_tree(home.tree, files)
@@ -438,8 +427,7 @@ def run(kind: str, script: str, args: list[str]) -> int:
     retried: set[str] = set()
     while (outcome := send_run(home, found, kind, script, args)) in RETRIED and outcome not in retried:
         retried.add(outcome)
-        # The daemon exits after its REVISE reply, or was exiting when the run came; only its unit or loop starts the next.
-        require_supervised(found, home, RETRIED[outcome])
+        # The daemon exits after its REVISE reply, or was exiting when the run came; its supervisor starts the next.
         print(f"warmd: {RETRIED[outcome]}; waiting for the next daemon", file=sys.stderr, flush=True)
         found = wait_for_daemon(home, want, not_pid=found.pid)
     lock.close()
@@ -477,7 +465,7 @@ def status() -> int:
         except BlockingIOError:
             busy = True
     current = "current" if found.code_hash == code_hash() else "stale: the installed warmd changed"
-    print(f"pid {found.pid}, {found.threads} threads, {'supervised' if found.supervised else 'unsupervised'}, {'busy' if busy else 'idle'}, "
+    print(f"pid {found.pid}, {found.threads} threads, {'busy' if busy else 'idle'}, "
           f"tree hash {found.hash[:8]}, code {current}")
     return 0
 
@@ -523,8 +511,6 @@ def daemon(name: str) -> int:
     threads = os.environ.get("WARMD_THREADS") or os.environ.get("OMP_NUM_THREADS") or str(len(os.sched_getaffinity(0)))
     if not re.fullmatch(r"[1-9][0-9]*", threads):
         fail(f"bad thread count {threads!r}")
-    if os.environ.get("WARMD_SUPERVISED") not in ("0", "1"):
-        fail("set WARMD_SUPERVISED to 1 when a unit or loop restarts the daemon, else 0")
     while not (home.tree.is_dir() and any(home.tree.iterdir())):
         print(f"warmd daemon: waiting for the first warmd run to fill {home.tree}", flush=True)
         time.sleep(10)
@@ -561,37 +547,7 @@ def daemon(name: str) -> int:
     return code
 
 
-def start_priority() -> list[str]:
-    """`nice -n 19` for a daemon start whose server may renice itself to 0 after (`RLIMIT_NICE` at least 20), else none."""
-    soft = resource.getrlimit(resource.RLIMIT_NICE)[0]
-    return ["nice", "-n", "19"] if soft == resource.RLIM_INFINITY or soft >= 20 else []
-
-
-def loop(name: str) -> NoReturn:
-    """Restart daemon `name` after every exit, through the installed copy, so an install changes the loop at its next restart."""
-    home = writable_home(name)
-    inherited = int(os.environ.get("WARMD_LOOP_FD", "-1"))
-    if inherited >= 0 and home.loop_lock.exists() and os.path.samestat(os.fstat(inherited), home.loop_lock.stat()):
-        fd = inherited
-    else:
-        fd = os.open(home.loop_lock, os.O_WRONLY | os.O_CREAT, 0o644)
-        try:
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            die(f"another warmd loop holds {home.loop_lock}", 1)
-    # As the unit's CPUWeight=idle: the start takes only CPU that jobs leave free; the server renices itself after.
-    # A box whose RLIMIT_NICE forbids that renice starts at normal priority, or every run would keep nice 19.
-    if not (priority := start_priority()):
-        print(f"warmd loop: RLIMIT_NICE {resource.getrlimit(resource.RLIMIT_NICE)[0]} forbids a renice to 0; the daemon starts at normal priority", flush=True)
-    subprocess.run([*priority, sys.executable, str(CODE / "bin" / "warmd"), "daemon", name], env={**os.environ, "WARMD_SUPERVISED": "1"})
-    seconds = int(os.environ.get("WARMD_RESTART_SECONDS", 20))
-    print(f"warmd daemon exited; restarting in {seconds} s", flush=True)
-    time.sleep(seconds)
-    os.set_inheritable(fd, True)
-    os.execve(sys.executable, [sys.executable, str(CODE / "bin" / "warmd"), "loop", name], {**os.environ, "WARMD_LOOP_FD": str(fd)})
-
-
-USAGE = "usage: warmd run SCRIPT [ARGS...] | warmd test [--gpu] [FILES...] | warmd stop | warmd status | warmd daemon NAME | warmd loop NAME"
+USAGE = "usage: warmd run SCRIPT [ARGS...] | warmd test [--gpu] [FILES...] | warmd stop | warmd status | warmd daemon NAME"
 
 
 def main(argv: list[str]) -> int:
@@ -608,8 +564,8 @@ def main(argv: list[str]) -> int:
         return run("test", "", [name for name in rest if name != "--gpu"])
     if command in ("stop", "status") and not rest:
         return stop() if command == "stop" else status()
-    if command in ("daemon", "loop") and len(rest) == 1 and NAME.fullmatch(rest[0]):
-        return daemon(rest[0]) if command == "daemon" else loop(rest[0])
+    if command == "daemon" and len(rest) == 1 and NAME.fullmatch(rest[0]):
+        return daemon(rest[0])
     die(USAGE, 64)
 
 
