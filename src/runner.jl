@@ -21,10 +21,8 @@ end
 const MODULES = Dict{String, Module}()
 """Source hash of each setup module `Main` binds; `drop_cached_modules!` empties it."""
 const SETUP_HASHES = Dict{Symbol, UInt}()
-"""Seconds of each item's last run, so the longest items start first; `DURATIONS_FILE` keeps them across restarts."""
+"""Seconds of each item's last run in this daemon, so the longest items start first."""
 const DURATIONS = Dict{String, Float64}()
-"""The file in the daemon's state directory that keeps `DURATIONS`; `load_durations!` sets it at start."""
-const DURATIONS_FILE = Ref{String}()
 """A run is cold when its compile seconds exceed this share of its item seconds (one job: warm 1.3%, cold 49%)."""
 const COLD_COMPILE_SHARE = 0.1
 const HOISTED_HEADS = (:using, :import, :struct, :abstract, :primitive, :macro, :module)
@@ -260,24 +258,6 @@ struct Progress
     lock::ReentrantLock
 end
 
-"""
-Set `DURATIONS_FILE` to `path` and read into `DURATIONS` what an earlier daemon saved there. Without the file, a fresh
-daemon runs items in file order until each has a duration.
-"""
-function load_durations!(path::AbstractString)::Nothing
-    DURATIONS_FILE[] = path
-    isfile(path) && merge!(DURATIONS, TOML.parsefile(path))
-    return nothing
-end
-
-"""Write `DURATIONS` to `DURATIONS_FILE`, swapped in whole."""
-function save_durations()::Nothing
-    path = DURATIONS_FILE[]
-    open(io -> TOML.print(io, DURATIONS; sorted = true), path * ".partial", "w")
-    mv(path * ".partial", path; force = true)
-    return nothing
-end
-
 """Run `prepared`, record its duration and testset, and print its line."""
 function run_recorded!(progress::Progress, prepared::Prepared)::Nothing
     started = time()
@@ -315,48 +295,6 @@ function run_together!(progress::Progress, prepared::Vector{Prepared})::Nothing
     return nothing
 end
 
-"""Every module of the loaded packages and the item modules, with their submodules."""
-function all_modules()::Set{Module}
-    found, pending = Set{Module}(), Module[Base.loaded_modules_array(); collect(values(MODULES))]
-    while !isempty(pending)
-        mod = pop!(pending)
-        mod in found && continue
-        push!(found, mod)
-        for name in names(mod; all = true)
-            isdefinedglobal(mod, name) && (child = getglobal(mod, name)) isa Module && parentmodule(child) === mod && push!(pending, child)
-        end
-    end
-    return found
-end
-
-"""
-Methods and global bindings defined in worlds `from + 1` to `to`, at most ten of each, to name the item that defined
-them. A new `const` or global moves the world age as a new method does. Call it in the latest world: `names` sees only
-the caller's world.
-"""
-function defined_between(from::Integer, to::Integer)::Vector{String}
-    # Every item module prints as `Main.WarmItem`; name it by its item.
-    items = IdDict{Module, String}(mod => first(rsplit(key, ':'; limit = 2)) for (key, mod) in MODULES)
-    label(mod::Module, name::Symbol)::String = haskey(items, mod) ? "$name in item \"$(items[mod])\"" : "$mod.$name"
-    methods = Dict{Tuple{Module, Symbol}, String}()  # (module, name) => its first method
-    Base.visit(Core.methodtable) do method
-        method isa Method && from < method.primary_world <= to &&
-            get!(methods, (method.module, method.name), "method $(label(method.module, method.name)) $(method.file):$(method.line)")
-    end
-    bindings = String[]
-    for mod in all_modules(), name in names(mod; all = true)
-        # A new function's method already names it and its `#name` type; other `#` names (gensyms) stay.
-        haskey(methods, (mod, Symbol(lstrip(String(name), '#')))) && continue
-        binding = convert(Core.Binding, GlobalRef(mod, name))
-        partition = isdefined(binding, :partitions) ? binding.partitions : nothing
-        while partition isa Core.BindingPartition
-            from < partition.min_world <= to && (push!(bindings, "binding $(label(mod, name))"); break)
-            partition = isdefined(partition, :next) ? partition.next : nothing
-        end
-    end
-    return [first(sort!(collect(values(methods))), 10); first(sort!(bindings), 10)]
-end
-
 """
 Run the items of `files` in this process, longest previous duration first: CPU items on every thread at once, then
 `runs_alone` items, then GPU items, one at a time. A run whose items all skip fails, naming each skip reason. Every item is
@@ -368,7 +306,6 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     # Measure from discovery on: the serial build counts against the CPU-use gate.
     Base.cumulative_compile_timing(true)
     compile_start, wall_start, cpu_start = Base.cumulative_compile_time_ns()[1], time(), process_cpu_seconds()
-    gc_start, stall_start = Base.gc_time_ns(), memory_stall_seconds()
     items, _ = discover(files)
     isempty(items) && error("no @testitem in $(join(files, ", "))")
     _, setups = discover(setup_files)
@@ -383,16 +320,13 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     progress = Progress(DefaultTestSet(SETTINGS[].package_name), Ref(0), length(items), ReentrantLock())
     world = Base.get_world_counter()
     run_together!(progress, filter(each -> !alone_item(each.item), prepared))
-    world_after = Base.get_world_counter()  # `:alone` items may define methods; only the shared run counts
-    world_held = world_after == world
+    world_held = Base.get_world_counter() == world  # `:alone` items may define methods; only the shared run counts
     foreach(each -> run_recorded!(progress, each), alone)
     # The CPU-use gate covers the CPU items; GPU items keep one thread busy while the device works.
     cpu_wall, cpu_seconds = time() - wall_start, process_cpu_seconds() - cpu_start
     cpu_use = cpu_seconds / (cpu_wall * Threads.nthreads())
     foreach(each -> run_recorded!(progress, each), gpu)
     wall = time() - wall_start
-    save_durations()
-    gc_seconds, stall_end = (Base.gc_time_ns() - gc_start) / 1.0e9, memory_stall_seconds()
     try
         Test.finish(progress.results)  # prints the summary at depth 0 and throws on a failure
     catch problem
@@ -401,7 +335,7 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     # Counted: inside a caller's `@testset`, `Test.finish` gives the failures to that testset and returns.
     counts = Test.get_test_counts(progress.results)
     passed = counts.fails + counts.errors + counts.cumulative_fails + counts.cumulative_errors == 0
-    world_held || println("WARMD-WORLD FAILED: an item moved the world age while items ran beside it; give it `tags = [:alone]`. New definitions:\n  ", join(Base.invokelatest(defined_between, world, world_after), "\n  "))
+    world_held || println("WARMD-WORLD FAILED: an item moved the world age while items ran beside it; give it `tags = [:alone]`")
     passed &= world_held
     # A run of only skipped items tests nothing; it passed silently when GPU items ran without --gpu.
     ran_none = length(reasons) == length(items)
@@ -412,11 +346,7 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     warm = compile_seconds <= COLD_COMPILE_SHARE * item_seconds
     println("WARMD-SUITE wall $(round(wall; digits = 1)) s, item-s $(round(item_seconds; digits = 1)), compile $(round(compile_seconds; digits = 1)) s, $(length(alone)) of $(length(items)) items alone, $(length(gpu)) on the GPU")
     println("WARMD-CPU use $(round(cpu_use; digits = 3)): $(round(cpu_seconds; digits = 1)) cpu-s over $(round(cpu_wall; digits = 1)) s on $(Threads.nthreads()) threads, $(warm ? "warm" : "cold") run: compile $(round(100 * compile_seconds / item_seconds; digits = 1))% of item-s (cold above $(round(Int, 100 * COLD_COMPILE_SHARE))%)")
-    stall = isnothing(stall_end) ? "unknown (no PSI)" : "$(round(stall_end - stall_start; digits = 1)) s"
-    println("WARMD-MEM gc $(round(gc_seconds; digits = 1)) s, memory stall $stall, daemon peak RSS $(round(Sys.maxrss() / 2^30; digits = 1)) GiB")
-    for item in sort(items; by = item -> -DURATIONS[item.name])[1:min(10, end)]
-        println("WARMD-TOP $(round(DURATIONS[item.name]; digits = 1)) $(alone_item(item) ? "alone " : "")$(item.name)")
-    end
+    println("WARMD-MEM daemon peak RSS $(round(Sys.maxrss() / 2^30; digits = 1)) GiB")
     return (; passed, cpu_use, warm)
 end
 

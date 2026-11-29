@@ -41,20 +41,10 @@ function release_memory()::Nothing
     return nothing
 end
 
-"""This process's cgroup directory under `/sys/fs/cgroup` (cgroup v2)."""
-cgroup_dir()::String = "/sys/fs/cgroup" * last(split(readchomp("/proc/self/cgroup"), "::"; limit = 2))
-
 """CPU seconds (user and system) this process used, from `getrusage`; its `struct rusage` layout is Linux's."""
 function process_cpu_seconds()::Float64
     Sys.islinux() || error("process_cpu_seconds reads Linux's struct rusage")
     usage = zeros(Int64, 18)  # two timevals, then 14 longs
     ccall(:getrusage, Cint, (Cint, Ptr{Int64}), 0, usage) == 0 || error("getrusage failed: $(Libc.strerror())")
     return usage[1] + usage[2] / 1.0e6 + usage[3] + usage[4] / 1.0e6
-end
-
-"""Seconds all tasks of this process's cgroup stalled on memory (PSI `full`); `nothing` where Linux lacks PSI."""
-function memory_stall_seconds()::Union{Float64, Nothing}
-    path = joinpath(cgroup_dir(), "memory.pressure")
-    isfile(path) || return nothing
-    return parse(Int, match(r"^full .*total=(\d+)$"m, read(path, String))[1]) / 1.0e6
 end
