@@ -54,13 +54,10 @@ function load!()::Nothing
     return nothing
 end
 
-"""The request wrapper that DaemonMode runs for every client request."""
-const WRAPPER = joinpath(dirname(@__DIR__), "src", "wrapper.jl")
-
-"""Write the status file the client reads: hashes, pid, threads and the wrapper path."""
+"""Write the status file the client reads: hashes, pid and threads."""
 function write_status(path::AbstractString)::Nothing
     status = Dict("hash" => ENV["WARMD_HASH"], "code_hash" => ENV["WARMD_CODE_HASH"], "pid" => getpid(),
-                  "threads" => Threads.nthreads(), "wrapper" => WRAPPER)
+                  "threads" => Threads.nthreads())
     open(io -> TOML.print(io, status), path * ".partial", "w")
     mv(path * ".partial", path; force = true)
     return nothing
