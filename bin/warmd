@@ -5,6 +5,7 @@
   warmd test [FILES...]          run the repository's suite, or the named test files, in the daemon
   warmd stop                     end the daemon unless a client runs a job (exit 76); its supervisor restarts it
   warmd daemon NAME              start daemon NAME on every core, unloaded; its systemd unit or shell loop calls this after every exit
+                                 with WARMD_SUPERVISED=1; a start without it, or beside a running daemon NAME, fails
 
 Call `run`, `test` and `stop` from the root of a boxrun job directory that holds a warmd.toml. The client copies
 the files that `.boxrun-files` lists into the daemon's tree, restarts the daemon when a hashed file or the installed warmd
@@ -460,7 +461,16 @@ def daemon(name: str) -> int:
     """Start daemon `name` on its tree, unloaded, and return the server's exit code. A start that fails before it serves
     leaves its reason in the fault file, stamped with the time it began, and exits 2."""
     started = time.time()
+    # A daemon started from a shell would take the socket and serve jobs outside the unit's memory cap.
+    if os.environ.get("WARMD_SUPERVISED") != "1":
+        die(f"daemon {name} starts only under its systemd unit or install.sh's shell loop; `warmd stop` restarts it there", 64)
     home = writable_home(name)
+    # Held for the daemon's life: a second start would unlink the first's socket and take its clients.
+    alive = open(home.root / "daemon.lock", "a")
+    try:
+        fcntl.flock(alive, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        die(f"daemon {name} already runs; `warmd stop` restarts it", 76)
     for path in (home.fault, home.sock, home.status):
         path.unlink(missing_ok=True)
 

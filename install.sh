@@ -44,5 +44,5 @@ if [[ $manager =~ ^(running|degraded|starting|initializing)$ ]]; then
 else
     # setsid makes flock lead the loop's process group, so one kill ends it, its daemon start and the server.
     # The pattern names this home's lock of this daemon, or the Python `warmd loop` of earlier installs.
-    run "for pid in \$(pgrep -f \"^flock -n \$HOME/$state/loop.lock |bin/warmd loop $name\$\"); do kill -TERM -- -\$pid; done; sleep 2; setsid nohup flock -n ~/$state/loop.lock sh -c 'while :; do ~/$code/bin/warmd daemon $name; sleep 20; done' > ~/$state/loop.log 2>&1 < /dev/null &"
+    run "for pid in \$(pgrep -f \"^flock -n \$HOME/$state/loop.lock |bin/warmd loop $name\$\"); do kill -TERM -- -\$pid; done; sleep 2; setsid nohup flock -n ~/$state/loop.lock sh -c 'while :; do WARMD_SUPERVISED=1 ~/$code/bin/warmd daemon $name; sleep 20; done' > ~/$state/loop.log 2>&1 < /dev/null &"
 fi

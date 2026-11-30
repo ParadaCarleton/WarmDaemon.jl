@@ -70,9 +70,26 @@ def client(state: Path, cwd: Path, *args: str, **env: str) -> subprocess.Complet
 
 
 def start(state: Path, **env: str) -> subprocess.CompletedProcess[str]:
-    """Run `warmd daemon toy` for at most 8 s."""
+    """Run `warmd daemon toy` for at most 8 s, as its supervisor starts it."""
     return subprocess.run([str(CLIENT), "daemon", "toy"], capture_output=True, text=True, timeout=8,
-                          env={**{k: v for k, v in os.environ.items() if k not in THREAD_VARIABLES}, "WARMD_STATE": str(state), **env})
+                          env={**{k: v for k, v in os.environ.items() if k not in THREAD_VARIABLES}, "WARMD_STATE": str(state), "WARMD_SUPERVISED": "1", **env})
+
+
+def test_a_daemon_started_outside_its_supervisor_fails_and_keeps_the_socket(state: Path) -> None:
+    """Regression: a daemon started from a terminal took the socket and served boxrun jobs outside the unit's memory cap."""
+    make_repo(state / "toy" / "tree")
+    (state / "toy" / "sock").write_text("")
+    done = start(state, WARMD_SUPERVISED="")
+    assert done.returncode == 64 and "only under its systemd unit" in done.stderr and (state / "toy" / "sock").exists()
+
+
+def test_a_second_daemon_fails_and_keeps_the_first_ones_socket(state: Path) -> None:
+    make_repo(state / "toy" / "tree")
+    (state / "toy" / "sock").write_text("")
+    with open(state / "toy" / "daemon.lock", "a") as first:
+        fcntl.flock(first, fcntl.LOCK_EX)
+        done = start(state, WARMD_THREADS="2")
+    assert done.returncode == 76 and "already runs" in done.stderr and (state / "toy" / "sock").exists()
 
 
 def repo_hash(repo: Path) -> str:
@@ -618,7 +635,7 @@ def test_install_copies_the_code_and_tree_before_it_restarts_the_unit(tmp_path: 
     subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], check=True, env=env, capture_output=True, timeout=30)
     assert f"{home}/.local/state/warmd/toy/tree/{HASHED[1]}" in (tmp_path / "at_restart").read_text().split()
     unit = (home / ".config" / "systemd" / "user" / "warmd@.service").read_text()
-    assert "Slice=background.slice" in unit and "MemoryHigh=18G" in unit
+    assert "Slice=background.slice" in unit and "MemoryHigh=18G" in unit and "Environment=WARMD_SUPERVISED=1" in unit
     assert (home / ".local" / "share" / "warmd" / "bin" / "warmd").is_file() and (home / ".local" / "bin" / "warmd").is_symlink()
     with open(home / ".local" / "state" / "warmd" / "toy" / "lock") as lock:
         for _ in range(50):  # the lock holder ends a moment after install exits
@@ -686,7 +703,7 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
     """A box without user systemd runs one shell loop over `warmd daemon NAME`; a second install replaces it."""
     code, repo, env = install_fixture(tmp_path, systemd="offline")
     starts, lock = tmp_path / "starts", Path(env["HOME"]) / ".local" / "state" / "warmd" / "toy" / "loop.lock"
-    (code / "bin" / "warmd").write_text(f'#!/bin/sh\necho "$1 $2 $$" >> {starts}\nexec sleep 600\n')
+    (code / "bin" / "warmd").write_text(f'#!/bin/sh\necho "$1 $2 $$ $WARMD_SUPERVISED" >> {starts}\nexec sleep 600\n')
     try:
         for count in (1, 2):
             subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], check=True, env=env, capture_output=True, timeout=30)
@@ -695,7 +712,7 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
                     break
                 time.sleep(0.1)
         lines = [line.split() for line in starts.read_text().splitlines()]
-        assert [line[:2] for line in lines] == [["daemon", "toy"]] * 2, lines
+        assert [line[:2] + line[3:] for line in lines] == [["daemon", "toy", "1"]] * 2, lines
         assert not running(int(lines[0][2])) and running(int(lines[1][2]))
     finally:
         for pid in subprocess.run(["pgrep", "-f", str(lock)], capture_output=True, text=True).stdout.split():
@@ -703,7 +720,7 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
 
 
 # The restart loop that install.sh starts on a box without systemd, with a 1 s pause.
-RESTART_LOOP = ["sh", "-c", f'while :; do "{CLIENT}" daemon toy; sleep 1; done']
+RESTART_LOOP = ["sh", "-c", f'while :; do WARMD_SUPERVISED=1 "{CLIENT}" daemon toy; sleep 1; done']
 JULIA_TESTS = pytest.mark.skipif(os.environ.get("WARMD_JULIA_TESTS") != "1", reason="starts Julia daemons; set WARMD_JULIA_TESTS=1 inside a boxrun job")
 LIVE_CONFIG = CONFIG + 'cpu_use_floor = 0.0\n'
 LIVE_FILES = {

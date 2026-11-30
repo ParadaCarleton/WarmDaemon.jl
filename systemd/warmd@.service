@@ -8,6 +8,7 @@ Restart=always
 RestartSec=20
 Environment=PATH=%h/.local/share/mise/shims:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 Environment=JULIA_DEPOT_PATH=%h/.julia
+Environment=WARMD_SUPERVISED=1
 TimeoutStopSec=30
 
 [Install]
