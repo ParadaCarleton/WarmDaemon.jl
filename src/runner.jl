@@ -54,6 +54,9 @@ function hoistable(statement::Any, imported::Set{Symbol})::Bool
     return statement.head === :macrocall && statement.args[1] == GlobalRef(Core, Symbol("@doc")) && hoistable(last(statement.args), imported)
 end
 
+"""The name of a `module ... end` expression: next to last, as Julia 1.14 may put a syntax version first."""
+setup_name(module_expression::Expr)::Symbol = module_expression.args[end - 1]
+
 """The `@testitem`s and `@testsetup` modules (name => module expression) defined in `files`."""
 function discover(files::Vector{String})::Tuple{Vector{Item}, Dict{Symbol, Expr}}
     items, setups = Item[], Dict{Symbol, Expr}()
@@ -61,7 +64,7 @@ function discover(files::Vector{String})::Tuple{Vector{Item}, Dict{Symbol, Expr}
         Meta.isexpr(statement, :macrocall) || continue
         macro_name, arguments = statement.args[1], filter(!Base.Fix2(isa, LineNumberNode), statement.args[2:end])
         if macro_name === Symbol("@testsetup")
-            setups[arguments[1].args[2]] = arguments[1]
+            setups[setup_name(arguments[1])] = arguments[1]
         elseif macro_name === Symbol("@testitem")
             keywords = Dict(argument.args[1] => argument.args[2] for argument in arguments[2:(end - 1)])
             unsupported = setdiff(keys(keywords), [:setup, :tags, :skip])

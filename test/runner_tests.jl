@@ -101,6 +101,12 @@ end
     @test W.runs_alone.(items, Ref(setups)) == [true, true, true, false, true, true]
 end
 
+@testset "the runner names a setup in either module layout" begin
+    # Julia 1.14 parses `module` as Expr(:module, version, std_imports, name, body) (JuliaLang/julia#60018).
+    body = Expr(:block, :(x = 1))
+    @test W.setup_name.([Expr(:module, true, :Old, body), Expr(:module, v"1.14.0", true, :New, body)]) == [:Old, :New]
+end
+
 @testset "the runner seeds each item by its name" begin
     # Regression: an item's random stream depended on the items that ran before it.
     source = "@testitem \"seeded by name\" begin\n    using Random\n    drawn = rand()\n    Random.seed!(hash(\"seeded by name\"))\n    @test rand() == drawn\nend\n"
