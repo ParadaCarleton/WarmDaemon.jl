@@ -92,3 +92,23 @@ end
     @test restart === nothing
     @test Base.invokelatest(late_module.answer) == 3
 end
+
+@testset "the gate restarts when Revise rebinds a type alias" begin
+    # Regression: a changed `NamedTuple` alias left methods with the old type, and every call threw a MethodError.
+    tree = mktempdir()
+    source, _ = load_gate_package(tree, "GateAlias")
+    text(fields) = "module GateAlias\nconst Readings{T} = NamedTuple{$fields, Tuple{T, T}}\nread(x::Readings) = x.a\nanswer() = 1\nend\n"
+    replace_file(source, text("(:a, :b)"))
+    W.record_stamps!(tree)
+    @lock W.Revise.revise_lock W.revise_gate(tree)
+    unchanged = @lock W.Revise.revise_lock begin
+        replace_file(source, replace(text("(:a, :b)"), "answer() = 1" => "answer() = 2"))
+        W.revise_gate(tree)
+    end
+    @test unchanged === nothing
+    restart = @lock W.Revise.revise_lock begin
+        replace_file(source, text("(:a, :c)"))
+        W.revise_gate(tree)
+    end
+    @test startswith(restart, "Revise rebound type aliases") && occursin("GateAlias.Readings", restart)
+end

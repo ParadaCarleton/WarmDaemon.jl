@@ -41,6 +41,32 @@ function stamp_and_queue!(tree::AbstractString)::Int
 end
 
 """
+Each type alias bound in the tree's packages: a type whose own name differs from its binding, such as a
+`NamedTuple` alias. Revise rebinds an edited alias, but methods whose text is unchanged keep the old type.
+"""
+function type_aliases(tree::AbstractString)::Dict{Tuple{Module, Symbol}, Type}
+    modules = Base.IdSet{Module}()
+    foreach(mod -> nested_modules!(modules, mod), tree_modules(tree))
+    aliases = Dict{Tuple{Module, Symbol}, Type}()
+    for mod in modules, symbol in names(mod; all = true)
+        (isdefined(mod, symbol) && !Base.isdeprecated(mod, symbol)) || continue
+        bound = getglobal(mod, symbol)
+        bound isa Type || continue
+        unwrapped = Base.unwrap_unionall(bound)
+        (unwrapped isa DataType && unwrapped.name.module === mod && unwrapped.name.name === symbol) && continue
+        aliases[(mod, symbol)] = bound
+    end
+    return aliases
+end
+
+"""The aliases in `before` that now name another type or no longer exist. Call through `invokelatest`."""
+function rebound_aliases(before::Dict{Tuple{Module, Symbol}, Type})::Vector{String}
+    moved = ["$mod.$symbol" for ((mod, symbol), type) in before
+             if !(isdefined(mod, symbol) && (bound = getglobal(mod, symbol)) isa Type && bound == type)]
+    return sort!(moved)
+end
+
+"""
 Apply pending edits to the tree and return why the daemon must restart cold, or `nothing`; Revise's log records go to the journal. The client reads the reply's first line as
 warmd's mark, so a warning sent to the client before it would break the reply (a file that leaves the package warns).
 """
@@ -48,12 +74,13 @@ revise_gate(tree::AbstractString)::Union{Nothing, String} = with_logger(() -> ga
 
 """
 Why `tree`'s pending edits need a cold restart, or `nothing`. A run goes on when Revise applied every edit and neither
-a tree package nor a cached setup or item module of the runner names a replaced type.
+a tree package nor a cached setup or item module of the runner names a replaced type or a rebound alias.
 """
 function gate_verdict(tree::AbstractString)::Union{Nothing, String}
     sources = loaded_sources(tree)
     isempty(sources) && return "Revise tracks no package file under $tree, so a file that left the package would go unseen"
     stamp_and_queue!(tree)
+    aliases = Base.invokelatest(type_aliases, tree)
     world = Base.get_world_counter()
     try
         Revise.revise(; throw = true)
@@ -67,6 +94,8 @@ function gate_verdict(tree::AbstractString)::Union{Nothing, String}
     isempty(dropped_files) || return "Source files left the package; one added back would lose guarded methods:\n" * join(sort!(dropped_files), "\n")
     failed = extension_problems()
     isempty(failed) || return "A cold start loads each failed extension again, or fails:\n" * join(failed, "\n")
+    rebound = Base.invokelatest(rebound_aliases, aliases)
+    isempty(rebound) || return "Revise rebound type aliases, and methods that name them keep the old types:\n" * join(rebound, "\n")
     Base.get_world_counter() == world && return nothing  # the scan takes seconds; stale types arise only from a redefinition
     stale = try
         Base.invokelatest(stale_references, [tree_modules(tree); cached_modules()])
