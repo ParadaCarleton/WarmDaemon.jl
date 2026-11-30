@@ -625,7 +625,43 @@ def install_fixture(tmp_path: Path, systemd: str = "running") -> tuple[Path, Pat
                                     f'[ "$2" = restart ] && find "$HOME/.local/state/warmd/toy/tree" -type f | sort > "{tmp_path}/at_restart"\nexit 0\n')
     for stub in bins.iterdir():
         stub.chmod(0o755)
-    return code, repo, {**os.environ, "HOME": str(home), "PATH": f"{bins}:{os.environ['PATH']}"}
+    # A runtime folder without the user manager's socket: install trusts `is-system-running` here.
+    (tmp_path / "run").mkdir()
+    return code, repo, {**os.environ, "HOME": str(home), "PATH": f"{bins}:{os.environ['PATH']}", "XDG_RUNTIME_DIR": str(tmp_path / "run")}
+
+
+def test_install_refuses_a_user_manager_it_cannot_reach(tmp_path: Path) -> None:
+    """Regression: a shell without the user bus read "offline" on the local machine and started a loop outside the unit's memory cap."""
+    code, repo, env = install_fixture(tmp_path, systemd="offline")
+    (tmp_path / "run" / "systemd").mkdir()
+    with socket.socket(socket.AF_UNIX) as manager:
+        manager.bind(str(tmp_path / "run" / "systemd" / "private"))
+        done = subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 1 and "cannot reach" in done.stderr
+    assert not (Path(env["HOME"]) / ".local").exists(), "install changed the box before it refused"
+
+
+def test_install_on_a_unit_box_ends_a_loop_of_an_earlier_install(tmp_path: Path) -> None:
+    code, repo, env = install_fixture(tmp_path, systemd="offline")
+    lock = Path(env["HOME"]) / ".local" / "state" / "warmd" / "toy" / "loop.lock"
+    (code / "bin" / "warmd").write_text("#!/bin/sh\nexec sleep 600\n")
+    try:
+        subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+        # install starts the loop in the background.
+        deadline = time.monotonic() + 10
+        while len(loops := subprocess.run(["pgrep", "-f", f"^flock -n {lock} "], capture_output=True, text=True).stdout.split()) != 1:
+            assert time.monotonic() < deadline, loops
+            time.sleep(0.1)
+        systemctl = tmp_path / "bin" / "systemctl"
+        systemctl.write_text(systemctl.read_text().replace("echo offline", "echo running"))
+        subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+        deadline = time.monotonic() + 10
+        while running(int(loops[0])):
+            assert time.monotonic() < deadline, "the earlier loop outlived the unit install"
+            time.sleep(0.1)
+    finally:
+        for pid in subprocess.run(["pgrep", "-f", str(lock)], capture_output=True, text=True).stdout.split():
+            os.killpg(int(pid), signal.SIGKILL)
 
 
 def test_install_copies_the_code_and_tree_before_it_restarts_the_unit(tmp_path: Path) -> None:

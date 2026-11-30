@@ -25,6 +25,14 @@ code=.local/share/warmd
 state=.local/state/warmd/$name
 run() { if [ "$box" = laptop ]; then bash -c "$1"; else ssh "$box" "$1"; fi; }
 target() { if [ "$box" = laptop ]; then echo "$HOME/$1/"; else echo "$box:$1/"; fi; }
+manager=$(run 'systemctl --user is-system-running 2> /dev/null || true')
+unit_box=false
+[[ $manager =~ ^(running|degraded|starting|initializing)$ ]] && unit_box=true
+# Regression: a shell without the user bus read "offline" on the local machine and started a loop outside the unit's memory cap.
+$unit_box || run 'test ! -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/private"' ||
+    refuse "$box runs a systemd user manager this shell cannot reach; install from a shell with the user bus"
+# The loops of earlier installs: this home's lock of this daemon, or the Python `warmd loop` of older ones.
+end_loops="for pid in \$(pgrep -f \"^flock -n \$HOME/$state/loop.lock |bin/warmd loop $name\$\"); do kill -TERM -- -\$pid; done"
 run "mkdir -p ~/$code.new ~/$state/tree ~/.local/bin ~/.config/systemd/user && touch ~/$state/lock"
 # Hold the client lock until the script exits: a client holds it for its whole job, which a restart would kill.
 # The holder ends when its stdin closes, which releases the lock.
@@ -36,13 +44,12 @@ read -r held <&"${HOLDER[0]}" || true
 (cd "$here" && jj file list) | rsync -a --files-from=- "$here/" "$(target $code.new)"
 run "rm -rf ~/$code.old && { [ ! -e ~/$code ] || mv ~/$code ~/$code.old; } && mv ~/$code.new ~/$code && rm -rf ~/$code.old && chmod +x ~/$code/bin/warmd && ln -sf ~/$code/bin/warmd ~/.local/bin/warmd"
 (cd "$repo" && jj file list) | rsync -a --files-from=- "$repo/" "$(target "$state/tree")"
-manager=$(run 'systemctl --user is-system-running 2> /dev/null || true')
-if [[ $manager =~ ^(running|degraded|starting|initializing)$ ]]; then
+if $unit_box; then
     unit=$(cat "$here/systemd/warmd@.service")
     [ "$box" = laptop ] && unit=$(sed 's/^\[Service\]$/[Service]\nSlice=background.slice\nMemoryHigh=18G/' <<<"$unit")
-    run "printf '%s\n' '$unit' > ~/.config/systemd/user/warmd@.service && systemctl --user daemon-reload && systemctl --user enable warmd@$name && systemctl --user restart warmd@$name"
+    # A loop left by an earlier install would race the unit for the socket, outside its memory cap.
+    run "$end_loops; printf '%s\n' '$unit' > ~/.config/systemd/user/warmd@.service && systemctl --user daemon-reload && systemctl --user enable warmd@$name && systemctl --user restart warmd@$name"
 else
     # setsid makes flock lead the loop's process group, so one kill ends it, its daemon start and the server.
-    # The pattern names this home's lock of this daemon, or the Python `warmd loop` of earlier installs.
-    run "for pid in \$(pgrep -f \"^flock -n \$HOME/$state/loop.lock |bin/warmd loop $name\$\"); do kill -TERM -- -\$pid; done; sleep 2; setsid nohup flock -n ~/$state/loop.lock sh -c 'while :; do WARMD_SUPERVISED=1 ~/$code/bin/warmd daemon $name; sleep 20; done' > ~/$state/loop.log 2>&1 < /dev/null &"
+    run "$end_loops; sleep 2; setsid nohup flock -n ~/$state/loop.lock sh -c 'while :; do WARMD_SUPERVISED=1 ~/$code/bin/warmd daemon $name; sleep 20; done' > ~/$state/loop.log 2>&1 < /dev/null &"
 fi
