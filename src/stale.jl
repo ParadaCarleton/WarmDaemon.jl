@@ -125,6 +125,35 @@ function stale_methods(tree::Base.IdSet{Module}, verdicts::Dict{Core.TypeName, B
     return messages
 end
 
+"""Report tracked signatures with stale types or no exact live method under `tree`."""
+function stale_tracked_methods(tree::AbstractString)::Vector{String}
+    messages = String[]
+    verdicts = Dict{Core.TypeName, Bool}()
+    world = Base.get_world_counter()
+    @lock Revise.revise_lock for data in values(Revise.pkgdatas)
+        startswith(Revise.basedir(data), tree) || continue
+        for (file, info) in zip(Revise.srcfiles(data), data.fileinfos), (mod, expressions) in info.mod_exs_infos
+            for records in values(expressions)
+                records === nothing && continue
+                for record in records
+                    record isa Revise.SigInfo || continue
+                    signature = record.sig
+                    names = stale_names(signature, verdicts)
+                    matches = Base._methods_by_ftype(signature, record.mt, -1, world)
+                    live = any(match -> match.method.sig == signature, matches)
+                    isempty(names) && live && continue
+                    label = "tracked method $signature in $mod at $(joinpath(Revise.basedir(data), file))"
+                    for name in names
+                        push!(messages, "$label names stale $(name.module).$(name.name)")
+                    end
+                    live || push!(messages, "$label has no live method")
+                end
+            end
+        end
+    end
+    return unique!(messages)
+end
+
 """Messages for stale type references in the fields and method signatures of `roots` and their submodules. Call through `invokelatest`."""
 function stale_references(roots::Vector{Module})::Vector{String}
     tree = Base.IdSet{Module}()

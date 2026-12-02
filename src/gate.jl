@@ -98,7 +98,9 @@ function gate_verdict(tree::AbstractString)::Union{Nothing, String}
     isempty(rebound) || return "Revise rebound type aliases, and methods that name them keep the old types:\n" * join(rebound, "\n")
     Base.get_world_counter() == world && return nothing  # the scan takes seconds; stale types arise only from a redefinition
     stale = try
-        Base.invokelatest(stale_references, [tree_modules(tree); cached_modules()])
+        Base.invokelatest() do
+            vcat(stale_references([tree_modules(tree); cached_modules()]), stale_tracked_methods(tree))
+        end
     catch problem
         return "Stale-type scan failed: " * sprint(showerror, problem, catch_backtrace())
     end
