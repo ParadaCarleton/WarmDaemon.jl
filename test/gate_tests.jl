@@ -112,3 +112,19 @@ end
     end
     @test startswith(restart, "Revise rebound type aliases") && occursin("GateAlias.Readings", restart)
 end
+
+@testset "a device probe's problem restarts the daemon before the Revise gate runs" begin
+    # Regression: a daemon whose CUDA context held a sticky error (code 999) failed the next job at its first CUDA call.
+    tree = mktempdir()  # no package, so the Revise gate's own reason marks a run that reached it
+    gate_reason = W.revise_gate(tree)
+    @test startswith(gate_reason, "Revise tracks no package file")
+    @test W.restart_reason(tree, Function[() -> nothing, () -> "context broken"]) == "context broken"
+    @test W.restart_reason(tree, Function[() -> nothing]) == gate_reason
+    @test W.restart_reason(tree, Function[]) == gate_reason
+    thrown = W.restart_reason(tree, Function[() -> error("probe exploded")])
+    @test startswith(thrown, "A device probe threw:\n") && occursin("probe exploded", thrown)
+    # A probe must answer a reason or `nothing`; any other answer is a broken probe, reported as such.
+    @test startswith(W.restart_reason(tree, Function[() -> 1]), "A device probe threw:\nTypeError")
+    # Without CUDACore loaded, the core registers no probe.
+    @test isempty(W.DEVICE_PROBES)
+end

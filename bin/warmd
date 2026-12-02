@@ -13,7 +13,7 @@ changed, and streams the run's output. Runs and suites work in the job directory
 scripts and test files load from the daemon's tree. The first run after a start precompiles and loads the tree, then compiles
 what it calls; later runs reuse it.
 Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 70 daemon lost; 73 wait timed out; 74 no state directory; 76 daemon busy;
-77 revision failed twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start or to load the tree.
+77 the daemon needed a cold restart twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start or to load the tree.
 """
 import contextlib
 import fcntl
@@ -389,7 +389,7 @@ def send_run(home: Home, found: Status, kind: str, script: str, args: list[str])
 
 
 # Outcomes after which the client waits for the next daemon and sends the run once more.
-RETRIED = {"REVISE": "Revise could not apply the edits", "GONE": "the daemon exited before it took the run"}
+RETRIED = {"REVISE": "the daemon needs a cold restart", "GONE": "the daemon exited before it took the run"}
 
 
 def run(kind: str, script: str, args: list[str]) -> int:

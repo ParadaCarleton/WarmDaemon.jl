@@ -79,17 +79,17 @@ end
 
 """
 Serve one request from the wrapper that DaemonMode runs in `script_module`; return its exit code. The first request
-loads the tree; a later one runs the Revise gate first, whose failure sends `REVISE_MARK` and exits for a cold restart.
+loads the tree; a later one asks `restart_reason` first, whose reason sends `REVISE_MARK` and exits for a cold restart.
 The job runs on a default thread with the client's environment; memory goes back to the OS before DaemonMode sends the
 exit code. A job that leaves an extension failed fails.
 """
 function run_request(script_module::Module, args::Vector{String})::Int
     request = parse_request(args)
     loaded = isassigned(SETTINGS)
-    restart = loaded ? revise_gate(SETTINGS[].tree) : nothing
+    restart = loaded ? restart_reason(SETTINGS[].tree, DEVICE_PROBES) : nothing
     if !isnothing(restart)
         print(stdout, REVISE_MARK, "\n", restart, "\n")
-        journal("warmd: revision failed; restarting cold: ", restart)
+        journal("warmd: restarting cold: ", restart)
         hard_exit(3)
     end
     println(stdout, ACK_MARK)

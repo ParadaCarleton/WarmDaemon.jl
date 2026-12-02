@@ -1064,7 +1064,7 @@ def test_a_live_daemon_restarts_after_edits_revise_cannot_apply(live: tuple[Path
         broken = live_client(live, "run", "args.jl")
     finally:
         source.write_text(good)  # later tests share the daemon
-    assert broken.returncode == 79 and "Revise could not apply the edits" in broken.stderr and "failed to precompile" in broken.stdout, broken.stdout + broken.stderr
+    assert broken.returncode == 79 and "the daemon needs a cold restart" in broken.stderr and "failed to precompile" in broken.stdout, broken.stdout + broken.stderr
     fixed = live_client(live, "run", "args.jl")
     assert fixed.returncode == 0, fixed.stdout + fixed.stderr
 

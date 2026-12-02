@@ -104,3 +104,25 @@ function gate_verdict(tree::AbstractString)::Union{Nothing, String}
     end
     return isempty(stale) ? nothing : "Revise left stale types in the tree's packages or the cached test modules:\n" * join(first(stale, 20), "\n")
 end
+
+"""
+Device probes: each returns why its device cannot serve the next run, or `nothing`. A package extension adds the probe
+of its device library when that library loads, so the core depends on none.
+"""
+const DEVICE_PROBES = Function[]
+
+"""
+Why the daemon must restart cold before the next run, or `nothing`: the first problem a probe of `probes` reports, else
+the Revise gate's verdict. A probe that throws reports its error.
+"""
+function restart_reason(tree::AbstractString, probes::Vector{Function})::Union{Nothing, String}
+    for probe in probes
+        problem = try
+            Base.invokelatest(probe)::Union{Nothing, String}
+        catch thrown
+            "A device probe threw:\n" * sprint(showerror, thrown, catch_backtrace())
+        end
+        isnothing(problem) || return problem
+    end
+    return revise_gate(tree)
+end

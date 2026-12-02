@@ -12,10 +12,17 @@ Revise = "295af30f-e4ad-537b-8983-00126c2a3abe"
 TOML = "fa267f1f-6049-4f14-aa54-33bafae1ed76"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
+[weakdeps]
+CUDACore = "bd0ed864-bdfe-4181-a5ed-ce625a5fdea2"
+
+[extensions]
+WarmDaemonCUDAExt = "CUDACore"
+
 [sources]
 DaemonMode = {url = "https://github.com/ParadaCarleton/DaemonMode.jl", rev = "warmd"}
 
 [compat]
+CUDACore = "6"
 DaemonMode = "0.1.10"
 Logging = "1"
 Pkg = "1"

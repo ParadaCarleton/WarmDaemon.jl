@@ -2,7 +2,7 @@
 
 julia_version = "1.13.4"
 manifest_format = "2.1"
-project_hash = "7909e3acf0d414fe33cf1fdddf75bd4ce5f62291"
+project_hash = "db92a489d608e058beb590c7e1fe8eebfe996e80"
 
 [[deps.ArgTools]]
 uuid = "0dad84c5-d112-42e6-8d28-ef12dabb789f"
@@ -282,6 +282,12 @@ deps = ["DaemonMode", "Logging", "Pkg", "Random", "Revise", "TOML", "Test"]
 path = "."
 uuid = "0f3b9e47-3bab-4ec9-95cc-38b67b2e5215"
 version = "0.1.0"
+
+    [deps.WarmDaemon.extensions]
+    WarmDaemonCUDAExt = "CUDACore"
+
+    [deps.WarmDaemon.weakdeps]
+    CUDACore = "bd0ed864-bdfe-4181-a5ed-ce625a5fdea2"
 
 [[deps.Zlib_jll]]
 deps = ["Libdl"]
