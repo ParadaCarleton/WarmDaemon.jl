@@ -126,3 +126,9 @@ end
         end
     end
 end
+
+@testset "type names inside Type{T}" begin
+    found = Set{Core.TypeName}()
+    W.type_names!(found, Base.IdSet{Any}(), Tuple{Type{Int8}, Type{Vector{UInt16}}})
+    @test Int8.name in found && Array.body.body.name in found && UInt16.name in found
+end

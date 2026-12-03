@@ -32,6 +32,9 @@ function type_name_is_current(name::Core.TypeName)::Bool
     return unwrapped isa DataType && unwrapped.name === name
 end
 
+"""The kinds of `Type{T}` and its egality dual since Julia 1.14, each holding `T` in field `T`; `Union{}` before 1.14, where `Type{T}` is a `DataType`."""
+const TYPE_KIND = isdefined(Core, :TypeEq) ? Union{getglobal(Core, :TypeEq), getglobal(Core, :TypeEgal)} : Union{}
+
 """Add to `found` the type names reachable through the parameters, unions and bounds of `type`."""
 function type_names!(found::Set{Core.TypeName}, seen::Base.IdSet{Any}, type::Any)::Nothing
     type in seen && return nothing
@@ -39,6 +42,8 @@ function type_names!(found::Set{Core.TypeName}, seen::Base.IdSet{Any}, type::Any
     if type isa DataType
         push!(found, type.name)
         foreach(param -> type_names!(found, seen, param), type.parameters)
+    elseif type isa TYPE_KIND
+        type_names!(found, seen, getfield(type, :T))
     elseif type isa Union
         type_names!(found, seen, type.a)
         type_names!(found, seen, type.b)
