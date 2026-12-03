@@ -457,9 +457,13 @@ def memory_budget() -> int:
     return budget
 
 
+PLANNED_RESTART = 3  # the server's exit when a request finds a stale tree, stale types or new warmd code
+
+
 def daemon(name: str) -> int:
-    """Start daemon `name` on its tree, unloaded, and return the server's exit code. A start that fails before it serves
-    leaves its reason in the fault file, stamped with the time it began, and exits 2."""
+    """Start daemon `name` on its tree, unloaded, and return the server's exit code. A planned restart replaces this
+    process with a new start at once. A start that fails before it serves leaves its reason in the fault file, stamped
+    with the time it began, and exits 2."""
     started = time.time()
     # A daemon started from a shell would take the socket and serve jobs outside the unit's memory cap.
     if os.environ.get("WARMD_SUPERVISED") != "1":
@@ -510,6 +514,10 @@ def daemon(name: str) -> int:
     home.status.unlink(missing_ok=True)
     if not served:
         fail(f"julia exited with code {code} before it served; read the daemon log")
+    if code == PLANNED_RESTART:
+        # Start the next server at once, with this file's current code; systemd's RestartSec only guards crash loops.
+        print(f"warmd daemon {name}: planned restart", file=sys.stderr, flush=True)
+        os.execv(sys.executable, [sys.executable, os.path.abspath(sys.argv[0]), "daemon", name])
     return code
 
 

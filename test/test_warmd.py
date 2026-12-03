@@ -234,14 +234,27 @@ def test_the_daemon_needs_a_fixed_thread_count(state: Path, threads: str) -> Non
 
 @pytest.mark.parametrize("code", [9, 0])
 def test_the_daemon_leaves_a_fault_only_for_a_start_that_never_served(state: Path, tmp_path: Path, code: int) -> None:
-    """A planned restart (exit 3 after the status exists) clears the last fault and leaves none."""
+    """A served exit (status written, then the client-left exit 4) clears the last fault and leaves none."""
     make_repo(state / "toy" / "tree")
     reason = f"code {code} before it served"
     done = start(state, WARMD_THREADS="2", PATH=fake_julia(tmp_path, f"exit {code}"))
     assert done.returncode == 2 and reason in (state / "toy" / "fault").read_text(), done.stderr
-    (tmp_path / "bin" / "julia").write_text('#!/usr/bin/env bash\n[[ $* == *serve* ]] && { touch "$WARMD_STATUS"; exit 3; }\nexit 0\n')
+    (tmp_path / "bin" / "julia").write_text('#!/usr/bin/env bash\n[[ $* == *serve* ]] && { touch "$WARMD_STATUS"; exit 4; }\nexit 0\n')
     done = start(state, WARMD_THREADS="2", PATH=f"{tmp_path / 'bin'}:{os.environ['PATH']}")
-    assert done.returncode == 3 and not (state / "toy" / "fault").exists(), done.stderr
+    assert done.returncode == 4 and not (state / "toy" / "fault").exists(), done.stderr
+
+
+def test_a_planned_restart_starts_the_next_server_at_once(state: Path, tmp_path: Path) -> None:
+    """Regression: exit 3 waited systemd's 20 s RestartSec before the next start; box-a idled so 45 times in one day."""
+    make_repo(state / "toy" / "tree")
+    starts = tmp_path / "starts"
+    body = (f'[[ $ARGV == *serve* ]] || exit 0; echo start >> {starts}; touch "$WARMD_STATUS"\n'
+            f'[[ $(wc -l < {starts}) -lt 3 ]] && exit 3; exit 0')
+    began = time.monotonic()
+    done = start(state, WARMD_THREADS="2", PATH=fake_julia(tmp_path, body))
+    assert done.returncode == 0 and starts.read_text().count("start") == 3, done.stderr
+    assert done.stderr.count("planned restart") == 2 and not (state / "toy" / "fault").exists()
+    assert time.monotonic() - began < 5
 
 
 def test_a_failed_daemon_start_fails_the_waiting_client_at_once(state: Path, tmp_path: Path) -> None:
