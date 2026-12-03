@@ -123,6 +123,44 @@ end
     @test 0.7 <= outcome.cpu_use <= 1.05
 end
 
+"""Write `source` as the only test file of a suite in `dir` with CPU-use floor 0; run it whole with `run_tests`; return the code and output."""
+function run_gated(dir::String, source::String)::Tuple{Int, String}
+    write(joinpath(dir, "gated_tests.jl"), source)
+    return captured(() -> W.run_tests(W.ItemSuite(dir, ["_tests.jl"], ["_testsetup.jl"], 0.0), String[], Module(:Gated)))
+end
+
+@testset "a cold whole suite runs again, and its warm run faces the CPU-use floor" begin
+    tests = join("    @test $i + 2 == $(i + 2)\n" for i in 0:299)
+    source = "@testitem \"compiles once\" begin\n    sleep(1)\n$(tests)end\n"
+    dir = mktempdir()
+    for (runs, rerun) in ((2, true), (1, false))  # the second call is warm from its start
+        code, printed = run_gated(dir, source)
+        @test code == 0
+        @test count("WARMD-SUITE wall", printed) == runs
+        @test occursin("WARMD-RERUN", printed) == rerun
+        @test occursin("WARMD-CPU passed", printed)
+    end
+end
+
+@testset "a whole suite that compiles cold twice fails the CPU-use gate" begin
+    # Each run evaluates fresh methods, so no run is warm; `:alone` lets the item move the world age.
+    source = """
+    @testitem "compiles every run" tags = [:alone] begin
+        sleep(0.05)
+        for _ in 1:200
+            name = gensym(:fresh)
+            Core.eval(Main, :(\$name(x) = sum(abs2, x) + length(string(x))))
+            @test Base.invokelatest(getfield(Main, name), [1.0, 2.0]) > 0
+        end
+    end
+    """
+    code, printed = run_gated(mktempdir(), source)
+    @test code == 1
+    @test count("WARMD-SUITE wall", printed) == 2
+    @test occursin("WARMD-CPU FAILED: the rerun compiled cold too", printed)
+    @test !occursin("WARMD-CPU passed", printed)
+end
+
 @testset "a run is cold while compile exceeds a tenth of its item seconds" begin
     # A body of 300 tests compiles for longer than its 1 s sleep; its rerun compiles nothing.
     tests = join("    @test $i + 1 == $(i + 1)\n" for i in 0:299)

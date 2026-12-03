@@ -348,19 +348,24 @@ function suite_files(suite::ItemSuite)::Vector{String}
 end
 
 """
-Run the whole suite, or the test files `names` (paths from the tree root), and return the exit code. A warm whole-suite
-run below `cpu_use_floor` of the box's threads fails; a cold run (compile over `COLD_COMPILE_SHARE` of its item seconds) is
-not gated, since the daemon should warm itself before it serves.
+Run the whole suite, or the test files `names` (paths from the tree root), and return the exit code. A whole suite with a
+`cpu_use_floor` that runs cold (compile over `COLD_COMPILE_SHARE` of its item seconds) runs again; the warm run must reach
+the floor, and a second cold run fails. A failure in either run fails.
 """
 function run_tests(suite::ItemSuite, names::Vector{String}, ::Module)::Int
     all_files = suite_files(suite)
     files = isempty(names) ? filter(file -> any(suffix -> endswith(file, suffix), suite.test_suffixes), all_files) : joinpath.(SETTINGS[].tree, names)
-    outcome = run_suite(files; setup_files = all_files, suite, SETTINGS[].gpu_packages)
+    run_once() = run_suite(files; setup_files = all_files, suite, SETTINGS[].gpu_packages)
     floor = suite.cpu_use_floor
-    gated = isempty(names) && outcome.warm && !isnothing(floor)
-    busy = !gated || outcome.cpu_use >= floor
-    gated && println("WARMD-CPU ", busy ? "passed: use at least $floor" : "FAILED: use under $floor of the box's threads; run more items at once or parallelize the longest")
-    return outcome.passed && busy ? 0 : 1
+    gated = isempty(names) && !isnothing(floor)
+    first = run_once()
+    rerun = gated && !first.warm
+    rerun && println("WARMD-RERUN the run compiled cold; the suite runs again to gate its CPU use warm")
+    outcome = rerun ? run_once() : first
+    gated && !outcome.warm && println("WARMD-CPU FAILED: the rerun compiled cold too, so no warm run measured CPU use")
+    busy = !gated || (outcome.warm && outcome.cpu_use >= floor)
+    gated && outcome.warm && println("WARMD-CPU ", busy ? "passed: use at least $floor" : "FAILED: use under $floor of the box's threads; run more items at once or parallelize the longest")
+    return first.passed && outcome.passed && busy ? 0 : 1
 end
 
 """
