@@ -143,9 +143,9 @@ end
 
 """Define in `mod` what `item` needs: `eval`, `include`, its `using`s and hoisted code, then `__body__`."""
 function build_item!(mod::Module, item::Item)::Nothing
-    # `Module` lacks the `eval` and `include` that `module ... end` and ReTestItems' item modules define.
-    Core.eval(mod, :(eval(expression) = Core.eval($mod, expression)))
-    Core.eval(mod, :(include(path::AbstractString) = Base.include($mod, path)))
+    # Before Julia 1.14, `Module` lacks the `eval` and `include` that `module ... end` and ReTestItems' item modules define.
+    isdefinedglobal(mod, :eval) || Core.eval(mod, :(eval(expression) = Core.eval($mod, expression)))
+    isdefinedglobal(mod, :include) || Core.eval(mod, :(include(path::AbstractString) = Base.include($mod, path)))
     Core.eval(mod, :(using Test, $(Symbol(SETTINGS[].package_name))))
     for setup in item.setups
         Core.eval(mod, Expr(:using, Expr(:., :Main, setup)))
