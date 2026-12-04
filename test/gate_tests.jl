@@ -1,9 +1,9 @@
 """Write the package `name` under `tree` with `answer() = 1`, load it, and return its source file and module."""
-function load_gate_package(tree::String, name::String)::Tuple{String, Module}
+function load_gate_package(tree::String, name::String, contents::String = "module $name\nanswer() = 1\nend\n")::Tuple{String, Module}
     mkpath(joinpath(tree, name, "src"))
     write(joinpath(tree, name, "Project.toml"), "name = \"$name\"\nuuid = \"$(Base.UUID(rand(UInt128)))\"\nversion = \"0.1.0\"\n")
     source = joinpath(tree, name, "src", "$name.jl")
-    write(source, "module $name\nanswer() = 1\nend\n")
+    write(source, contents)
     tree in LOAD_PATH || push!(LOAD_PATH, tree)
     return source, Base.require(Main, Symbol(name))
 end
@@ -22,6 +22,19 @@ end
     replace_file(path, "answer() = 2\n")
     @test W.file_stamp(path) != before
     @test W.file_stamp(path * ".missing") == (0, 0.0, 0)
+end
+
+@testset "source binding snapshots ignore function edits and preserve module names" begin
+    path = joinpath(mktempdir(), "bindings.jl")
+    text(number, answer) = "module Outer\nmodule Inner\nconst WIDTH = $number\nanswer() = $answer\nend\nend\n"
+    write(path, text(32, 1))
+    baseline = W.source_bindings(path)
+    write(path, text(32, 2))
+    @test W.source_bindings(path) == baseline
+    write(path, text(64, 2))
+    @test W.source_bindings(path) != baseline
+    write(path, replace(text(32, 1), "module Inner" => "module Other"))
+    @test W.source_bindings(path) != baseline
 end
 
 @testset "the gate applies an edit that Revise's file watcher has not queued" begin
@@ -110,7 +123,24 @@ end
         replace_file(source, text("(:a, :c)"))
         W.revise_gate(tree)
     end
-    @test startswith(restart, "Revise rebound type aliases") && occursin("GateAlias.Readings", restart)
+    @test startswith(restart, "Revise changed a top-level binding") && occursin("GateAlias.jl", restart)
+end
+
+@testset "the gate restarts for changed global bindings" begin
+    tree = mktempdir()
+    text(number, global_number) = "module GateBindings\nconst WIDTH = $number\nconst BLOCKS = WIDTH * 2\nglobal count = $global_number\nanswer() = WIDTH\nend\n"
+    source, _ = load_gate_package(tree, "GateBindings", text(32, 1))
+    W.record_stamps!(tree)
+    restart = @lock W.Revise.revise_lock begin
+        replace_file(source, text(64, 1))
+        W.revise_gate(tree)
+    end
+    @test startswith(restart, "Revise changed a top-level binding")
+    restart = @lock W.Revise.revise_lock begin
+        replace_file(source, text(64, 2))
+        W.revise_gate(tree)
+    end
+    @test startswith(restart, "Revise changed a top-level binding")
 end
 
 @testset "a device probe's problem restarts the daemon before the Revise gate runs" begin
