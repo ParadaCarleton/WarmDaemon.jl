@@ -1,7 +1,7 @@
 #=
-Detect warm-daemon state that a restart or a cache drop must fix: failed extensions, and fields or signatures that name
-a replaced type. Revise 3.13+ redefines structs and re-evaluates the tracked code that names them; the runner's cached
-test modules are untracked, so `revise_gate` drops them when only they name a replaced type.
+Detect warm-daemon state that only a cold restart fixes: failed extensions, and fields or signatures that name a
+replaced type. Revise 3.13+ redefines structs and re-evaluates the tracked code that names them. The runner's cached
+test modules are untracked, so a replaced type that one of them names also restarts the daemon.
 =#
 
 """Package modules loaded from a path under `tree`, including extensions."""
