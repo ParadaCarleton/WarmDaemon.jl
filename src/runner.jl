@@ -25,6 +25,8 @@ const SETUP_HASHES = Dict{Symbol, UInt}()
 const DURATIONS = Dict{String, Float64}()
 """A run is cold when its compile seconds exceed this share of its item seconds (one job: warm 1.3%, cold 49%)."""
 const COLD_COMPILE_SHARE = 0.1
+"""A run is cold only above this many compile seconds: each run compiles milliseconds, a share of short items' seconds."""
+const COLD_COMPILE_SECONDS = 0.1
 const HOISTED_HEADS = (:using, :import, :struct, :abstract, :primitive, :macro, :module)
 
 """The function name of method signature `target` (a symbol, or an `Expr` for a qualified name), or `nothing`."""
@@ -331,7 +333,7 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     passed &= !ran_none
     compile_seconds = (Base.cumulative_compile_time_ns()[1] - compile_start) / 1.0e9
     item_seconds = sum(DURATIONS[item.name] for item in items)
-    warm = compile_seconds <= COLD_COMPILE_SHARE * item_seconds
+    warm = compile_seconds <= max(COLD_COMPILE_SHARE * item_seconds, COLD_COMPILE_SECONDS)
     println("WARMD-SUITE wall $(round(wall; digits = 1)) s, item-s $(round(item_seconds; digits = 1)), compile $(round(compile_seconds; digits = 1)) s, $(length(alone)) of $(length(items)) items alone, $(length(gpu)) on the GPU")
     println("WARMD-CPU use $(round(cpu_use; digits = 3)): $(round(cpu_seconds; digits = 1)) cpu-s over $(round(cpu_wall; digits = 1)) s on $(Threads.nthreads()) threads, $(warm ? "warm" : "cold") run: compile $(round(100 * compile_seconds / item_seconds; digits = 1))% of item-s (cold above $(round(Int, 100 * COLD_COMPILE_SHARE))%)")
     println("WARMD-MEM daemon peak RSS $(round(Sys.maxrss() / 2^30; digits = 1)) GiB")

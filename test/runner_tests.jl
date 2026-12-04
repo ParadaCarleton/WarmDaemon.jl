@@ -161,6 +161,23 @@ end
     @test !occursin("WARMD-CPU passed", printed)
 end
 
+@testset "a run that compiles milliseconds is warm, though compile is most of its item seconds" begin
+    # Regression: a toy suite's rerun compiled 4 ms, 12% of its item seconds, so its CPU-use gate failed every time.
+    source = """
+    @testitem "defines five methods" tags = [:alone] begin
+        for _ in 1:5
+            name = gensym(:short)
+            Core.eval(Main, :(\$name(x) = sum(abs2, x) + length(string(x))))
+            @test Base.invokelatest(getfield(Main, name), [1.0, 2.0]) > 0
+        end
+    end
+    """
+    outcome, printed = run_items(source; path = joinpath(mktempdir(), "short_tests.jl"))
+    # The run reproduces the case only while its compile share is over the share rule's limit.
+    @test parse(Float64, match(r"compile ([0-9.]+)% of item-s", printed)[1]) > 100 * W.COLD_COMPILE_SHARE
+    @test outcome.warm
+end
+
 @testset "a run is cold while compile exceeds a tenth of its item seconds" begin
     # A body of 300 tests compiles for longer than its 1 s sleep; its rerun compiles nothing.
     tests = join("    @test $i + 1 == $(i + 1)\n" for i in 0:299)
