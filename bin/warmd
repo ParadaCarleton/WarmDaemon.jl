@@ -437,10 +437,17 @@ def stop() -> int:
     return 0
 
 
-# Julia code the daemon start runs: install warmd's environment, then serve; the first run loads the tree.
+# Julia code the daemon start runs: install warmd's environment and the tree's packages, load warmd, then serve; the first
+# run loads the tree. warmd's dependencies resolve in the tree's Manifest first, which may pin a source this depot lacks;
+# the sync lock keeps a client's sync off that Manifest until warmd has loaded.
 SERVE = """using Pkg
-Pkg.activate(ENV["WARMD_CODE"]; io = devnull); Pkg.instantiate(); Pkg.activate(ENV["WARMD_PROJECT"]; io = devnull)
-using WarmDaemon; WarmDaemon.serve()"""
+Pkg.activate(ENV["WARMD_CODE"]; io = devnull); Pkg.instantiate()
+open(ENV["WARMD_SYNC_LOCK"], "a") do lock
+    ccall(:flock, Cint, (Cint, Cint), reinterpret(Cint, fd(lock)), Cint(2)) == 0 || error("flock failed: $(Libc.strerror())")
+    Pkg.activate(ENV["WARMD_PROJECT"]; io = devnull); Pkg.instantiate(; allow_autoprecomp = false)
+    @eval using WarmDaemon
+end
+WarmDaemon.serve()"""
 
 
 def memory_budget() -> int:

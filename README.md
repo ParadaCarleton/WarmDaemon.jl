@@ -56,7 +56,8 @@ Run the commands from the root of a boxrun job directory. `bin/warmd` lists the 
 
 ## Restarts
 
-- A start serves at once and loads nothing. hq owns every box's CPUs, so the daemon works only while a client waits.
+- A start installs the tree's packages, loads warmd and serves. It loads no package of the tree: hq owns every box's CPUs, so the daemon works only while a client waits.
+- warmd's dependencies resolve in the tree's Manifest first, so a tree may pin one, such as Revise, to a fork.
 - The first run precompiles and loads the tree. Its client gets the output.
 - The load fails when the tree's package, a preload package, an extension or the startup code fails. That run exits 79 and names the problem, then the daemon exits.
 - A start that fails before it serves fails the waiting client with exit 79.

@@ -826,9 +826,9 @@ ARGUMENTS = ["a b", "", 'c"d', "e\\f", "it's", '\\"', "line\nbreak", "cr\rx", "t
 
 
 @contextmanager
-def own_daemon(repo: Path, files: dict[str, str], config: str) -> Iterator[Path]:
+def own_daemon(repo: Path, files: dict[str, str], config: str, daemon_env: dict[str, str] | None = None) -> Iterator[Path]:
     """Write `files` and `config` into `repo` and, as install.sh does, into the daemon's tree; run the daemon under its own
-    restart loop and yield its state."""
+    restart loop, with `daemon_env` over this process's environment, and yield its state."""
     with tempfile.TemporaryDirectory(dir="/tmp", prefix="warmd") as state_name:
         state = Path(state_name)
         for root in (repo, state / "toy" / "tree"):
@@ -836,7 +836,7 @@ def own_daemon(repo: Path, files: dict[str, str], config: str) -> Iterator[Path]
                 (root / name).parent.mkdir(parents=True, exist_ok=True)
                 (root / name).write_text(text)
         (repo / ".boxrun-files").write_text("".join(f"{name}\n" for name in ("warmd.toml", *files)))
-        env = {**os.environ, "WARMD_STATE": str(state), "WARMD_THREADS": "2"}
+        env = {**os.environ, **(daemon_env or {}), "WARMD_STATE": str(state), "WARMD_THREADS": "2"}
         with open(state / "loop.log", "w") as log:
             loop = subprocess.Popen(RESTART_LOOP, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         try:
@@ -864,6 +864,42 @@ def test_a_live_script_suite_without_preload_runs_warm_twice(tmp_path: Path) -> 
         log = (state / "loop.log").read_text()[-4000:]
     assert [run.returncode for run in runs] == [0, 0], "".join(run.stdout + run.stderr for run in runs) + log
     assert not any("restarting" in run.stderr for run in runs), runs[1].stderr
+
+
+@JULIA_TESTS
+def test_a_live_start_installs_a_source_the_tree_pins_for_a_warmd_dependency(tmp_path: Path) -> None:
+    """Regression: warmd's dependencies resolve in the tree's Manifest first. A tree that pinned Revise to a fork the depot
+    lacked failed every start before it served."""
+    julia = ["julia", "--startup-file=no"]
+    found = subprocess.run([*julia, "-e", f'using Pkg; Pkg.activate("{ROOT}"; io = devnull); Pkg.instantiate(); import DaemonMode; print(pkgdir(DaemonMode))'],
+                           capture_output=True, text=True, check=True).stdout
+    # A git copy of warmd's DaemonMode with one more file: a source tree no depot holds.
+    source = tmp_path / "DaemonMode"
+    shutil.copytree(found, source, ignore=shutil.ignore_patterns(".git"))
+    (source / "warmd_test.txt").write_text("a source tree no depot holds\n")
+    git = ["git", "-C", str(source), "-c", "user.name=warmd", "-c", "user.email=warmd@localhost"]
+    # The box's own git configuration, such as a hooks path, stays out of the copy's commit.
+    alone = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+    for step in (["init", "-q", "-b", "main"], ["add", "-A"], ["commit", "-q", "-m", "copy"]):
+        subprocess.run([*git, *step], check=True, env=alone)
+    pinned = LIVE_FILES["Toy/test/Project.toml"].replace("\n\n[sources]\n", f'\nDaemonMode = "d749ddd5-2b29-4920-8305-6ff5a704e36e"\n\n[sources]\nDaemonMode = {{url = "{source}", rev = "main"}}\n')
+    files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/") or name == "args.jl"}, "Toy/test/Project.toml": pinned}
+    # The tree's Manifest records the copy's tree hash; the resolve clones it into a scratch depot, the daemon's lacks it.
+    # An empty JULIA_DEPOT_PATH entry leaves out the user depot, which holds the registry, so each path names it.
+    user_depot = Path.home() / ".julia"
+    staging = tmp_path / "staging"
+    for name, text in files.items():
+        (staging / name).parent.mkdir(parents=True, exist_ok=True)
+        (staging / name).write_text(text)
+    subprocess.run([*julia, f"--project={staging / 'Toy/test'}", "-e", "using Pkg; Pkg.resolve()"], check=True,
+                   env={**os.environ, "JULIA_DEPOT_PATH": f"{tmp_path / 'resolve-depot'}:{user_depot}:"})
+    files["Toy/test/Manifest.toml"] = (staging / "Toy/test/Manifest.toml").read_text()
+    repo, depot = tmp_path / "repo", tmp_path / "daemon-depot"
+    with own_daemon(repo, files, LIVE_CONFIG, daemon_env={"JULIA_DEPOT_PATH": f"{depot}:{user_depot}:"}) as state:
+        done = live_client((state, repo), "run", "args.jl")
+        log = (state / "loop.log").read_text()[-4000:]
+    assert done.returncode == 0 and "ARGS" in done.stdout, done.stdout + done.stderr + log
+    assert any((depot / "packages" / "DaemonMode").iterdir()), "the start did not install the tree's DaemonMode"
 
 
 RANDOM = 'Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"\n'
