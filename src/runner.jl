@@ -262,19 +262,30 @@ function run_recorded!(progress::Progress, prepared::Prepared)::Nothing
     return nothing
 end
 
+"""The time and process CPU seconds when the last shared item of `run_together!` ended."""
+const SharedEnd = @NamedTuple{wall::Float64, cpu::Float64}
+
 """
-Run `prepared` on one worker task per thread, each taking the longest item left. After an interrupt or a failed worker,
-the rest take no new item; the client ends the process when it leaves during the run.
+Run `shared` on one worker task per thread, each taking the longest item left. A nonempty `lane` takes one of the workers,
+which runs the lane's items one at a time in their order, then takes shared items. After an interrupt or a failed worker,
+the rest take no new item; the client ends the process when it leaves during the run. Returns when the last shared item ended.
 """
-function run_together!(progress::Progress, prepared::Vector{Prepared})::Nothing
-    queue, stopping = Channel{Prepared}(length(prepared)), Threads.Atomic{Bool}(false)
-    foreach(each -> put!(queue, each), prepared)
+function run_together!(progress::Progress, lane::Vector{Prepared}, shared::Vector{Prepared})::SharedEnd
+    queue, stopping = Channel{Prepared}(length(shared)), Threads.Atomic{Bool}(false)
+    foreach(each -> put!(queue, each), shared)
     close(queue)
-    take_items() = for each in queue
+    left, ended = Threads.Atomic{Int}(length(shared)), Ref((; wall = time(), cpu = process_cpu_seconds()))
+    run_lane() = for each in lane
         stopping[] && return
         run_recorded!(progress, each)
     end
-    workers = [Threads.@spawn(take_items()) for _ in 1:min(Threads.nthreads(), length(prepared))]
+    take_shared() = for each in queue
+        stopping[] && return
+        run_recorded!(progress, each)
+        Threads.atomic_sub!(left, 1) == 1 && (ended[] = (; wall = time(), cpu = process_cpu_seconds()))
+    end
+    lane_worker = isempty(lane) ? Task[] : [Threads.@spawn (run_lane(); take_shared())]
+    workers = [lane_worker; [Threads.@spawn(take_shared()) for _ in 1:min(Threads.nthreads() - length(lane_worker), length(shared))]]
     try
         foreach(wait, workers)
     catch
@@ -282,40 +293,42 @@ function run_together!(progress::Progress, prepared::Vector{Prepared})::Nothing
         foreach(worker -> try wait(worker) catch end, workers)  # the first failure is rethrown below
         rethrow()
     end
-    return nothing
+    return ended[]
 end
 
 """
-Run the items of `files` in this process, longest previous duration first: CPU items on every thread at once, then
-`runs_alone` items, then GPU items, one at a time. A run whose items all skip fails, naming each skip reason. Every item is
-built first: a method defined while items run beside each other moves the world age under their cached AD interpreters.
-Prints a summary; returns whether all passed at any testset depth, the process CPU use as a share of its threads over the CPU items, and
-whether the run was warm: it compiled for at most `COLD_COMPILE_SHARE` of its item seconds.
+Run the items of `files` in this process, longest previous duration first. Shared items run on every thread at once, and GPU
+items run one at a time in a lane on one of those threads. Then `runs_alone` items run one at a time: CPU items, then GPU
+items. `gpu_items = false` leaves the GPU items out. A run whose items all skip fails, naming each skip reason. Every item is
+built first, with its `using`s, so GPU packages load before items run: a method defined while items run beside each other
+moves the world age under their cached AD interpreters. Prints a summary; returns whether all passed at any testset depth,
+the process CPU use as a share of its threads until the last shared item ended, and whether the run was warm: it compiled for
+at most `COLD_COMPILE_SHARE` of its item seconds.
 """
-function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::ItemSuite, gpu_packages::Vector{String})::@NamedTuple{passed::Bool, cpu_use::Float64, warm::Bool}
+function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::ItemSuite, gpu_packages::Vector{String}, gpu_items::Bool)::@NamedTuple{passed::Bool, cpu_use::Float64, warm::Bool}
     # Measure from discovery on: the serial build counts against the CPU-use gate.
     Base.cumulative_compile_timing(true)
     compile_start, wall_start, cpu_start = Base.cumulative_compile_time_ns()[1], time(), process_cpu_seconds()
-    items, _ = discover(files)
-    isempty(items) && error("no @testitem in $(join(files, ", "))")
+    found, _ = discover(files)
+    isempty(found) && error("no @testitem in $(join(files, ", "))")
     _, setups = discover(setup_files)
-    sort!(items; by = item -> -get(DURATIONS, item.name, Inf))
     on_gpu(item::Item)::Bool = needs_gpu(item, gpu_packages)
-    alone_item(item::Item)::Bool = on_gpu(item) || runs_alone(item, setups)
+    items = gpu_items ? found : filter(!on_gpu, found)
+    isempty(items) && error("every @testitem in $(join(files, ", ")) loads a GPU package, and this run leaves GPU items out")
+    sort!(items; by = item -> -get(DURATIONS, item.name, Inf))
     prepared = [prepare(item, setups) for item in items]
     reasons = ["skip = $(each.item.skip)" for each in prepared if each.skipped]
     foreach(reason -> println("WARMD-SKIP $(count(==(reason), reasons)) of $(length(items)) items: $reason"), unique(reasons))
-    gpu = filter(each -> on_gpu(each.item), prepared)
-    alone = filter(each -> !on_gpu(each.item) && runs_alone(each.item, setups), prepared)
+    kind(gpu::Bool, alone::Bool)::Vector{Prepared} = filter(each -> on_gpu(each.item) == gpu && runs_alone(each.item, setups) == alone, prepared)
     progress = Progress(DefaultTestSet(SETTINGS[].package_name), Ref(0), length(items), ReentrantLock())
     world = Base.get_world_counter()
-    run_together!(progress, filter(each -> !alone_item(each.item), prepared))
-    world_held = Base.get_world_counter() == world  # `:alone` items may define methods; only the shared run counts
-    foreach(each -> run_recorded!(progress, each), alone)
-    # The CPU-use gate covers the CPU items; GPU items keep one thread busy while the device works.
-    cpu_wall, cpu_seconds = time() - wall_start, process_cpu_seconds() - cpu_start
+    shared_end = run_together!(progress, kind(true, false), kind(false, false))
+    world_held = Base.get_world_counter() == world  # `:alone` items may define methods; only the lane and shared items count
+    # The CPU-use gate ends with the last shared item; a lane that runs on keeps one thread busy while the device works.
+    cpu_wall, cpu_seconds = shared_end.wall - wall_start, shared_end.cpu - cpu_start
     cpu_use = cpu_seconds / (cpu_wall * Threads.nthreads())
-    foreach(each -> run_recorded!(progress, each), gpu)
+    alone = [kind(false, true); kind(true, true)]
+    foreach(each -> run_recorded!(progress, each), alone)
     wall = time() - wall_start
     try
         Test.finish(progress.results)  # prints the summary at depth 0 and throws on a failure
@@ -334,7 +347,8 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     compile_seconds = (Base.cumulative_compile_time_ns()[1] - compile_start) / 1.0e9
     item_seconds = sum(DURATIONS[item.name] for item in items)
     warm = compile_seconds <= max(COLD_COMPILE_SHARE * item_seconds, COLD_COMPILE_SECONDS)
-    println("WARMD-SUITE wall $(round(wall; digits = 1)) s, item-s $(round(item_seconds; digits = 1)), compile $(round(compile_seconds; digits = 1)) s, $(length(alone)) of $(length(items)) items alone, $(length(gpu)) on the GPU")
+    gpu = count(each -> on_gpu(each.item), prepared)
+    println("WARMD-SUITE wall $(round(wall; digits = 1)) s, item-s $(round(item_seconds; digits = 1)), compile $(round(compile_seconds; digits = 1)) s, $(length(alone)) of $(length(items)) items alone, $gpu on the GPU")
     println("WARMD-CPU use $(round(cpu_use; digits = 3)): $(round(cpu_seconds; digits = 1)) cpu-s over $(round(cpu_wall; digits = 1)) s on $(Threads.nthreads()) threads, $(warm ? "warm" : "cold") run: compile $(round(100 * compile_seconds / item_seconds; digits = 1))% of item-s (cold above $(round(Int, 100 * COLD_COMPILE_SHARE))%)")
     println("WARMD-MEM daemon peak RSS $(round(Sys.maxrss() / 2^30; digits = 1)) GiB")
     return (; passed, cpu_use, warm)
@@ -351,19 +365,20 @@ end
 
 """
 Run the whole suite, or the test files `names` (paths from the tree root), and return the exit code. A whole suite with a
-`cpu_use_floor` that runs cold (compile over `COLD_COMPILE_SHARE` of its item seconds) runs again; the warm run must reach
-the floor, and a second cold run fails. A failure in either run fails.
+`cpu_use_floor` that runs cold (compile over `COLD_COMPILE_SHARE` of its item seconds) runs its CPU items again; the warm
+run must reach the floor, and a second cold run fails. A failure in either run fails.
 """
 function run_tests(suite::ItemSuite, names::Vector{String}, ::Module)::Int
     all_files = suite_files(suite)
     files = isempty(names) ? filter(file -> any(suffix -> endswith(file, suffix), suite.test_suffixes), all_files) : joinpath.(SETTINGS[].tree, names)
-    run_once() = run_suite(files; setup_files = all_files, suite, SETTINGS[].gpu_packages)
+    run_once(gpu_items::Bool) = run_suite(files; setup_files = all_files, suite, SETTINGS[].gpu_packages, gpu_items)
     floor = suite.cpu_use_floor
     gated = isempty(names) && !isnothing(floor)
-    first = run_once()
+    first = run_once(true)
     rerun = gated && !first.warm
-    rerun && println("WARMD-RERUN the run compiled cold; the suite runs again to gate its CPU use warm")
-    outcome = rerun ? run_once() : first
+    # The rerun only reads CPU use, which the shared items set; the GPU items ran in the first run.
+    rerun && println("WARMD-RERUN the run compiled cold; the suite's CPU items run again to gate its CPU use warm")
+    outcome = rerun ? run_once(false) : first
     gated && !outcome.warm && println("WARMD-CPU FAILED: the rerun compiled cold too, so no warm run measured CPU use")
     busy = !gated || (outcome.warm && outcome.cpu_use >= floor)
     gated && outcome.warm && println("WARMD-CPU ", busy ? "passed: use at least $floor" : "FAILED: use under $floor of the box's threads; run more items at once or parallelize the longest")

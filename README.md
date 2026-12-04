@@ -42,12 +42,12 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 | `julia` | Optional juliaup channel, such as `fork` |
 | `hashed` | Files whose change restarts the daemon (Project and Manifest files) |
 | `preload` | Optional environments, from `package`, whose packages load at the first run; a load that fails fails that run |
-| `gpu_packages` | Optional packages that load only in GPU items |
+| `gpu_packages` | Optional packages that load only in GPU items; those items run one at a time beside the CPU items |
 | `startup` | Optional Julia code that runs in `Main` after the packages load |
 | `test.mode` | `testitems` (needs `dir`) or `script` (needs `entry`) |
 | `test.dir` | Directory of `@testitem` files, from `package` |
 | `test.entry` | Script that runs the suite, from `package` |
-| `test.cpu_use_floor` | Optional least CPU use of a warm whole-suite run |
+| `test.cpu_use_floor` | Optional least CPU use of a warm whole-suite run; a cold run reruns its CPU items to measure it |
 | `test.test_suffixes`, `test.setup_suffixes` | Optional file suffixes of test and setup files |
 
 ## Commands

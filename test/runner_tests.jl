@@ -13,7 +13,7 @@ end
 """Write `source` to `path`, then run its items with `run_suite`; return the outcome and the output."""
 function run_items(source::String; path::String = joinpath(mktempdir(), "items_tests.jl"), gpu_packages::Vector{String} = String[])
     write(path, source)
-    return captured(() -> W.run_suite([path]; setup_files = [path], suite = W.SETTINGS[].suite, gpu_packages))
+    return captured(() -> W.run_suite([path]; setup_files = [path], suite = W.SETTINGS[].suite, gpu_packages, gpu_items = true))
 end
 
 """A setup whose `meet(count)` waits up to 30 s until `count` items arrived; `tag` makes a fresh module with a zero count."""
@@ -142,6 +142,31 @@ end
     end
 end
 
+"""Run `f` with `packages` as the settings' GPU packages."""
+function with_gpu_packages(f::Function, packages::Vector{String})::Any
+    old = W.SETTINGS[]
+    W.SETTINGS[] = W.Settings(old.tree, old.package, old.package_name, old.preload, packages, old.startup, old.suite)
+    try
+        return f()
+    finally
+        W.SETTINGS[] = old
+    end
+end
+
+@testset "a cold whole suite reruns only its CPU items" begin
+    # LinearAlgebra stands in for a GPU package. The rerun reads CPU use, which the shared items set.
+    tests = join("    @test $i + 3 == $(i + 3)\n" for i in 0:299)
+    source = "@testsetup module GpuRuns\nconst runs = Threads.Atomic{Int}(0)\nend\n" *
+             "@testitem \"compiles once beside a GPU item\" begin\n    sleep(1)\n$(tests)end\n" *
+             "@testitem \"counts its runs\" setup = [GpuRuns] begin\n    using LinearAlgebra: LinearAlgebra\n    Threads.atomic_add!(GpuRuns.runs, 1)\nend\n"
+    code, printed = with_gpu_packages(() -> run_gated(mktempdir(), source), ["LinearAlgebra"])
+    @test code == 0
+    @test occursin("WARMD-RERUN", printed)
+    @test count("WARMD-SUITE wall", printed) == 2
+    @test occursin("0 of 2 items alone, 1 on the GPU", printed) && occursin("0 of 1 items alone, 0 on the GPU", printed)
+    @test Base.invokelatest(() -> Main.GpuRuns.runs[]) == 1
+end
+
 @testset "a whole suite that compiles cold twice fails the CPU-use gate" begin
     # Each run evaluates fresh methods, so no run is warm; `:alone` lets the item move the world age.
     source = """
@@ -216,14 +241,52 @@ end
     @test counts.fails + counts.cumulative_fails == 1
 end
 
-@testset "the runner runs GPU items in its own process, after the others" begin
+# LinearAlgebra stands in for a GPU package in the lane tests.
+const LANE_SETUP = """
+@testsetup module Lane
+const events, guard = String[], ReentrantLock()
+note(event::String)::Nothing = (Base.@lock guard push!(events, event); nothing)
+end
+"""
+
+@testset "GPU items run in this process, one at a time in a lane beside the shared items, longest first; alone items follow" begin
     # Regression: the runner left GPU items to a child julia, which compiled cold on every run.
-    source = "@testitem \"loads a GPU package\" begin\n    using LinearAlgebra: LinearAlgebra\n    @test getpid() == $(getpid())\nend\n" *
-             "@testitem \"on the host\" begin\n    @test true\nend\n"
+    # Regression: GPU items ran one at a time after every other item, and held the box's GPU idle meanwhile.
+    names = ["lane long", "lane short", "shared", "alone on the CPU", "alone on the GPU"]
+    merge!(W.DURATIONS, Dict(zip(names, [9.0, 1.0, 5.0, 3.0, 2.0])))
+    lane_item(name::String, body::String) = "@testitem \"$name\" setup = [Lane, Meeting] begin\n    using LinearAlgebra: LinearAlgebra\n" *
+        "    @test getpid() == $(getpid())\n    Lane.note(\"start $name\")\n$(body)    Lane.note(\"end $name\")\nend\n"
+    source = LANE_SETUP * meeting("lane") * lane_item("lane long", "    @test Meeting.meet(2)\n") * lane_item("lane short", "") *
+             "@testitem \"shared\" setup = [Lane, Meeting] begin\n    Lane.note(\"start shared\")\n    @test Meeting.meet(2)\n    Lane.note(\"end shared\")\nend\n" *
+             "@testitem \"alone on the CPU\" setup = [Lane] tags = [:alone] begin\n    Lane.note(\"alone on the CPU\")\nend\n" *
+             "@testitem \"alone on the GPU\" setup = [Lane] tags = [:alone] begin\n    using LinearAlgebra: LinearAlgebra\n    Lane.note(\"alone on the GPU\")\nend\n"
     outcome, printed = run_items(source; gpu_packages = ["LinearAlgebra"])
     @test outcome.passed
-    @test occursin("1 on the GPU", printed)
-    @test findfirst("loads a GPU package", printed).start > findfirst("DONE (1/2) ", printed).start
+    @test !occursin("WARMD-WORLD", printed)
+    @test occursin("2 of 5 items alone, 3 on the GPU", printed)
+    events = Base.invokelatest(() -> copy(Main.Lane.events))
+    # `meet` passed, so the long lane item and the shared item ran at once; the lane ran its items in turn.
+    @test filter(contains("lane"), events) == ["start lane long", "end lane long", "start lane short", "end lane short"]
+    @test events[(end - 1):end] == ["alone on the CPU", "alone on the GPU"]
+end
+
+@testset "the CPU-use window ends with the last shared item while the lane runs on" begin
+    # The shared item spins for 1 s and the lane item sleeps 8 s; both bound wall time, so load on the box moves neither end.
+    source = "@testitem \"sleeps in the lane\" begin\n    using LinearAlgebra: LinearAlgebra\n    sleep(8)\nend\n" *
+             "@testitem \"spins every thread beside the lane\" begin\n" *
+             "    spin() = (deadline = time() + 1; x = 0.0; while time() < deadline; x += sin(x) + 1; end; x)\n" *
+             "    @test all(isfinite, fetch.([Threads.@spawn(spin()) for _ in 1:Threads.nthreads()]))\nend\n"
+    outcome, printed = run_items(source; gpu_packages = ["LinearAlgebra"])
+    @test outcome.passed
+    suite_wall = parse(Float64, only(match(r"WARMD-SUITE wall ([\d.]+) s", printed)))
+    window = parse(Float64, only(match(r"cpu-s over ([\d.]+) s on", printed)))
+    @test suite_wall - window > 5
+end
+
+@testset "a run that leaves GPU items out refuses a file of GPU items only" begin
+    path = joinpath(mktempdir(), "gpu_only_tests.jl")
+    write(path, "@testitem \"on the GPU only\" begin\n    using LinearAlgebra: LinearAlgebra\nend\n")
+    @test_throws "leaves GPU items out" W.run_suite([path]; setup_files = [path], suite = W.SETTINGS[].suite, gpu_packages = ["LinearAlgebra"], gpu_items = false)
 end
 
 @testset "the runner hoists an item's include" begin
