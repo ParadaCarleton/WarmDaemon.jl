@@ -8,10 +8,11 @@
                                  with WARMD_SUPERVISED=1; a start without it, or beside a running daemon NAME, fails
 
 Call `run`, `test` and `stop` from the root of a boxrun job directory that holds a warmd.toml. The client copies
-the files that `.boxrun-files` lists into the daemon's tree, restarts the daemon when a hashed file or the installed warmd
-changed, and streams the run's output. Runs and suites work in the job directory, so a relative output path lands there;
+the files that `.boxrun-files` lists into the daemon's tree, restarts the daemon when a hashed file, the installed warmd or
+the tree's system image changed, and streams the run's output. Runs and suites work in the job directory, so a relative output path lands there;
 scripts and test files load from the daemon's tree. The first run after a start precompiles and loads the tree, then compiles
-what it calls; later runs reuse it.
+what it calls; later runs reuse it. A start runs on the system image in STATE/NAME/image (sysimage.so, stamp.toml) when
+its stamp names the tree's files as they are and the daemon's Julia build; README.md says how a repository installs one.
 Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 70 daemon lost; 73 wait timed out; 74 no state directory; 76 daemon busy;
 77 the daemon needed a cold restart twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start or to load the tree.
 """
@@ -135,7 +136,8 @@ class Home:
     root: Path
 
     def __getattr__(self, name: str) -> Path:
-        files = {"tree": "tree", "sock": "sock", "status": "status", "fault": "fault", "lock": "lock", "sync_lock": "sync.lock"}
+        files = {"tree": "tree", "sock": "sock", "status": "status", "fault": "fault", "lock": "lock", "sync_lock": "sync.lock",
+                 "image": "image"}
         if name not in files:
             raise AttributeError(name)
         return self.root / files[name]
@@ -158,6 +160,7 @@ class Status:
     code_hash: str
     pid: int
     threads: int
+    image: str
 
 
 def connect(home: Home, timeout: float = 30) -> socket.socket:
@@ -177,7 +180,8 @@ def read_status(home: Home) -> Status | None:
         table = tomllib.loads(home.status.read_text())
     except (FileNotFoundError, tomllib.TOMLDecodeError):
         return None
-    status = Status(**table)
+    # A daemon of an older warmd writes no image; its code hash differs, so the client restarts it.
+    status = Status(**{"image": "", **table})
     try:
         os.kill(status.pid, 0)
         connect(home, timeout=5).close()  # DaemonMode drops an empty connection and keeps serving
@@ -211,20 +215,23 @@ def restart(home: Home, reason: str) -> None:
         pass  # it exited already
 
 
-def mismatch(found: Status, want_hash: str) -> str:
-    """Why the daemon `found` cannot serve the tree with hash `want_hash`, or ""."""
+def mismatch(found: Status, want_hash: str, want_image: str) -> str:
+    """Why the daemon `found` cannot serve the tree with hash `want_hash` and image identity `want_image`, or ""."""
     if found.code_hash != code_hash():
         return "the installed warmd changed"
-    return f"a hashed file changed ({found.hash[:8]} -> {want_hash[:8]})" if found.hash != want_hash else ""
+    if found.hash != want_hash:
+        return f"a hashed file changed ({found.hash[:8]} -> {want_hash[:8]})"
+    return f"the tree's system image changed ({found.image[:8]} -> {want_image[:8]})" if found.image != want_image else ""
 
 
-def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> Status:
-    """Wait until a daemon (other than `not_pid`) serves `want_hash` with this warmd; restart one that serves another."""
+def wait_for_daemon(home: Home, want_hash: str, want_image: str, not_pid: int | None = None) -> Status:
+    """Wait until a daemon (other than `not_pid`) serves `want_hash` and `want_image` with this warmd; restart one that
+    serves another."""
     deadline, announced, since = time.monotonic() + WAIT_SECONDS, time.monotonic(), time.time()
     while time.monotonic() < deadline:
         found = read_status(home)
         if found and found.pid != not_pid:
-            if not (reason := mismatch(found, want_hash)):
+            if not (reason := mismatch(found, want_hash, want_image)):
                 return found
             restart(home, reason)
             not_pid = found.pid
@@ -407,15 +414,15 @@ def run(kind: str, script: str, args: list[str]) -> int:
     home.tree.mkdir(exist_ok=True)
     with take_lock(home.sync_lock, "the daemon's start"):
         sync_tree(home.tree, files)
-    want = tree_hash(home.tree, config)
-    found = wait_for_daemon(home, want)
+    want, image = tree_hash(home.tree, config), find_image(home, home.tree).identity
+    found = wait_for_daemon(home, want, image)
     require_matching_threads(found.threads)
     retried: set[str] = set()
     while (outcome := send_run(home, found, kind, script, args)) in RETRIED and outcome not in retried:
         retried.add(outcome)
         # The daemon exits after its REVISE reply, or was exiting when the run came; its supervisor starts the next.
         print(f"warmd: {RETRIED[outcome]}; waiting for the next daemon", file=sys.stderr, flush=True)
-        found = wait_for_daemon(home, want, not_pid=found.pid)
+        found = wait_for_daemon(home, want, image, not_pid=found.pid)
     lock.close()
     if isinstance(outcome, int):
         return outcome
@@ -435,6 +442,41 @@ def stop() -> int:
             die("no daemon answers", 70)
         send_stop(home)
     return 0
+
+
+@dataclass(frozen=True)
+class Image:
+    """The system image in STATE/NAME/image for a tree: its stamp's sha1 (`none` when the stamp is missing, malformed or
+    names other tree files), its file, the Julia build its stamp names, and why a start runs without it ("" when it may)."""
+    identity: str
+    path: Path | None
+    julia: str
+    problem: str
+
+
+def find_image(home: Home, tree: Path) -> Image:
+    """The image in `home` when its stamp names `tree`'s files as they are; else identity `none` and the reason."""
+    try:
+        text = (home.image / "stamp.toml").read_bytes()
+    except FileNotFoundError:
+        return Image("none", None, "", "no system image installed")
+    try:
+        stamp = tomllib.loads(text.decode())
+        julia, files = stamp["julia"], stamp["files"]
+        if not isinstance(julia, str) or not isinstance(files, dict) or not all(isinstance(digest, str) for digest in files.values()):
+            raise ValueError("it needs `julia = \"VERSION+commit\"` and a [files] table of sha256 strings")
+    except (tomllib.TOMLDecodeError, UnicodeDecodeError, KeyError, ValueError) as problem:
+        return Image("none", None, "", f"malformed image stamp {home.image / 'stamp.toml'}: {problem}")
+    changed = [name for name, digest in files.items() if not (tree / name).is_file() or hashlib.sha256((tree / name).read_bytes()).hexdigest() != digest]
+    if changed:
+        return Image("none", None, julia, f"the image was built for another {', '.join(changed)}")
+    return Image(hashlib.sha1(text).hexdigest(), home.image / "sysimage.so", julia, "")
+
+
+def julia_build(julia: list[str]) -> str:
+    """The `VERSION+commit` of the Julia that `julia` runs, as an image stamp names it."""
+    done = subprocess.run([*julia, "--startup-file=no", "-e", 'print(VERSION, "+", Base.GIT_VERSION_INFO.commit_short)'], capture_output=True, text=True)
+    return done.stdout if done.returncode == 0 else f"unknown (exit {done.returncode})"
 
 
 # Julia code the daemon start runs: install warmd's environment and the tree's packages, load warmd, then serve; the first
@@ -506,15 +548,22 @@ def daemon(name: str) -> int:
             fail(f"malformed tree: {', '.join(missing)} missing under {home.tree}; run warmd from the repository root")
         project = home.tree / config.package / config.project
         load_path = ["@", *(str(home.tree / config.package / env) for env in config.preload), str(CODE), "@stdlib"]
+        image = find_image(home, home.tree)
         environment = {**os.environ, "WARMD_HASH": tree_hash(home.tree, config), "WARMD_CODE_HASH": code_hash(), "WARMD_CODE": str(CODE),
                        "WARMD_PROJECT": str(project), "WARMD_TREE": str(home.tree), "WARMD_SOCKET": str(home.sock),
                        "WARMD_STATUS": str(home.status), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),
-                       "JULIA_NUM_PRECOMPILE_TASKS": threads}
+                       "JULIA_NUM_PRECOMPILE_TASKS": threads, "WARMD_IMAGE": image.identity}
     julia = ["julia", f"+{config.julia}"] if config.julia else ["julia"]
+    # The image keeps its identity when the Julia build refuses it, so the client, which reads no build, restarts no daemon.
+    problem = image.problem or ("" if (built := julia_build(julia)) == image.julia else f"the image was built by Julia {image.julia}, and the daemon runs {built}")
+    if problem:
+        print(f"warmd daemon {name}: starting without a system image: {problem}", file=sys.stderr, flush=True)
+    # Julia's `Base.julia_cmd()` names the image, so precompile workers and children run on it too.
+    sysimage = [] if problem else [f"--sysimage={image.path}"]
     # Julia's GC reads memory.max but not memory.high, which throttles every thread once passed.
     # Julia marks on half of `-t` by default, which idles cores in allocation-heavy jobs; mark on all of them.
     heap = memory_budget() * 3 // 4 // 2**20
-    code = subprocess.run([*julia, "--startup-file=no", f"--project={project}", "-t", threads, f"--gcthreads={threads}", f"--heap-size-hint={heap}M", "-e", SERVE],
+    code = subprocess.run([*julia, *sysimage, "--startup-file=no", f"--project={project}", "-t", threads, f"--gcthreads={threads}", f"--heap-size-hint={heap}M", "-e", SERVE],
                           env=environment).returncode
     # An exit after the server wrote its status (a stop, a failed revision or load) leaves no fault.
     served = home.status.exists()

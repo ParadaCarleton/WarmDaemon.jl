@@ -2,6 +2,7 @@
 uv run --no-project --with pytest --with hypothesis pytest -c /dev/null test/test_warmd.py
 Tests that start Julia run only with WARMD_JULIA_TESTS=1."""
 import fcntl
+import hashlib
 import importlib.machinery
 import importlib.util
 import os
@@ -96,11 +97,11 @@ def repo_hash(repo: Path) -> str:
     return warmd.tree_hash(repo, warmd.read_config(repo))
 
 
-def write_status(state: Path, tree_hash: str, threads: int, pid: int | None = None) -> None:
+def write_status(state: Path, tree_hash: str, threads: int, pid: int | None = None, image: str = "none") -> None:
     home = state / "toy"
     home.mkdir(parents=True, exist_ok=True)
     (home / "status").write_text(f'hash = "{tree_hash}"\ncode_hash = "{warmd.code_hash()}"\npid = {pid or os.getpid()}\n'
-                                 f'threads = {threads}\n')
+                                 f'threads = {threads}\nimage = "{image}"\n')
 
 
 def serve(state: Path, threads: int, tree_hash: str, requests: list[list[str]], replies: tuple[bytes, ...] = ()) -> socket.socket:
@@ -226,6 +227,77 @@ def test_the_daemon_stacks_the_preload_environments_and_warmd(state: Path, tmp_p
     assert (tmp_path / "calls").read_text().strip() == f"@:{tree / 'Toy' / 'benchmark'}:{ROOT}:@stdlib"
 
 
+BUILD = "1.13.4+d10f2f4"
+
+
+def stamp_for(tree: Path, julia: str = BUILD) -> str:
+    """An image stamp naming `julia` and the sha256 of the tree's first hashed file."""
+    digest = hashlib.sha256((tree / HASHED[0]).read_bytes()).hexdigest()
+    return f'julia = "{julia}"\n\n[files]\n"{HASHED[0]}" = "{digest}"\n'
+
+
+def install(state: Path, stamp: str) -> Path:
+    """Put an image file and `stamp` where the daemon `toy` looks, as a repository's install job does."""
+    folder = state / "toy" / "image"
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "sysimage.so").write_text("image")
+    (folder / "stamp.toml").write_text(stamp)
+    return folder
+
+
+def test_an_image_serves_a_tree_whose_files_its_stamp_names(state: Path, tmp_path: Path) -> None:
+    tree, home = make_repo(tmp_path / "tree"), warmd.Home(state / "toy")
+    assert warmd.find_image(home, tree) == warmd.Image("none", None, "", "no system image installed")
+    folder = install(state, stamp_for(tree))
+    identity = hashlib.sha1(stamp_for(tree).encode()).hexdigest()
+    assert warmd.find_image(home, tree) == warmd.Image(identity, folder / "sysimage.so", BUILD, "")
+    (tree / HASHED[0]).write_text("another Project")
+    assert warmd.find_image(home, tree) == warmd.Image("none", None, BUILD, f"the image was built for another {HASHED[0]}")
+
+
+@pytest.mark.parametrize("stamp", ["julia = 1\n[files]\n", "[files]\n", 'julia = "x"\n[files]\na = 1\n', "not toml =", "\xff"])
+def test_a_malformed_stamp_serves_no_tree(state: Path, tmp_path: Path, stamp: str) -> None:
+    tree = make_repo(tmp_path / "tree")
+    install(state, stamp)
+    found = warmd.find_image(warmd.Home(state / "toy"), tree)
+    assert found.identity == "none" and found.path is None and "malformed image stamp" in found.problem
+
+
+def image_start(state: Path, tmp_path: Path, built_by: str) -> tuple[subprocess.CompletedProcess[str], str, str]:
+    """Start the daemon on a tree with an installed image, under a fake Julia of build `built_by`; return the start, the
+    server's arguments and its WARMD_IMAGE."""
+    tree = make_repo(state / "toy" / "tree")
+    install(state, stamp_for(tree))
+    body = (f'[[ $ARGV == *GIT_VERSION_INFO* ]] && {{ printf %s "{built_by}"; exit 0; }}\n'
+            f'echo "$WARMD_IMAGE $ARGV" >> {tmp_path / "calls"}\n[[ $* == *serve* ]] && touch "$WARMD_STATUS"\nexit 0')
+    done = start(state, WARMD_THREADS="2", PATH=fake_julia(tmp_path, body))
+    image, *arguments = (tmp_path / "calls").read_text().split()
+    return done, " ".join(arguments), image
+
+
+def test_the_daemon_starts_on_the_trees_image_when_its_julia_built_it(state: Path, tmp_path: Path) -> None:
+    done, arguments, image = image_start(state, tmp_path, BUILD)
+    assert done.returncode == 0 and f"--sysimage={state / 'toy' / 'image' / 'sysimage.so'}" in arguments
+    assert image == hashlib.sha1((state / "toy" / "image" / "stamp.toml").read_bytes()).hexdigest()
+    assert "without a system image" not in done.stderr
+
+
+def test_the_daemon_starts_without_an_image_of_another_julia_and_says_so_once(state: Path, tmp_path: Path) -> None:
+    """The image keeps its identity, so a client that compares it restarts no daemon."""
+    done, arguments, image = image_start(state, tmp_path, "1.13.5+0000000")
+    assert done.returncode == 0 and "--sysimage" not in arguments
+    assert image == hashlib.sha1((state / "toy" / "image" / "stamp.toml").read_bytes()).hexdigest()
+    assert done.stderr.count("starting without a system image: the image was built by Julia 1.13.4+d10f2f4, and the daemon runs 1.13.5+0000000") == 1
+
+
+def test_the_daemon_starts_without_an_image_when_none_is_installed_and_says_so_once(state: Path, tmp_path: Path) -> None:
+    make_repo(state / "toy" / "tree")
+    path = fake_julia(tmp_path, f'echo "$WARMD_IMAGE $ARGV" >> {tmp_path / "calls"}\n[[ $* == *serve* ]] && touch "$WARMD_STATUS"\nexit 0')
+    done = start(state, WARMD_THREADS="2", PATH=path)
+    assert done.returncode == 0 and "--sysimage" not in (tmp_path / "calls").read_text() and (tmp_path / "calls").read_text().startswith("none ")
+    assert done.stderr.count("starting without a system image: no system image installed") == 1
+
+
 @pytest.mark.parametrize("threads", ["auto", "0", "-1"])
 def test_the_daemon_needs_a_fixed_thread_count(state: Path, threads: str) -> None:
     done = start(state, WARMD_THREADS=threads)
@@ -339,6 +411,16 @@ def test_the_client_restarts_a_daemon_of_another_installed_warmd(state: Path, tm
     done = client(state, repo, "test", OMP_NUM_THREADS="6")
     server.close()
     assert done.returncode == 73 and requests[0] == ["STOP"] and "installed warmd changed" in done.stderr, done.stderr
+
+
+def test_the_client_restarts_a_daemon_on_another_image_of_the_tree(state: Path, tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    requests: list[list[str]] = []
+    server = serve(state, 6, repo_hash(repo), requests)
+    install(state, stamp_for(repo))
+    done = client(state, repo, "test", OMP_NUM_THREADS="6")
+    server.close()
+    assert done.returncode == 73 and requests[0] == ["STOP"] and "the tree's system image changed (none -> " in done.stderr, done.stderr
 
 
 def test_the_client_retries_once_after_a_failed_revision_then_gives_up(state: Path, tmp_path: Path) -> None:

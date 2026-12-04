@@ -76,10 +76,10 @@ function load_for_first_run()::Nothing
     return nothing
 end
 
-"""Write the status file the client reads: hashes, pid and threads."""
+"""Write the status file the client reads: hashes, pid, threads and the identity of the tree's system image."""
 function write_status(path::AbstractString)::Nothing
     status = Dict("hash" => ENV["WARMD_HASH"], "code_hash" => ENV["WARMD_CODE_HASH"], "pid" => getpid(),
-                  "threads" => Threads.nthreads())
+                  "threads" => Threads.nthreads(), "image" => ENV["WARMD_IMAGE"])
     open(io -> TOML.print(io, status), path * ".partial", "w")
     mv(path * ".partial", path; force = true)
     return nothing
@@ -92,7 +92,7 @@ run, inside the job that asked: hq owns every box's CPUs, so the daemon does no 
 function serve()::Union{}
     socket = ENV["WARMD_SOCKET"]
     write_status(ENV["WARMD_STATUS"])
-    journal("warmd ready, unloaded: hash $(ENV["WARMD_HASH"]) pid $(getpid()) threads $(Threads.nthreads()) socket $socket")
+    journal("warmd ready, unloaded: hash $(ENV["WARMD_HASH"]) pid $(getpid()) threads $(Threads.nthreads()) socket $socket image $(unsafe_string(Base.JLOptions().image_file))")
     # The gate revises on its own terms, so DaemonMode gets no reviser.
     DaemonMode.serve_sync(socket, false, DaemonMode.noreviser; print_stack = true)
     hard_exit(0)
