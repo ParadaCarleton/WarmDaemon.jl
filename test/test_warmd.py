@@ -6,6 +6,7 @@ import hashlib
 import importlib.machinery
 import importlib.util
 import os
+import plistlib
 import re
 import resource
 import shutil
@@ -703,7 +704,7 @@ def test_the_stream_keeps_every_output_byte_and_reads_the_code(output: bytes, en
 def install_fixture(tmp_path: Path, systemd: str = "running") -> tuple[Path, Path, dict[str, str]]:
     """A warmd checkout, a repository, and stub `jj` and `systemctl` commands for install.sh on the local machine."""
     code, repo, bins, home = tmp_path / "code", make_repo(tmp_path / "repo"), tmp_path / "bin", tmp_path / "home"
-    for path in ("install.sh", "bin/warmd", "systemd/warmd@.service"):
+    for path in ("install.sh", "bin/warmd", "systemd/warmd@.service", "launchd/warmd.plist"):
         (code / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / path, code / path)
     bins.mkdir()
@@ -808,6 +809,43 @@ def test_install_replaces_the_code_whole(tmp_path: Path) -> None:
     stale.write_text("")
     subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], check=True, env=env, capture_output=True, timeout=30)
     assert not stale.exists()
+
+
+def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: Path) -> None:
+    """A Mac has no systemd and no `flock` command: install lists it by `uname`, needs the job CPUs, and loads a launchd agent at nice 18."""
+    code, repo, env = install_fixture(tmp_path, systemd="offline")
+    home, calls = Path(env["HOME"]), tmp_path / "launchctl.log"
+    bins = Path(env["PATH"].split(":")[0])
+    (bins / "uname").write_text("#!/bin/sh\necho Darwin\n")
+    (bins / "launchctl").write_text(f'#!/bin/sh\necho "$*" >> {calls}\n')
+    for stub in ("uname", "launchctl"):
+        (bins / stub).chmod(0o755)
+    (home / ".local" / "bin").mkdir(parents=True)
+    (home / ".local" / "bin" / "python3").symlink_to(sys.executable)
+    refused = subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], env=env, capture_output=True, text=True, timeout=30)
+    assert refused.returncode == 1 and "pass the CPUs of its boxrun jobs as THREADS" in refused.stderr
+    # The agent's PATH holds no Python 3.11 yet: install refuses before it copies anything.
+    (home / ".local" / "bin" / "python3").unlink()
+    (home / ".local" / "bin" / "python3").write_text("#!/bin/sh\nexit 1\n")
+    (home / ".local" / "bin" / "python3").chmod(0o755)
+    old = subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo), "8"], env=env, capture_output=True, text=True, timeout=30)
+    assert old.returncode == 1 and "no python3 3.11 or later" in old.stderr and not (home / ".local" / "share" / "warmd").exists()
+    (home / ".local" / "bin" / "python3").unlink()
+    (home / ".local" / "bin" / "python3").symlink_to(sys.executable)
+    lock = home / ".local" / "state" / "warmd" / "toy" / "lock"
+    lock.parent.mkdir(parents=True)
+    with open(lock, "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        busy = subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo), "8"], env=env, capture_output=True, text=True, timeout=30)
+    assert busy.returncode == 1 and "a warmd client holds" in busy.stderr
+    subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo), "8"], check=True, env=env, capture_output=True, timeout=30)
+    agent = plistlib.loads((home / "Library" / "LaunchAgents" / "dev.warmd.toy.plist").read_bytes())
+    program = agent["ProgramArguments"][2]
+    assert agent["Label"] == "dev.warmd.toy" and agent["KeepAlive"] is True and agent["ThrottleInterval"] == 20
+    assert "WARMD_THREADS=8" in program and "WARMD_SUPERVISED=1" in program and "exec nice -n 18" in program and "daemon toy" in program and "__" not in program
+    uid = str(os.getuid())
+    assert calls.read_text().splitlines() == [f"bootout user/{uid}/dev.warmd.toy", f"bootstrap user/{uid} {home}/Library/LaunchAgents/dev.warmd.toy.plist"]
+    assert not (home / ".config" / "systemd" / "user" / "warmd@.service").exists()
 
 
 def test_install_leaves_everything_alone_while_a_client_holds_the_lock(tmp_path: Path) -> None:
@@ -1210,3 +1248,23 @@ def test_a_live_stop_ends_the_daemon_and_the_loop_starts_another(live: tuple[Pat
     assert client(state, repo, "stop").returncode == 0
     assert live_client(live, "run", "args.jl").returncode == 0
     assert daemon_pid(state) != pid
+
+
+def test_a_mac_daemon_refuses_the_fork_channel_and_says_so(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fork channel is a Linux build: a Mac fails the start at once, and the fault file tells the client."""
+    make_repo(state / "toy" / "tree", CONFIG.replace('name = "toy"', 'name = "toy"\njulia = "fork"'))
+    monkeypatch.setattr(warmd, "STATE", state)
+    monkeypatch.setattr(warmd.sys, "platform", "darwin")
+    monkeypatch.setenv("WARMD_SUPERVISED", "1")
+    monkeypatch.setenv("WARMD_THREADS", "2")
+    with pytest.raises(SystemExit) as stopped:
+        warmd.daemon("toy")
+    assert stopped.value.code == 2 and "Julia channel fork, which has no macOS build" in (state / "toy" / "fault").read_text()
+
+
+def test_the_darwin_branches_of_the_memory_and_cpu_readings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(warmd.sys, "platform", "darwin")
+    monkeypatch.setattr(warmd.subprocess, "run", lambda *_a, **_k: subprocess.CompletedProcess([], 0, "17179869184\n"))
+    assert warmd.total_memory() == warmd.memory_budget() == 17179869184
+    monkeypatch.delattr(warmd.os, "sched_getaffinity")
+    assert warmd.usable_cpus() == os.cpu_count()

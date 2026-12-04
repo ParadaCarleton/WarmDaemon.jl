@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>dev.warmd.__NAME__</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>export PATH="__PATH__" JULIA_DEPOT_PATH="$HOME/.julia" WARMD_SUPERVISED=1 WARMD_THREADS=__THREADS__; exec >> "$HOME/.local/state/warmd/__NAME__/daemon.log" 2>&amp;1; exec nice -n 18 "$HOME/.local/share/warmd/bin/warmd" daemon __NAME__</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>20</integer>
+	<key>ProcessType</key>
+	<string>Background</string>
+	<key>LimitLoadToSessionType</key>
+	<array>
+		<string>Aqua</string>
+		<string>Background</string>
+	</array>
+</dict>
+</plist>

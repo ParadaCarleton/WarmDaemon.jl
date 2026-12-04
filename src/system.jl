@@ -21,9 +21,20 @@ function hard_exit(code::Integer)::Union{}
     ccall(:_exit, Union{}, (Cint,), code)
 end
 
-"""Kill each child process of this one: Linux lists them per thread that started them."""
+"""The process ids of this process's children: Linux lists them per thread that started them, macOS through `pgrep -P`."""
+function child_pids()::Vector{String}
+    if !Sys.islinux()
+        listing = IOBuffer()
+        done = run(pipeline(ignorestatus(`pgrep -P $(getpid())`); stdout = listing))
+        done.exitcode in (0, 1) || error("pgrep exited $(done.exitcode), so the children are unknown")  # 1: none
+        return split(String(take!(listing)))
+    end
+    return [child for thread in readdir("/proc/self/task") for child in split(read("/proc/self/task/$thread/children", String))]
+end
+
+"""Kill each child process of this one."""
 function kill_children()::Nothing
-    for thread in readdir("/proc/self/task"), child in split(read("/proc/self/task/$thread/children", String))
+    for child in child_pids()
         ccall(:kill, Cint, (Cint, Cint), parse(Cint, child), 9)  # 9 is SIGKILL
     end
     return nothing
@@ -60,10 +71,13 @@ function release_memory()::Nothing
     return nothing
 end
 
-"""CPU seconds (user and system) this process used, from `getrusage`; its `struct rusage` layout is Linux's."""
+"""
+CPU seconds (user and system) this process used, from `getrusage`. Linux and macOS lay `struct rusage` out alike: two
+timevals, then 14 longs. macOS's `tv_usec` is 32 bits wide, so the mask drops its padding.
+"""
 function process_cpu_seconds()::Float64
-    Sys.islinux() || error("process_cpu_seconds reads Linux's struct rusage")
-    usage = zeros(Int64, 18)  # two timevals, then 14 longs
+    Sys.islinux() || Sys.isapple() || error("process_cpu_seconds reads the struct rusage of Linux and macOS")
+    usage = zeros(Int64, 18)
     ccall(:getrusage, Cint, (Cint, Ptr{Int64}), 0, usage) == 0 || error("getrusage failed: $(Libc.strerror())")
-    return usage[1] + usage[2] / 1.0e6 + usage[3] + usage[4] / 1.0e6
+    return usage[1] + (usage[2] & 0xffffffff) / 1.0e6 + usage[3] + (usage[4] & 0xffffffff) / 1.0e6
 end
