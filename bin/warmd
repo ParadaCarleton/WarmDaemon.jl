@@ -338,7 +338,7 @@ def stream(sock: socket.socket) -> int | str:
     if first != ACK_MARK:
         rest = reader.read().decode(errors="replace")
         if first == REVISE_MARK:
-            print(rest, end="", file=sys.stderr)
+            print(f"warmd: {rest.rstrip()}; restarting the daemon", file=sys.stderr, flush=True)
             return "REVISE"
         print(first.decode(errors="replace") + rest, end="", file=sys.stderr)
         return "the daemon answered without warmd's mark; its wrapper or DaemonMode differ from this client"

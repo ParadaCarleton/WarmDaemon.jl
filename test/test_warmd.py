@@ -1226,6 +1226,30 @@ def test_a_live_daemon_restarts_for_a_hashed_file(live: tuple[Path, Path]) -> No
 
 
 @JULIA_TESTS
+def test_a_live_daemon_restarts_for_a_changed_constant_and_keeps_function_edits_warm(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    source_name = "Toy/src/Toy.jl"
+    source = "module Toy\nconst WIDTH = 32\nconst BLOCKS = WIDTH * 2\nanswer() = 1\nend\n"
+    files = {**LIVE_FILES, source_name: source,
+             "bindings.jl": 'using Toy\nprintln("BINDINGS ", Toy.WIDTH, " ", Toy.BLOCKS, " ", Toy.answer())\n'}
+    with own_daemon(repo, files, LIVE_CONFIG) as state:
+        live = (state, repo)
+        first = live_client(live, "run", "bindings.jl")
+        assert first.returncode == 0 and "BINDINGS 32 64 1" in first.stdout, first.stdout + first.stderr
+        pid = daemon_pid(state)
+        (repo / source_name).write_text(source.replace("WIDTH = 32", "WIDTH = 64"))
+        revised = live_client(live, "run", "bindings.jl")
+        assert revised.returncode == 0 and "BINDINGS 64 128 1" in revised.stdout, revised.stdout + revised.stderr
+        assert "Revise changed a top-level binding" in revised.stderr and "; restarting the daemon" in revised.stderr, revised.stderr
+        assert daemon_pid(state) != pid
+        pid = daemon_pid(state)
+        (repo / source_name).write_text(source.replace("WIDTH = 32", "WIDTH = 64").replace("answer() = 1", "answer() = 2"))
+        warm = live_client(live, "run", "bindings.jl")
+        assert warm.returncode == 0 and "BINDINGS 64 128 2" in warm.stdout, warm.stdout + warm.stderr
+        assert daemon_pid(state) == pid and "restarting the daemon" not in warm.stderr, warm.stderr
+
+
+@JULIA_TESTS
 def test_a_live_daemon_restarts_after_edits_revise_cannot_apply(live: tuple[Path, Path]) -> None:
     """A syntax error fails the revision, then the next daemon's load; the fixed file serves again."""
     state, repo = live

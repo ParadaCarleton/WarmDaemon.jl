@@ -69,6 +69,8 @@ Run the commands from the root of a boxrun job directory. `bin/warmd` lists the 
 - The gate queues each tracked file whose inode, mtime or size changed since the last gate stamped it. It stamps before Revise reads and does not wait for Revise's file watcher.
 - A change to a hashed file, to the installed warmd or to the tree's system image restarts the daemon before the run.
 - Edits that Revise cannot apply restart the daemon cold. The client retries once.
+- Changes to tracked top-level constants or global assignments restart the daemon cold.
+- Changes to other tracked top-level macros also restart the daemon cold.
 - A CUDA context with a sticky error, or with work still pending after 30 s, restarts the daemon cold before the next run (`WarmDaemonCUDAExt`).
 - A daemon can exit before it takes a run, as for a restart. The client then sends the run once more to the next daemon.
 - A tree package or a cached test module that names a replaced type restarts the daemon cold.

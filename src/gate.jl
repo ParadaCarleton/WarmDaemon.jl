@@ -19,11 +19,36 @@ end
 """Each tracked file's stamp, taken before Revise last read it: a file replaced after its stamp differs at the next gate."""
 const READ_STAMPS = Dict{String, Tuple{UInt64, Float64, Int64}}()
 
+"""Binding expressions in the source read at load or at the previous gate."""
+const READ_BINDINGS = Dict{String, Set{Tuple{Tuple{Vararg{Symbol}}, Revise.RelocatableExpr}}}()
+
 """Record the stamps of the tree's tracked files. `load!` calls it under the sync lock, so no sync falls between load and stamp."""
 function record_stamps!(tree::AbstractString)::Nothing
     empty!(READ_STAMPS)
     foreach(full -> READ_STAMPS[full] = file_stamp(full), loaded_sources(tree))
+    empty!(READ_BINDINGS)
+    foreach(full -> READ_BINDINGS[full] = source_bindings(full), keys(READ_STAMPS))
     return nothing
+end
+
+"""Collect binding expressions with their enclosing module names."""
+function collect_bindings!(bindings::Set{Tuple{Tuple{Vararg{Symbol}}, Revise.RelocatableExpr}}, expression::Any, modules::Tuple{Vararg{Symbol}})::Nothing
+    expression isa Expr || return nothing
+    if expression.head === :module
+        collect_bindings!(bindings, expression.args[3], (modules..., expression.args[2]))
+    elseif expression.head in (:toplevel, :block)
+        foreach(part -> collect_bindings!(bindings, part, modules), expression.args)
+    elseif changes_binding(expression)
+        push!(bindings, (modules, Revise.RelocatableExpr(expression)))
+    end
+    return nothing
+end
+
+"""Parse the binding expressions in a source file without evaluating them."""
+function source_bindings(path::AbstractString)::Set{Tuple{Tuple{Vararg{Symbol}}, Revise.RelocatableExpr}}
+    bindings = Set{Tuple{Tuple{Vararg{Symbol}}, Revise.RelocatableExpr}}()
+    collect_bindings!(bindings, Meta.parseall(read(path, String); filename = path), ())
+    return bindings
 end
 
 """
@@ -38,6 +63,38 @@ function stamp_and_queue!(tree::AbstractString)::Int
     foreach(((_, _, full, stamp),) -> READ_STAMPS[full] = stamp, tracked)
     @lock Revise.revise_lock union!(Revise.revision_queue, changed)
     return length(changed)
+end
+
+"""Whether a tracked expression can change a top-level binding."""
+function changes_binding(expression::Any)::Bool
+    expression isa Expr || return false
+    expression.head in (:function, :macro, :struct, :abstract, :primitive, :quote, :->) && return false
+    expression.head === :const && return true
+    expression.head in (:(+=), :(-=), :(*=), :(/=), :(÷=), :(%=), :(^=), :(&=), :(|=), :(⊻=), :(<<=), :(>>=), :(>>>=)) && return true
+    if expression.head === :(=)
+        lhs = expression.args[1]
+        while lhs isa Expr && lhs.head in (:where, :(::))
+            lhs = lhs.args[1]
+        end
+        return !(lhs isa Expr && lhs.head === :call)
+    end
+    if expression.head === :macrocall
+        macro_name = expression.args[1]
+        macro_name = macro_name isa GlobalRef ? macro_name.name : macro_name
+        macro_name in (Symbol("@doc"), Symbol("@inline"), Symbol("@noinline")) || return true
+        return any(changes_binding, expression.args[2:end])
+    end
+    expression.head in (:block, :toplevel, :if, :global, :let, :for, :while, :try) || return false
+    return any(changes_binding, expression.args)
+end
+
+"""Snapshot binding expressions from Revise's tracked files under `tree`."""
+function tracked_bindings(tree::AbstractString)::Set{Tuple{String, Module, Revise.RelocatableExpr}}
+    return @lock Revise.revise_lock Set((joinpath(Revise.basedir(data), file), mod, expression)
+        for data in values(Revise.pkgdatas) if startswith(Revise.basedir(data), tree)
+        for (file, info) in zip(Revise.srcfiles(data), data.fileinfos)
+        for (mod, expressions) in info.mod_exs_infos for expression in keys(expressions)
+        if changes_binding(expression.ex))
 end
 
 """
@@ -82,12 +139,20 @@ function gate_verdict(tree::AbstractString)::Union{Nothing, String}
     stamp_and_queue!(tree)
     aliases = Base.invokelatest(type_aliases, tree)
     world = Base.get_world_counter()
-    try
-        Revise.revise(; throw = true)
-    catch problem
-        return sprint(showerror, problem, catch_backtrace())
-    end
     isempty(Revise.queue_errors) || return "Revise queue errors: $(join(keys(Revise.queue_errors), ", "))"
+    try
+        bindings = tracked_bindings(tree)
+        current = Dict(file => source_bindings(file) for file in sources if isfile(file))
+        Revise.revise(; throw = true)
+        isempty(Revise.queue_errors) || return "Revise queue errors: $(join(keys(Revise.queue_errors), ", "))"
+        changed = [file for (file, expressions) in current if haskey(READ_BINDINGS, file) && READ_BINDINGS[file] != expressions]
+        append!(changed, [file for (file, _, _) in symdiff(bindings, tracked_bindings(tree)) if !haskey(READ_BINDINGS, file)])
+        empty!(READ_BINDINGS)
+        merge!(READ_BINDINGS, current)
+        isempty(changed) || return "Revise changed a top-level binding in " * join(sort!(unique!(changed)), ", ")
+    catch problem
+        return "Revise or binding scan failed: " * sprint(showerror, problem, catch_backtrace())
+    end
     # Revise deletes the methods of a file deleted or no longer included. KernelAbstractions' `@kernel` guards its
     # launch methods with `if !@isdefined(name)`, so the file coming back would not restore them.
     dropped_files = setdiff(sources, filter(isfile, loaded_sources(tree)))
