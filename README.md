@@ -82,8 +82,9 @@ Run the commands from the root of a boxrun job directory. `bin/warmd` lists the 
 ## Tests
 
 ```sh
-uv run --no-project --with pytest --with hypothesis python -m pytest -q test/test_warmd.py
+uv run --no-project --with pytest --with pytest-xdist --with hypothesis python -m pytest -q -n auto test/test_warmd.py
 julia --project=test -t2 test/runtests.jl
 ```
 
 Set `WARMD_JULIA_TESTS=1` to run the client tests that start Julia daemons. Run them inside a boxrun job.
+Each pytest worker starts its own daemons in its own state directories. Run the Julia tests beside pytest; they use 2 threads.

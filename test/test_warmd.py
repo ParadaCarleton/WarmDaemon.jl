@@ -885,6 +885,9 @@ def live() -> Iterator[tuple[Path, Path]]:
         with open(state / "loop.log", "w") as log:
             loop = subprocess.Popen(RESTART_LOOP, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         try:
+            # The first run loads the tree and prints the load, so each test meets a loaded daemon on any pytest-xdist worker.
+            loaded = live_client((state, repo), "run", "args.jl")
+            assert loaded.returncode == 0, loaded.stdout + loaded.stderr
             yield state, repo
         finally:
             os.killpg(loop.pid, signal.SIGKILL)

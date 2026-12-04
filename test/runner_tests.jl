@@ -163,13 +163,12 @@ end
 
 @testset "a run that compiles milliseconds is warm, though compile is most of its item seconds" begin
     # Regression: a toy suite's rerun compiled 4 ms, 12% of its item seconds, so its CPU-use gate failed every time.
+    # One method: five compiled for over 0.1 s on box-b beside eight pytest workers.
     source = """
-    @testitem "defines five methods" tags = [:alone] begin
-        for _ in 1:5
-            name = gensym(:short)
-            Core.eval(Main, :(\$name(x) = sum(abs2, x) + length(string(x))))
-            @test Base.invokelatest(getfield(Main, name), [1.0, 2.0]) > 0
-        end
+    @testitem "defines one method" tags = [:alone] begin
+        name = gensym(:short)
+        Core.eval(Main, :(\$name(x) = sum(abs2, x) + length(string(x))))
+        @test Base.invokelatest(getfield(Main, name), [1.0, 2.0]) > 0
     end
     """
     outcome, printed = run_items(source; path = joinpath(mktempdir(), "short_tests.jl"))
