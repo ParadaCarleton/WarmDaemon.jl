@@ -27,6 +27,10 @@ const DURATIONS = Dict{String, Float64}()
 const COLD_COMPILE_SHARE = 0.1
 """A run is cold only above this many compile seconds: each run compiles milliseconds, a share of short items' seconds."""
 const COLD_COMPILE_SECONDS = 0.1
+"""The client fails a run after this many silent seconds, times the longest recorded item: a hung item prints nothing."""
+const STALL_FACTOR = 3
+"""The least stall bound in seconds: a cold item compiles for about 10 min on one thread."""
+const STALL_FLOOR_SECONDS = 900
 const HOISTED_HEADS = (:using, :import, :struct, :abstract, :primitive, :macro, :module)
 
 """The function name of method signature `target` (a symbol, or an `Expr` for a qualified name), or `nothing`."""
@@ -318,6 +322,9 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     sort!(items; by = item -> -get(DURATIONS, item.name, Inf))
     prepared = [prepare(item, setups) for item in items]
     reasons = ["skip = $(each.item.skip)" for each in prepared if each.skipped]
+    known = [DURATIONS[item.name] for item in items if haskey(DURATIONS, item.name)]
+    # The client reads this line and fails the run after that many seconds without output (`bin/warmd` `stream`).
+    isempty(known) || println("WARMD-STALL-BOUND $(round(Int, max(STALL_FLOOR_SECONDS, STALL_FACTOR * maximum(known))))")
     foreach(reason -> println("WARMD-SKIP $(count(==(reason), reasons)) of $(length(items)) items: $reason"), unique(reasons))
     kind(gpu::Bool, alone::Bool)::Vector{Prepared} = filter(each -> on_gpu(each.item) == gpu && runs_alone(each.item, setups) == alone, prepared)
     progress = Progress(DefaultTestSet(SETTINGS[].package_name), Ref(0), length(items), ReentrantLock())

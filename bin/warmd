@@ -13,7 +13,7 @@ the tree's system image changed, and streams the run's output. Runs and suites w
 scripts and test files load from the daemon's tree. The first run after a start precompiles and loads the tree, then compiles
 what it calls; later runs reuse it. A start runs on the system image in STATE/NAME/image (sysimage.so, stamp.toml) when
 its stamp names the tree's files as they are and the daemon's Julia build; README.md says how a repository installs one.
-Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 70 daemon lost; 73 wait timed out; 74 no state directory; 76 daemon busy;
+Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 70 daemon lost; 73 wait timed out; 74 no state directory; 75 the run hung (no output past its stall bound); 76 daemon busy;
 77 the daemon needed a cold restart twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start or to load the tree.
 """
 import contextlib
@@ -21,6 +21,7 @@ import fcntl
 import hashlib
 import os
 import re
+import signal
 import socket
 import subprocess
 import sys
@@ -39,6 +40,8 @@ SKIPPED_ENV = {"JULIA_LOAD_PATH", "JULIA_PROJECT", "JULIA_DEPOT_PATH", "PWD", "O
 ACK_MARK, REVISE_MARK = b"\x1eWARMD-ACK\n", b"\x1eWARMD-REVISE\n"
 END = b"DaemonMode::end_"
 FINAL_TOKEN = re.compile(rb"DaemonMode::end_(ok|er)(?::(-?\d+))?\n")
+# The suite runner prints the seconds of silence after which the run counts as hung (`runner.jl` `run_suite`).
+STALL_LINE = re.compile(rb"^WARMD-STALL-BOUND (\d+)$", re.MULTILINE)
 TOKEN_TAIL = re.compile(rb"(?:o|ok\n?|e|er(?::-?\d*)?\n?)?")
 NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*")
 
@@ -326,7 +329,8 @@ def token_start(held: bytes) -> int:
 
 def stream(sock: socket.socket) -> int | str:
     """Copy the run's output to stdout; return its exit code, or why the reply ended without one. "GONE": the connection
-    ended before the daemon acknowledged the run, so the run never started."""
+    ended before the daemon acknowledged the run, so the run never started. "STALL": no output came for the seconds of the
+    last `WARMD-STALL-BOUND` line."""
     sock.settimeout(None)
     reader = sock.makefile("rb", buffering=0)
     try:
@@ -342,14 +346,25 @@ def stream(sock: socket.socket) -> int | str:
             return "REVISE"
         print(first.decode(errors="replace") + rest, end="", file=sys.stderr)
         return "the daemon answered without warmd's mark; its wrapper or DaemonMode differ from this client"
-    held = b""
+    held, line = b"", b""
     with contextlib.suppress(ConnectionResetError):  # a daemon that died mid-run sends no exit code, reported below
-        while chunk := reader.read(65536):
+        while True:
+            try:
+                chunk = reader.read(65536)
+            except TimeoutError:
+                print(f"WARMD-STALL FAILED: no output for {sock.gettimeout():.0f} s; the run hung", flush=True)
+                return "STALL"
+            if not chunk:
+                break
             held += chunk
             cut = token_start(held)
             sys.stdout.buffer.write(held[:cut])
             sys.stdout.buffer.flush()
-            held = held[cut:]
+            # Only whole lines count; the bound arms the timeout of every later read.
+            line, held = line + held[:cut], held[cut:]
+            if bounds := STALL_LINE.findall(line):
+                sock.settimeout(int(bounds[-1]))
+            line = line[line.rfind(b"\n") + 1:]
     if not (token := FINAL_TOKEN.fullmatch(held)):
         sys.stdout.buffer.write(held)
         return "the daemon closed the connection before the exit code"
@@ -390,6 +405,9 @@ def send_run(home: Home, found: Status, kind: str, script: str, args: list[str])
     else:
         with sock:
             outcome = stream(sock)
+    # Closing the connection ends a busy daemon; a hung one may not run that task, so it is killed. Its supervisor restarts it.
+    if outcome == "STALL" and not exited(found.pid, 10):
+        os.kill(found.pid, signal.SIGKILL)
     if outcome == "GONE" and not exited(found.pid, 5):
         return f"the daemon (pid {found.pid}) closed the connection before it took the run, and kept running"
     return outcome
@@ -426,6 +444,9 @@ def run(kind: str, script: str, args: list[str]) -> int:
     lock.close()
     if isinstance(outcome, int):
         return outcome
+    if outcome == "STALL":
+        print(f"warmd: the run hung; the daemon (pid {found.pid}) was ended for a restart", file=sys.stderr)
+        return 75
     print(f"warmd: {RETRIED[outcome] + ' twice' if outcome in RETRIED else outcome}", file=sys.stderr)
     return 77 if outcome == "REVISE" else 70
 

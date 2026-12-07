@@ -89,6 +89,16 @@ end
     @test all(W.DURATIONS[name] != 9.0 for name in names)
 end
 
+@testset "the runner prints a stall bound from recorded durations only" begin
+    _, unknown = run_items("@testitem \"stall never ran\" begin\n    @test true\nend\n")
+    @test !occursin("WARMD-STALL-BOUND", unknown)
+    W.DURATIONS["stall slow"] = 400.0
+    _, printed = run_items("@testitem \"stall slow\" begin\n    @test true\nend\n")
+    @test occursin("WARMD-STALL-BOUND $(W.STALL_FACTOR * 400)\n", printed)
+    _, floored = run_items("@testitem \"stall slow\" begin\n    @test true\nend\n")  # its last run took milliseconds
+    @test occursin("WARMD-STALL-BOUND $(W.STALL_FLOOR_SECONDS)\n", floored)
+end
+
 @testset "the runner runs items alone that read or change process state" begin
     bodies = ["@test (@allocated sum(1:3)) == 0", "using LinearAlgebra\n    BLAS.set_num_threads(1)", "ENV[\"X\"] = \"1\"", "@test sum(1:3) == 6"]
     source = join("@testitem \"item $index\" begin\n    $body\nend\n" for (index, body) in enumerate(bodies)) *

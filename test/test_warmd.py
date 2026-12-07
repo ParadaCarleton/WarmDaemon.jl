@@ -1292,3 +1292,41 @@ def test_the_darwin_branches_of_the_memory_and_cpu_readings(monkeypatch: pytest.
     assert warmd.total_memory() == warmd.memory_budget() == 17179869184
     monkeypatch.delattr(warmd.os, "sched_getaffinity")
     assert warmd.usable_cpus() == os.cpu_count()
+
+
+def stalled_reply(sock: socket.socket, lines: list[bytes], gap: float, end: bool) -> None:
+    """A daemon side that sends the ACK, then `lines` `gap` seconds apart; then, if `end`, the end token and a close, as
+    DaemonMode ends a reply. Without `end` the connection stays open, as a hung run leaves it."""
+    sock.sendall(warmd.ACK_MARK)
+    for each in lines:
+        time.sleep(gap)
+        sock.sendall(each)
+    if end:
+        sock.sendall(b"DaemonMode::end_ok\n")
+        sock.close()
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_a_run_silent_past_its_stall_bound_stalls(capfd: pytest.CaptureFixture[str], split: bool) -> None:
+    """Regression: a Julia inference deadlock hung suites for hours with the client waiting."""
+    daemon, client_side = socket.socketpair()
+    bound = [b"WARMD-STALL-B", b"OUND 1\n"] if split else [b"WARMD-STALL-BOUND 1\n"]
+    threading.Thread(target=stalled_reply, args=(daemon, [b"before\n", *bound], 0.0, False), daemon=True).start()
+    started = time.monotonic()
+    assert warmd.stream(client_side) == "STALL"
+    assert 1 <= time.monotonic() - started < 5
+    assert "WARMD-STALL FAILED: no output for 1 s" in capfd.readouterr().out
+    daemon.close()
+
+
+def test_output_within_the_stall_bound_keeps_the_run_going() -> None:
+    daemon, client_side = socket.socketpair()
+    lines = [b"WARMD-STALL-BOUND 1\n", *[b"DONE item\n"] * 4]
+    threading.Thread(target=stalled_reply, args=(daemon, lines, 0.6, True), daemon=True).start()
+    assert warmd.stream(client_side) == 0
+
+
+def test_a_run_without_a_stall_bound_waits() -> None:
+    daemon, client_side = socket.socketpair()
+    threading.Thread(target=stalled_reply, args=(daemon, [b"out\n"], 1.5, True), daemon=True).start()
+    assert warmd.stream(client_side) == 0
