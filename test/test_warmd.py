@@ -1209,6 +1209,7 @@ def test_a_live_suite_restarts_cold_when_a_cached_setup_names_a_redefined_type(l
     source.write_text(source.read_text().replace("    x::Int\nend", "    x::Int\n    y::Int\nend\nPoint(x::Int) = Point(x, 0)").replace("abs(point.x)", "abs(point.x) + abs(point.y)"))
     second = live_client(live, "test")
     assert first.returncode == 0 and "WARMD-SKIP 1 of 3 items: skip = " in first.stdout, first.stdout + first.stderr
+    assert "WARMD-GC pause " in first.stdout and "GiB" in first.stdout, first.stdout
     assert second.returncode == 0 and "Revise left stale types" in second.stderr and "Points.ORIGIN" in second.stderr, second.stdout + second.stderr
     assert daemon_pid(state) != pid, "the daemon kept the stale setup"
 
