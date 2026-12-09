@@ -401,25 +401,17 @@ def test_the_client_syncs_only_after_the_daemon_releases_the_sync_lock(state: Pa
     assert not synced_while_held and waiting.returncode == 0 and (state / "toy" / "tree" / SCRIPT).exists(), stderr
 
 
-def test_the_client_restarts_a_daemon_whose_hashed_files_changed(state: Path, tmp_path: Path) -> None:
-    repo = make_repo(tmp_path)
-    requests: list[list[str]] = []
-    server = serve(state, 6, "0" * 40, requests)
-    done = client(state, repo, "test", OMP_NUM_THREADS="6")
-    server.close()
-    # The fake never restarts, so the client times out waiting for a new daemon.
-    assert done.returncode == 73 and requests and all(request == ["STOP"] for request in requests) and "hashed file changed" in done.stderr, done.stderr
-
-
-def test_the_client_restarts_a_daemon_of_another_installed_warmd(state: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("differs", ["hash", "code_hash", "image"])
+def test_the_client_uses_a_running_daemon_that_differs(state: Path, tmp_path: Path, differs: str) -> None:
+    """Regression: a changed hashed file, installed warmd or system image restarted the daemon cold."""
     repo = make_repo(tmp_path)
     requests: list[list[str]] = []
     server = serve(state, 6, repo_hash(repo), requests)
     status = state / "toy" / "status"
-    status.write_text(re.sub(r'code_hash = "\w+"', 'code_hash = "old"', status.read_text()))
+    status.write_text(re.sub(rf'^{differs} = "\w+"', f'{differs} = "old"', status.read_text(), flags=re.M))
     done = client(state, repo, "test", OMP_NUM_THREADS="6")
     server.close()
-    assert done.returncode == 73 and requests[0] == ["STOP"] and "installed warmd changed" in done.stderr, done.stderr
+    assert done.returncode == 0 and len(requests) == 1 and requests != [["STOP"]], done.stderr
 
 
 @pytest.mark.parametrize("name", ["Manifest.toml", "Manifest-v1.14.toml"])
@@ -430,14 +422,6 @@ def test_the_code_hash_covers_every_manifest(tmp_path: Path, name: str) -> None:
     assert warmd.code_hash(tmp_path) != before
 
 
-def test_the_client_restarts_a_daemon_on_another_image_of_the_tree(state: Path, tmp_path: Path) -> None:
-    repo = make_repo(tmp_path)
-    requests: list[list[str]] = []
-    server = serve(state, 6, repo_hash(repo), requests)
-    install(state, stamp_for(repo))
-    done = client(state, repo, "test", OMP_NUM_THREADS="6")
-    server.close()
-    assert done.returncode == 73 and requests[0] == ["STOP"] and "the tree's system image changed (none -> " in done.stderr, done.stderr
 
 
 def test_the_client_retries_once_after_a_failed_revision_then_gives_up(state: Path, tmp_path: Path) -> None:
@@ -1208,8 +1192,8 @@ def test_a_live_run_leaves_no_environment_behind(live: tuple[Path, Path]) -> Non
 
 
 @JULIA_TESTS
-def test_a_live_suite_restarts_cold_when_a_cached_setup_names_a_redefined_type(live: tuple[Path, Path]) -> None:
-    """Regression: a cached setup kept the old struct, so its item failed until a cold restart."""
+def test_a_live_suite_rebuilds_cached_setups_after_a_redefined_type(live: tuple[Path, Path]) -> None:
+    """Regression: a cached setup kept the old struct."""
     state, repo = live
     first = live_client(live, "test")
     pid = daemon_pid(state)
@@ -1217,8 +1201,8 @@ def test_a_live_suite_restarts_cold_when_a_cached_setup_names_a_redefined_type(l
     source.write_text(source.read_text().replace("    x::Int\nend", "    x::Int\n    y::Int\nend\nPoint(x::Int) = Point(x, 0)").replace("abs(point.x)", "abs(point.x) + abs(point.y)"))
     second = live_client(live, "test")
     assert first.returncode == 0 and "WARMD-SKIP 1 of 3 items: skip = " in first.stdout, first.stdout + first.stderr
-    assert second.returncode == 0 and "Revise left stale types" in second.stderr and "Points.ORIGIN" in second.stderr, second.stdout + second.stderr
-    assert daemon_pid(state) != pid, "the daemon kept the stale setup"
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert daemon_pid(state) == pid, second.stderr
 
 
 @JULIA_TESTS
@@ -1230,19 +1214,32 @@ def test_a_live_run_of_only_skipped_items_fails_and_says_why(live: tuple[Path, P
     assert on_gpu.returncode == 0, on_gpu.stdout + on_gpu.stderr
 
 
-@JULIA_TESTS
-def test_a_live_daemon_restarts_for_a_hashed_file(live: tuple[Path, Path]) -> None:
-    state, repo = live
-    pid = daemon_pid(state)
-    project = repo / "Toy" / "test" / "Project.toml"
-    project.write_text(project.read_text() + "\n")
-    done = live_client(live, "run", "args.jl")
-    assert done.returncode == 0 and "a hashed file changed" in done.stderr, done.stdout + done.stderr
-    assert daemon_pid(state) != pid
+DEP_UUID = "0c9d6a1e-8b2f-4f57-9f6e-5a4b3c2d1e0f"
 
 
 @JULIA_TESTS
-def test_a_live_daemon_restarts_for_a_changed_constant_and_keeps_function_edits_warm(tmp_path: Path) -> None:
+def test_a_live_daemon_moves_to_a_new_dependency_version_without_restarting(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    dependency = {f"Dep{n}/Project.toml": f'name = "Dep"\nuuid = "{DEP_UUID}"\nversion = "{n}.0.0"\n' for n in (1, 2)}
+    dependency |= {f"Dep{n}/src/Dep.jl": f"module Dep\nanswer() = {n}\nend\n" for n in (1, 2)}
+    manifest = 'manifest_format = "2.0"\n\n[[deps.Dep]]\npath = "../Dep1"\nuuid = "' + DEP_UUID + '"\nversion = "1.0.0"\n'
+    files = {**LIVE_FILES, **dependency, "Toy/Project.toml": LIVE_FILES["Toy/Project.toml"] + f'\n[deps]\nDep = "{DEP_UUID}"\n',
+             "Toy/Manifest.toml": manifest, "Toy/src/Toy.jl": LIVE_FILES["Toy/src/Toy.jl"].replace("module Toy\n", "module Toy\nusing Dep\n"),
+             "dep.jl": 'using Toy\nprintln("DEP ", Toy.Dep.answer())\n'}
+    config = LIVE_CONFIG.replace('"Toy/Project.toml"', '"Toy/Project.toml", "Toy/Manifest.toml"')
+    assert config != LIVE_CONFIG
+    with own_daemon(repo, files, config) as state:
+        first = live_client((state, repo), "run", "dep.jl")
+        assert first.returncode == 0 and "DEP 1" in first.stdout, first.stdout + first.stderr
+        pid = daemon_pid(state)
+        (repo / "Toy" / "Manifest.toml").write_text(manifest.replace("Dep1", "Dep2").replace('"1.0.0"', '"2.0.0"'))
+        second = live_client((state, repo), "run", "dep.jl")
+        assert second.returncode == 0 and "DEP 2" in second.stdout, second.stdout + second.stderr
+        assert daemon_pid(state) == pid, second.stderr
+
+
+@JULIA_TESTS
+def test_a_live_daemon_applies_a_changed_constant_and_function(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     source_name = "Toy/src/Toy.jl"
     source = "module Toy\nconst WIDTH = 32\nconst BLOCKS = WIDTH * 2\nanswer() = 1\nend\n"
@@ -1256,9 +1253,7 @@ def test_a_live_daemon_restarts_for_a_changed_constant_and_keeps_function_edits_
         (repo / source_name).write_text(source.replace("WIDTH = 32", "WIDTH = 64"))
         revised = live_client(live, "run", "bindings.jl")
         assert revised.returncode == 0 and "BINDINGS 64 128 1" in revised.stdout, revised.stdout + revised.stderr
-        assert "Revise changed a top-level binding" in revised.stderr and "; restarting the daemon" in revised.stderr, revised.stderr
-        assert daemon_pid(state) != pid
-        pid = daemon_pid(state)
+        assert daemon_pid(state) == pid, revised.stderr
         (repo / source_name).write_text(source.replace("WIDTH = 32", "WIDTH = 64").replace("answer() = 1", "answer() = 2"))
         warm = live_client(live, "run", "bindings.jl")
         assert warm.returncode == 0 and "BINDINGS 64 128 2" in warm.stdout, warm.stdout + warm.stderr
@@ -1266,19 +1261,19 @@ def test_a_live_daemon_restarts_for_a_changed_constant_and_keeps_function_edits_
 
 
 @JULIA_TESTS
-def test_a_live_daemon_restarts_after_edits_revise_cannot_apply(live: tuple[Path, Path]) -> None:
-    """A syntax error fails the revision, then the next daemon's load; the fixed file serves again."""
+def test_a_live_daemon_fails_a_run_revise_cannot_apply_and_stays(live: tuple[Path, Path]) -> None:
     state, repo = live
     source = repo / "Toy" / "src" / "Toy.jl"
     good = source.read_text()
+    pid = daemon_pid(state)
     source.write_text(good + "norm2(point::Point) = (\n")
     try:
         broken = live_client(live, "run", "args.jl")
     finally:
         source.write_text(good)  # later tests share the daemon
-    assert broken.returncode == 79 and "the daemon needs a cold restart" in broken.stderr and "failed to precompile" in broken.stdout, broken.stdout + broken.stderr
+    assert broken.returncode == 1 and "Revise failed" in broken.stdout + broken.stderr, broken.stdout + broken.stderr
     fixed = live_client(live, "run", "args.jl")
-    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+    assert fixed.returncode == 0 and daemon_pid(state) == pid, fixed.stdout + fixed.stderr
 
 
 @JULIA_TESTS

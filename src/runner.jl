@@ -174,10 +174,11 @@ function build_item!(mod::Module, item::Item)::Nothing
     return nothing
 end
 
-"""The setup and item modules the runner keeps between runs."""
-function cached_modules()::Vector{Module}
-    setups = [getglobal(Main, name) for name in keys(SETUP_HASHES) if isdefinedglobal(Main, name)]
-    return vcat(setups, collect(values(MODULES)))
+"""Drop every cached setup and item module, so the next run builds them against the current code."""
+function forget_setups!()::Nothing
+    empty!(SETUP_HASHES)
+    empty!(MODULES)
+    return nothing
 end
 
 """Where `skip` expressions run. One module for every item: each new module binding raises the world age, which makes AD recompile its rules."""

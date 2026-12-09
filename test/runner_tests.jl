@@ -340,24 +340,6 @@ struct Point
 end
 end
 
-@testset "the stale-type scan finds a cached setup that names a replaced type" begin
-    # Revise tracks the tree's packages but not the runner's cached modules, which keep the old type.
-    source = "@testsetup module CacheSetup\nconst ORIGIN = Main.CacheToy.Point(0)\nend\n" *
-             "@testitem \"reads a cached point\" setup = [CacheSetup] begin\n    @test CacheSetup.ORIGIN.x == 0\nend\n"
-    path = joinpath(mktempdir(), "cache_tests.jl")
-    @test first(run_items(source; path)).passed
-    @test isempty(Base.invokelatest(W.stale_references, W.cached_modules()))
-    Core.eval(CacheToy, :(struct Point
-        x::Int
-        y::Int
-    end))
-    Core.eval(CacheToy, :(Point(x::Int) = Point(x, 0)))
-    @test any(contains("binding Main.CacheSetup.ORIGIN"), Base.invokelatest(W.stale_references, W.cached_modules()))
-    # A changed setup builds again; later tests scan the cache.
-    @test first(run_items(replace(source, "Point(0)" => "Point(0, 0)"); path)).passed
-    @test isempty(Base.invokelatest(W.stale_references, W.cached_modules()))
-end
-
 """Run the script suite of `source` in a fresh module; return the exit code and the output."""
 function run_script(source::String)::Tuple{Int, String}
     entry = joinpath(mktempdir(), "runtests.jl")

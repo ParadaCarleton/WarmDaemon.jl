@@ -4,6 +4,7 @@ function load_gate_package(tree::String, name::String, contents::String = "modul
     write(joinpath(tree, name, "Project.toml"), "name = \"$name\"\nuuid = \"$(Base.UUID(rand(UInt128)))\"\nversion = \"0.1.0\"\n")
     source = joinpath(tree, name, "src", "$name.jl")
     write(source, contents)
+    write(joinpath(tree, "warmd.toml"), "hashed = []\n")
     tree in LOAD_PATH || push!(LOAD_PATH, tree)
     return source, Base.require(Main, Symbol(name))
 end
@@ -24,19 +25,6 @@ end
     @test W.file_stamp(path * ".missing") == (0, 0.0, 0)
 end
 
-@testset "source binding snapshots ignore function edits and preserve module names" begin
-    path = joinpath(mktempdir(), "bindings.jl")
-    text(number, answer) = "module Outer\nmodule Inner\nconst WIDTH = $number\nanswer() = $answer\nend\nend\n"
-    write(path, text(32, 1))
-    baseline = W.source_bindings(path)
-    write(path, text(32, 2))
-    @test W.source_bindings(path) == baseline
-    write(path, text(64, 2))
-    @test W.source_bindings(path) != baseline
-    write(path, replace(text(32, 1), "module Inner" => "module Other"))
-    @test W.source_bindings(path) != baseline
-end
-
 @testset "the gate applies an edit that Revise's file watcher has not queued" begin
     # Regression: the gate slept 0.5 s and hoped the watcher had queued the sync's edits by then.
     tree = mktempdir()
@@ -45,7 +33,7 @@ end
     # The watcher queues under Revise's lock, so holding it leaves the edit to the gate alone.
     restart = @lock W.Revise.revise_lock begin
         replace_file(source, "module GateEdit\nanswer() = 2\nend\n")
-        W.revise_gate(tree)
+        W.apply_edits(tree)
     end
     @test restart === nothing
     @test Base.invokelatest(gate_module.answer) == 2
@@ -67,31 +55,6 @@ end
     W.Revise.revise(; throw = true)
 end
 
-@testset "the gate's log records go to the journal, so the reply starts with warmd's mark" begin
-    # Regression: Revise's warning for a dropped include reached the client before WARMD-REVISE, so the client failed.
-    tree = mktempdir()
-    mkpath(joinpath(tree, "GateDrop", "src"))
-    write(joinpath(tree, "GateDrop", "Project.toml"), "name = \"GateDrop\"\nuuid = \"$(Base.UUID(rand(UInt128)))\"\nversion = \"0.1.0\"\n")
-    source = joinpath(tree, "GateDrop", "src", "GateDrop.jl")
-    write(joinpath(tree, "GateDrop", "src", "extra.jl"), "extra() = 1\n")
-    write(source, "module GateDrop\ninclude(\"extra.jl\")\nend\n")
-    tree in LOAD_PATH || push!(LOAD_PATH, tree)
-    Base.require(Main, :GateDrop)
-    W.record_stamps!(tree)
-    journal, saved = IOBuffer(), W.JOURNAL[]
-    W.JOURNAL[] = journal
-    restart = try
-        @test_logs @lock W.Revise.revise_lock begin
-            replace_file(source, "module GateDrop\nend\n")
-            W.revise_gate(tree)
-        end
-    finally
-        W.JOURNAL[] = saved
-    end
-    @test startswith(restart, "Source files left the package")
-    @test occursin("no longer `include`d", String(take!(journal)))
-end
-
 @testset "the gate revises a package that loaded after its stamps were recorded" begin
     # A run may load a tree package the start did not; its files have no stamp until the next gate.
     tree = mktempdir()
@@ -100,61 +63,47 @@ end
     source, late_module = load_gate_package(tree, "GateLate")
     restart = @lock W.Revise.revise_lock begin
         replace_file(source, "module GateLate\nanswer() = 3\nend\n")
-        W.revise_gate(tree)
+        W.apply_edits(tree)
     end
     @test restart === nothing
     @test Base.invokelatest(late_module.answer) == 3
 end
 
-@testset "the gate restarts when Revise rebinds a type alias" begin
-    # Regression: a changed `NamedTuple` alias left methods with the old type, and every call threw a MethodError.
+@testset "an edit to a struct and a constant applies in the running session" begin
     tree = mktempdir()
-    source, _ = load_gate_package(tree, "GateAlias")
-    text(fields) = "module GateAlias\nconst Readings{T} = NamedTuple{$fields, Tuple{T, T}}\nread(x::Readings) = x.a\nanswer() = 1\nend\n"
-    replace_file(source, text("(:a, :b)"))
+    text(fields, width) = "module GateTypes\nconst WIDTH = $width\nconst BLOCKS = WIDTH * 2\nstruct Point\n$fields\nend\nend\n"
+    source, gate_module = load_gate_package(tree, "GateTypes", text("x::Int", 32))
     W.record_stamps!(tree)
-    @lock W.Revise.revise_lock W.revise_gate(tree)
-    unchanged = @lock W.Revise.revise_lock begin
-        replace_file(source, replace(text("(:a, :b)"), "answer() = 1" => "answer() = 2"))
-        W.revise_gate(tree)
+    problem = @lock W.Revise.revise_lock begin
+        replace_file(source, text("x::Int\ny::Int", 64))
+        W.apply_edits(tree)
     end
-    @test unchanged === nothing
-    restart = @lock W.Revise.revise_lock begin
-        replace_file(source, text("(:a, :c)"))
-        W.revise_gate(tree)
-    end
-    @test startswith(restart, "Revise changed a top-level binding") && occursin("GateAlias.jl", restart)
+    @test problem === nothing
+    @test Base.invokelatest(() -> (gate_module.BLOCKS, fieldnames(gate_module.Point))) == (128, (:x, :y))
 end
 
-@testset "the gate restarts for changed global bindings" begin
+@testset "an edit Revise cannot apply fails the run and applies once fixed" begin
     tree = mktempdir()
-    text(number, global_number) = "module GateBindings\nconst WIDTH = $number\nconst BLOCKS = WIDTH * 2\nglobal count = $global_number\nanswer() = WIDTH\nend\n"
-    source, _ = load_gate_package(tree, "GateBindings", text(32, 1))
+    source, gate_module = load_gate_package(tree, "GateBroken")
     W.record_stamps!(tree)
-    restart = @lock W.Revise.revise_lock begin
-        replace_file(source, text(64, 1))
-        W.revise_gate(tree)
+    broken = @lock W.Revise.revise_lock begin
+        replace_file(source, "module GateBroken\nanswer( = 2\nend\n")
+        W.apply_edits(tree)
     end
-    @test startswith(restart, "Revise changed a top-level binding")
-    restart = @lock W.Revise.revise_lock begin
-        replace_file(source, text(64, 2))
-        W.revise_gate(tree)
-    end
-    @test startswith(restart, "Revise changed a top-level binding")
+    @test startswith(broken, "Revise failed:")
+    replace_file(source, "module GateBroken\nanswer() = 3\nend\n")
+    @test W.apply_edits(tree) === nothing
+    @test Base.invokelatest(gate_module.answer) == 3
 end
 
-@testset "a device probe's problem restarts the daemon before the Revise gate runs" begin
+@testset "a device probe reports its problem" begin
     # Regression: a daemon whose CUDA context held a sticky error (code 999) failed the next job at its first CUDA call.
-    tree = mktempdir()  # no package, so the Revise gate's own reason marks a run that reached it
-    gate_reason = W.revise_gate(tree)
-    @test startswith(gate_reason, "Revise tracks no package file")
-    @test W.restart_reason(tree, Function[() -> nothing, () -> "context broken"]) == "context broken"
-    @test W.restart_reason(tree, Function[() -> nothing]) == gate_reason
-    @test W.restart_reason(tree, Function[]) == gate_reason
-    thrown = W.restart_reason(tree, Function[() -> error("probe exploded")])
+    @test W.device_problem(Function[() -> nothing, () -> "context broken"]) == "context broken"
+    @test W.device_problem(Function[() -> nothing]) === nothing
+    thrown = W.device_problem(Function[() -> error("probe exploded")])
     @test startswith(thrown, "A device probe threw:\n") && occursin("probe exploded", thrown)
     # A probe must answer a reason or `nothing`; any other answer is a broken probe, reported as such.
-    @test startswith(W.restart_reason(tree, Function[() -> 1]), "A device probe threw:\nTypeError")
+    @test startswith(W.device_problem(Function[() -> 1]), "A device probe threw:\nTypeError")
     # Without CUDACore loaded, the core registers no probe.
     @test isempty(W.DEVICE_PROBES)
 end

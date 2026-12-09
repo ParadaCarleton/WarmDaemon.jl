@@ -8,8 +8,8 @@
                                  with WARMD_SUPERVISED=1; a start without it, or beside a running daemon NAME, fails
 
 Call `run`, `test` and `stop` from the root of a boxrun job directory that holds a warmd.toml. The client copies
-the files that `.boxrun-files` lists into the daemon's tree, restarts the daemon when a hashed file, the installed warmd or
-the tree's system image changed, and streams the run's output. Runs and suites work in the job directory, so a relative output path lands there;
+the files that `.boxrun-files` lists into the daemon's tree and streams the run's output. A running daemon installs
+changed Project and Manifest files itself. Runs and suites work in the job directory, so a relative output path lands there;
 scripts and test files load from the daemon's tree. The first run after a start precompiles and loads the tree, then compiles
 what it calls; later runs reuse it. A start runs on the system image in STATE/NAME/image (sysimage.so, stamp.toml) when
 its stamp names the tree's files as they are and the daemon's Julia build; README.md says how a repository installs one.
@@ -209,35 +209,13 @@ def send_stop(home: Home) -> None:
         sock.makefile("rb").readline()
 
 
-def restart(home: Home, reason: str) -> None:
-    """Stop the daemon at `home` so its supervisor starts a new one."""
-    print(f"warmd: {reason}; restarting the daemon", file=sys.stderr, flush=True)
-    try:
-        send_stop(home)
-    except OSError:
-        pass  # it exited already
-
-
-def mismatch(found: Status, want_hash: str, want_image: str) -> str:
-    """Why the daemon `found` cannot serve the tree with hash `want_hash` and image identity `want_image`, or ""."""
-    if found.code_hash != code_hash():
-        return "the installed warmd changed"
-    if found.hash != want_hash:
-        return f"a hashed file changed ({found.hash[:8]} -> {want_hash[:8]})"
-    return f"the tree's system image changed ({found.image[:8]} -> {want_image[:8]})" if found.image != want_image else ""
-
-
-def wait_for_daemon(home: Home, want_hash: str, want_image: str, not_pid: int | None = None) -> Status:
-    """Wait until a daemon (other than `not_pid`) serves `want_hash` and `want_image` with this warmd; restart one that
-    serves another."""
+def wait_for_daemon(home: Home, not_pid: int | None = None) -> Status:
+    """Wait until a daemon (other than `not_pid`) serves. A running daemon follows the tree itself."""
     deadline, announced, since = time.monotonic() + WAIT_SECONDS, time.monotonic(), time.time()
     while time.monotonic() < deadline:
         found = read_status(home)
         if found and found.pid != not_pid:
-            if not (reason := mismatch(found, want_hash, want_image)):
-                return found
-            restart(home, reason)
-            not_pid = found.pid
+            return found
         if not found and (fault := start_fault(home, since)):
             die(f"the daemon failed to start (its restart repeats this until fixed): {fault}", 79)
         if time.monotonic() - announced > 60:
@@ -432,15 +410,14 @@ def run(kind: str, script: str, args: list[str]) -> int:
     home.tree.mkdir(exist_ok=True)
     with take_lock(home.sync_lock, "the daemon's start"):
         sync_tree(home.tree, files)
-    want, image = tree_hash(home.tree, config), find_image(home, home.tree).identity
-    found = wait_for_daemon(home, want, image)
+    found = wait_for_daemon(home)
     require_matching_threads(found.threads)
     retried: set[str] = set()
     while (outcome := send_run(home, found, kind, script, args)) in RETRIED and outcome not in retried:
         retried.add(outcome)
         # The daemon exits after its REVISE reply, or was exiting when the run came; its supervisor starts the next.
         print(f"warmd: {RETRIED[outcome]}; waiting for the next daemon", file=sys.stderr, flush=True)
-        found = wait_for_daemon(home, want, image, not_pid=found.pid)
+        found = wait_for_daemon(home, not_pid=found.pid)
     lock.close()
     if isinstance(outcome, int):
         return outcome
