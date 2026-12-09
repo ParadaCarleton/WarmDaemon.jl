@@ -313,6 +313,7 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     # Measure from discovery on: the serial build counts against the CPU-use gate.
     Base.cumulative_compile_timing(true)
     compile_start, wall_start, cpu_start = Base.cumulative_compile_time_ns()[1], time(), process_cpu_seconds()
+    gc_start, allocated_start = Base.gc_time_ns(), Base.gc_bytes()
     found, _ = discover(files)
     isempty(found) && error("no @testitem in $(join(files, ", "))")
     _, setups = discover(setup_files)
@@ -357,6 +358,8 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     gpu = count(each -> on_gpu(each.item), prepared)
     println("WARMD-SUITE wall $(round(wall; digits = 1)) s, item-s $(round(item_seconds; digits = 1)), compile $(round(compile_seconds; digits = 1)) s, $(length(alone)) of $(length(items)) items alone, $gpu on the GPU")
     println("WARMD-CPU use $(round(cpu_use; digits = 3)): $(round(cpu_seconds; digits = 1)) cpu-s over $(round(cpu_wall; digits = 1)) s on $(Threads.nthreads()) threads, $(warm ? "warm" : "cold") run: compile $(round(100 * compile_seconds / item_seconds; digits = 1))% of item-s (cold above $(round(Int, 100 * COLD_COMPILE_SHARE))%)")
+    gc_seconds = (Base.gc_time_ns() - gc_start) / 1.0e9
+    println("WARMD-GC pause $(round(gc_seconds; digits = 1)) s of wall $(round(wall; digits = 1)) s ($(round(100 * gc_seconds / wall; digits = 1))%), allocated $(round((Base.gc_bytes() - allocated_start) / 2^30; digits = 1)) GiB")
     println("WARMD-MEM daemon peak RSS $(round(Sys.maxrss() / 2^30; digits = 1)) GiB")
     return (; passed, cpu_use, warm)
 end
