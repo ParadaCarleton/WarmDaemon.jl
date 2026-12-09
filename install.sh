@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
-# usage: install.sh BOX REPO [THREADS]   (BOX is box-a, box-mac, box-b or laptop; REPO is a jj workspace with a warmd.toml;
-# THREADS is the CPUs of the box's boxrun jobs, which a Mac needs: it has no affinity to read them from)
-# Run it on the local machine: it uses bash 4's coproc.
+# usage: install.sh BOX REPO [THREADS]   (BOX is an ssh host or localhost; REPO is a jj workspace with a warmd.toml;
+# THREADS is the daemon's thread count, which a Mac needs: it has no affinity to read it from)
+# Needs bash 4's coproc on this machine.
 # Install warmd on BOX and restart the daemon of REPO there. Copies the tracked files of this checkout to
 # BOX:~/.local/share/warmd, and those of REPO to the daemon's tree, so the daemon never starts on a tree that lacks a
-# hashed file. Systemd boxes get the user unit warmd@NAME, enabled and restarted; the local machine's runs in background.slice
-# under MemoryHigh=18G. Other boxes (box-b) get a new shell loop over `warmd daemon NAME`. Refuses while a client holds the daemon's lock.
+# hashed file. Systemd boxes get the user unit warmd@NAME, enabled and restarted; put limits such as MemoryHigh in a
+# drop-in under ~/.config/systemd/user/warmd@.service.d. Other boxes get a shell loop over `warmd daemon NAME`.
+# Refuses while a client holds the daemon's lock.
 # Refuses unless this checkout's files equal main's and main equals GitHub's, and prints the main commit it installs.
 set -euo pipefail
 box=$1
@@ -26,8 +27,8 @@ echo "install: warmd $installed on $box"
 name=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["name"])' "$repo/warmd.toml")
 code=.local/share/warmd
 state=.local/state/warmd/$name
-run() { if [ "$box" = laptop ]; then bash -c "$1"; else ssh "$box" "$1"; fi; }
-target() { if [ "$box" = laptop ]; then echo "$HOME/$1/"; else echo "$box:$1/"; fi; }
+run() { if [ "$box" = localhost ]; then bash -c "$1"; else ssh "$box" "$1"; fi; }
+target() { if [ "$box" = localhost ]; then echo "$HOME/$1/"; else echo "$box:$1/"; fi; }
 system=$(run 'uname')
 manager=$(run 'systemctl --user is-system-running 2> /dev/null || true')
 unit_box=false
@@ -38,8 +39,8 @@ agent_path='$HOME/.local/share/mise/shims:$HOME/.local/bin:$HOME/.juliaup/bin:/u
 # The agent finds python3 as the daemon's shebang does, by its PATH; the daemon needs tomllib (Python 3.11 or later).
 # Checked before install changes anything.
 ! $mac_box || run "PATH=\"$agent_path\" python3 -c 'import tomllib'" || refuse "$box has no python3 3.11 or later on the agent's PATH (uv python install, then link it in ~/.local/bin)"
-! $mac_box || [[ $threads =~ ^[1-9][0-9]*$ ]] || refuse "$box is a Mac: pass the CPUs of its boxrun jobs as THREADS (install.sh BOX REPO THREADS)"
-# Regression: a shell without the user bus read "offline" on the local machine and started a loop outside the unit's memory cap.
+! $mac_box || [[ $threads =~ ^[1-9][0-9]*$ ]] || refuse "$box is a Mac: pass the daemon's thread count as THREADS (install.sh BOX REPO THREADS)"
+# Regression: a shell without the user bus read "offline" and started a loop outside the unit's memory cap.
 $unit_box || $mac_box || run 'test ! -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/private"' ||
     refuse "$box runs a systemd user manager this shell cannot reach; install from a shell with the user bus"
 # The loops of earlier installs: this home's lock of this daemon, or the Python `warmd loop` of older ones.
@@ -79,7 +80,6 @@ if $mac_box; then
     run "printf '%s\n' '$agent' > ~/Library/LaunchAgents/$label.plist && { launchctl bootout user/\$(id -u)/$label 2> /dev/null; launchctl bootstrap user/\$(id -u) ~/Library/LaunchAgents/$label.plist; }"
 elif $unit_box; then
     unit=$(cat "$here/systemd/warmd@.service")
-    [ "$box" = laptop ] && unit=$(sed 's/^\[Service\]$/[Service]\nSlice=background.slice\nMemoryHigh=18G/' <<<"$unit")
     # A loop left by an earlier install would race the unit for the socket, outside its memory cap.
     run "$end_loops; printf '%s\n' '$unit' > ~/.config/systemd/user/warmd@.service && systemctl --user daemon-reload && systemctl --user enable warmd@$name && systemctl --user restart warmd@$name"
 else

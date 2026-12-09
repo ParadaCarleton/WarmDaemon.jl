@@ -326,7 +326,7 @@ def test_the_daemon_leaves_a_fault_only_for_a_start_that_never_served(state: Pat
 
 
 def test_a_planned_restart_starts_the_next_server_at_once(state: Path, tmp_path: Path) -> None:
-    """Regression: exit 3 waited systemd's 20 s RestartSec before the next start; box-a idled so 45 times in one day."""
+    """Regression: exit 3 waited systemd's 20 s RestartSec before the next start."""
     make_repo(state / "toy" / "tree")
     starts = tmp_path / "starts"
     body = (f'[[ $ARGV == *serve* ]] || exit 0; echo start >> {starts}; touch "$WARMD_STATUS"\n'
@@ -702,7 +702,7 @@ def test_the_stream_keeps_every_output_byte_and_reads_the_code(output: bytes, en
 
 
 def install_fixture(tmp_path: Path, systemd: str = "running") -> tuple[Path, Path, dict[str, str]]:
-    """A warmd checkout, a repository, and stub `jj` and `systemctl` commands for install.sh on the local machine."""
+    """A warmd checkout, a repository, and stub `jj` and `systemctl` commands for install.sh on localhost."""
     code, repo, bins, home = tmp_path / "code", make_repo(tmp_path / "repo"), tmp_path / "bin", tmp_path / "home"
     for path in ("install.sh", "bin/warmd", "systemd/warmd@.service", "launchd/warmd.plist"):
         (code / path).parent.mkdir(parents=True, exist_ok=True)
@@ -727,12 +727,12 @@ def install_fixture(tmp_path: Path, systemd: str = "running") -> tuple[Path, Pat
 
 
 def test_install_refuses_a_user_manager_it_cannot_reach(tmp_path: Path) -> None:
-    """Regression: a shell without the user bus read "offline" on the local machine and started a loop outside the unit's memory cap."""
+    """Regression: a shell without the user bus read "offline" and started a loop outside the unit's memory cap."""
     code, repo, env = install_fixture(tmp_path, systemd="offline")
     (tmp_path / "run" / "systemd").mkdir()
     with socket.socket(socket.AF_UNIX) as manager:
         manager.bind(str(tmp_path / "run" / "systemd" / "private"))
-        done = subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], env=env, capture_output=True, text=True, timeout=30)
+        done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=30)
     assert done.returncode == 1 and "cannot reach" in done.stderr
     assert not (Path(env["HOME"]) / ".local").exists(), "install changed the box before it refused"
 
@@ -742,7 +742,7 @@ def test_install_on_a_unit_box_ends_a_loop_of_an_earlier_install(tmp_path: Path)
     lock = Path(env["HOME"]) / ".local" / "state" / "warmd" / "toy" / "loop.lock"
     (code / "bin" / "warmd").write_text("#!/bin/sh\nexec sleep 600\n")
     try:
-        subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+        subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
         # install starts the loop in the background.
         deadline = time.monotonic() + 10
         while len(loops := subprocess.run(["pgrep", "-f", f"^flock -n {lock} "], capture_output=True, text=True).stdout.split()) != 1:
@@ -750,7 +750,7 @@ def test_install_on_a_unit_box_ends_a_loop_of_an_earlier_install(tmp_path: Path)
             time.sleep(0.1)
         systemctl = tmp_path / "bin" / "systemctl"
         systemctl.write_text(systemctl.read_text().replace("echo offline", "echo running"))
-        subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+        subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
         deadline = time.monotonic() + 10
         while running(int(loops[0])):
             assert time.monotonic() < deadline, "the earlier loop outlived the unit install"
@@ -764,10 +764,10 @@ def test_install_copies_the_code_and_tree_before_it_restarts_the_unit(tmp_path: 
     """Regression: install restarted the unit before the tree held a newly hashed file, so the daemon crash-looped."""
     code, repo, env = install_fixture(tmp_path)
     home = Path(env["HOME"])
-    subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+    subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
     assert f"{home}/.local/state/warmd/toy/tree/{HASHED[1]}" in (tmp_path / "at_restart").read_text().split()
     unit = (home / ".config" / "systemd" / "user" / "warmd@.service").read_text()
-    assert "Slice=background.slice" in unit and "MemoryHigh=18G" in unit and "Environment=WARMD_SUPERVISED=1" in unit
+    assert "Environment=WARMD_SUPERVISED=1" in unit and "MemoryHigh" not in unit
     assert (home / ".local" / "share" / "warmd" / "bin" / "warmd").is_file() and (home / ".local" / "bin" / "warmd").is_symlink()
     with open(home / ".local" / "state" / "warmd" / "toy" / "lock") as lock:
         for _ in range(50):  # the lock holder ends a moment after install exits
@@ -782,8 +782,8 @@ def test_install_copies_the_code_and_tree_before_it_restarts_the_unit(tmp_path: 
 
 def test_install_names_the_main_commit_it_installs(tmp_path: Path) -> None:
     code, repo, env = install_fixture(tmp_path)
-    done = subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], check=True, env=env, capture_output=True, text=True, timeout=30)
-    assert "install: warmd 0123abcd the main commit on laptop\n" in done.stdout
+    done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, text=True, timeout=30)
+    assert "install: warmd 0123abcd the main commit on localhost\n" in done.stdout
 
 
 @pytest.mark.parametrize(("stub", "refusal"), [
@@ -796,7 +796,7 @@ def test_install_off_githubs_main_changes_nothing(tmp_path: Path, stub: dict[str
     """Regression: install ran from a default workspace on an old commit, so every box got that old warmd.
     A failed jj call must refuse too: `set -e` passes a failed `$(...)` inside `[ ]`."""
     code, repo, env = install_fixture(tmp_path)
-    done = subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], env={**env, **stub}, capture_output=True, text=True, timeout=30)
+    done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env={**env, **stub}, capture_output=True, text=True, timeout=30)
     assert done.returncode == 1 and f"install: {refusal.format(code=code)}" in done.stderr
     assert not (Path(env["HOME"]) / ".local").exists() and not (tmp_path / "at_restart").exists()
 
@@ -807,7 +807,7 @@ def test_install_replaces_the_code_whole(tmp_path: Path) -> None:
     stale = Path(env["HOME"]) / ".local" / "share" / "warmd" / "src" / "deleted.jl"
     stale.parent.mkdir(parents=True)
     stale.write_text("")
-    subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+    subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
     assert not stale.exists()
 
 
@@ -822,13 +822,13 @@ def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: 
         (bins / stub).chmod(0o755)
     (home / ".local" / "bin").mkdir(parents=True)
     (home / ".local" / "bin" / "python3").symlink_to(sys.executable)
-    refused = subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], env=env, capture_output=True, text=True, timeout=30)
-    assert refused.returncode == 1 and "pass the CPUs of its boxrun jobs as THREADS" in refused.stderr
+    refused = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=30)
+    assert refused.returncode == 1 and "pass the daemon's thread count as THREADS" in refused.stderr
     # The agent's PATH holds no Python 3.11 yet: install refuses before it copies anything.
     (home / ".local" / "bin" / "python3").unlink()
     (home / ".local" / "bin" / "python3").write_text("#!/bin/sh\nexit 1\n")
     (home / ".local" / "bin" / "python3").chmod(0o755)
-    old = subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo), "8"], env=env, capture_output=True, text=True, timeout=30)
+    old = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), "8"], env=env, capture_output=True, text=True, timeout=30)
     assert old.returncode == 1 and "no python3 3.11 or later" in old.stderr and not (home / ".local" / "share" / "warmd").exists()
     (home / ".local" / "bin" / "python3").unlink()
     (home / ".local" / "bin" / "python3").symlink_to(sys.executable)
@@ -836,9 +836,9 @@ def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: 
     lock.parent.mkdir(parents=True)
     with open(lock, "w") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
-        busy = subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo), "8"], env=env, capture_output=True, text=True, timeout=30)
+        busy = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), "8"], env=env, capture_output=True, text=True, timeout=30)
     assert busy.returncode == 1 and "a warmd client holds" in busy.stderr
-    subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo), "8"], check=True, env=env, capture_output=True, timeout=30)
+    subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), "8"], check=True, env=env, capture_output=True, timeout=30)
     agent = plistlib.loads((home / "Library" / "LaunchAgents" / "dev.warmd.toy.plist").read_bytes())
     program = agent["ProgramArguments"][2]
     assert agent["Label"] == "dev.warmd.toy" and agent["KeepAlive"] is True and agent["ThrottleInterval"] == 20
@@ -855,7 +855,7 @@ def test_install_leaves_everything_alone_while_a_client_holds_the_lock(tmp_path:
     lock.parent.mkdir(parents=True)
     with open(lock, "w") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
-        done = subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], env=env, capture_output=True, text=True, timeout=30)
+        done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=30)
     assert done.returncode == 1 and "holds" in done.stderr and "unbound" not in done.stderr
     assert not (tmp_path / "at_restart").exists() and not (Path(env["HOME"]) / ".local" / "share" / "warmd").exists()
 
@@ -875,7 +875,7 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
     (code / "bin" / "warmd").write_text(f'#!/bin/sh\necho "$1 $2 $$ $WARMD_SUPERVISED" >> {starts}\nexec sleep 600\n')
     try:
         for count in (1, 2):
-            subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+            subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
             for _ in range(50):
                 if starts.is_file() and len(starts.read_text().splitlines()) == count:
                     break
@@ -1042,7 +1042,7 @@ BROKEN_TREES = {
 @pytest.mark.parametrize("problem", BROKEN_TREES)
 def test_a_live_first_run_whose_tree_fails_to_load_exits_79_with_the_problem(tmp_path: Path, problem: str) -> None:
     """Regression: a start whose extension failed to load served without it. A failed preload too.
-    Then a start that failed its load retried it every 20 s outside any job (box-b, 0.8 cores)."""
+    Then a start that failed its load retried it every 20 s outside any job, using 0.8 cores."""
     repo, (broken, config) = tmp_path / "repo", BROKEN_TREES[problem]
     files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/") or name == "args.jl"}, **broken}
     with own_daemon(repo, files, config + LIVE_CONFIG) as state:
@@ -1074,7 +1074,7 @@ def cpu_seconds(pid: int) -> float:
 
 @JULIA_TESTS
 def test_a_live_daemon_idles_unloaded_until_a_run_asks(tmp_path: Path) -> None:
-    """Regression: every start precompiled and loaded the tree at once, outside the job of any client (box-b)."""
+    """Regression: every start precompiled and loaded the tree at once, outside the job of any client."""
     repo = tmp_path / "repo"
     with own_daemon(repo, {name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/")}, LIVE_CONFIG) as state:
         pid = served_pid(state)
@@ -1160,7 +1160,7 @@ def test_a_live_run_that_leaves_an_extension_failed_fails_and_the_next_run_start
 
 @JULIA_TESTS
 def test_a_live_run_writes_a_relative_output_into_the_job_directory(live: tuple[Path, Path]) -> None:
-    """Regression: warmd ran scripts in its tree, so a relative output path wrote into home."""
+    """Regression: the daemon ran scripts in its tree, so a relative output path wrote into home."""
     state, repo = live
     done = live_client(live, "run", "write.jl")
     assert done.returncode == 0, done.stdout + done.stderr

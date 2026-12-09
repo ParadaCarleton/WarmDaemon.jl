@@ -198,7 +198,7 @@ end
 
 @testset "a run that compiles milliseconds is warm, though compile is most of its item seconds" begin
     # Regression: a toy suite's rerun compiled 4 ms, 12% of its item seconds, so its CPU-use gate failed every time.
-    # One method: five compiled for over 0.1 s on box-b beside eight pytest workers.
+    # One method: five compiled for over 0.1 s on 8 cores beside eight pytest workers.
     source = """
     @testitem "defines one method" tags = [:alone] begin
         name = gensym(:short)
