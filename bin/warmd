@@ -507,7 +507,7 @@ SERVE = """using Pkg
 Pkg.activate(ENV["WARMD_CODE"]; io = devnull); Pkg.instantiate()
 open(ENV["WARMD_SYNC_LOCK"], "a") do lock
     ccall(:flock, Cint, (Cint, Cint), reinterpret(Cint, fd(lock)), Cint(2)) == 0 || error("flock failed: $(Libc.strerror())")
-    Pkg.activate(ENV["WARMD_PROJECT"]; io = devnull); Pkg.instantiate(; allow_autoprecomp = false)
+    Pkg.activate(ENV["WARMD_PROJECT"]; io = devnull); Pkg.instantiate(; allow_autoprecomp = false, workspace = true)
     @eval using WarmDaemon
 end
 WarmDaemon.serve()"""

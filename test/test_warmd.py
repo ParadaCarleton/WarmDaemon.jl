@@ -228,6 +228,14 @@ def test_the_daemon_stacks_the_preload_environments_and_warmd(state: Path, tmp_p
     assert (tmp_path / "calls").read_text().strip() == f"@:{tree / 'Toy' / 'benchmark'}:{ROOT}:@stdlib"
 
 
+
+def test_the_daemon_installs_every_workspace_project(state: Path, tmp_path: Path) -> None:
+    # Regression: Julia 1.14 installs only the active project, so a preload environment's packages went missing.
+    make_repo(state / "toy" / "tree", 'preload = ["benchmark"]\n' + CONFIG)
+    path = fake_julia(tmp_path, f'printf "%s\\n" "$@" >> {tmp_path / "calls"}\n[[ $* == *serve* ]] && touch "$WARMD_STATUS"\nexit 0')
+    assert start(state, WARMD_THREADS="2", PATH=path).returncode == 0
+    assert "Pkg.instantiate(; allow_autoprecomp = false, workspace = true)" in (tmp_path / "calls").read_text()
+
 BUILD = "1.13.4+d10f2f4"
 
 
