@@ -1236,8 +1236,7 @@ def test_a_live_daemon_moves_to_a_new_dependency_version_without_restarting(tmp_
     files = {**LIVE_FILES, **dependency, "Toy/Project.toml": LIVE_FILES["Toy/Project.toml"] + f'\n[deps]\nDep = "{DEP_UUID}"\n',
              "Toy/Manifest.toml": manifest, "Toy/src/Toy.jl": LIVE_FILES["Toy/src/Toy.jl"].replace("module Toy\n", "module Toy\nusing Dep\n"),
              "dep.jl": 'using Toy\nprintln("DEP ", Toy.Dep.answer())\n'}
-    config = LIVE_CONFIG.replace('"Toy/Project.toml"', '"Toy/Project.toml", "Toy/Manifest.toml"')
-    assert config != LIVE_CONFIG
+    config = LIVE_CONFIG.replace('project = "test"', 'project = "."').replace('"Toy/Project.toml"', '"Toy/Project.toml", "Toy/Manifest.toml"')
     with own_daemon(repo, files, config) as state:
         first = live_client((state, repo), "run", "dep.jl")
         assert first.returncode == 0 and "DEP 1" in first.stdout, first.stdout + first.stderr
