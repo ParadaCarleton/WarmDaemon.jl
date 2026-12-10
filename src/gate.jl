@@ -75,6 +75,7 @@ const UNPROVEN = Dict{Base.PkgId, @NamedTuple{problem::String, modules::Vector{M
 """
 Retry the failed extensions; return a problem line for each still broken. An extension whose module already loaded had a
 throwing `__init__`: Julia's retry skips it, so warmd runs it. Any other retried extension runs its own `__init__`.
+Before Julia 1.14 such an extension stays failed until you restart the daemon.
 """
 function retried_extension_problems()::Vector{String}
     @lock Base.require_lock for extension in Base.EXT_DORMITORY_FAILED
@@ -84,9 +85,11 @@ function retried_extension_problems()::Vector{String}
             (; problem = "extension $(extension.id.name) of $(extension.parentid.name) failed to load; " *
             "if a fixed source does not take, restart the daemon by hand", modules))
     end
-    Base.retry_load_extensions()
+    # Julia 1.13 can segfault when it retries an extension that has already loaded code.
+    VERSION < v"1.14-" && !isempty(UNPROVEN) ||
+        Base.retry_load_extensions()
     filter!(UNPROVEN) do (id, failed)
-        Base.root_module_exists(id) || return true
+        VERSION >= v"1.14-" && Base.root_module_exists(id) || return true
         extension = Base.root_module(id)
         extension in failed.modules || return false  # a fresh image: Julia ran its `__init__`
         try
