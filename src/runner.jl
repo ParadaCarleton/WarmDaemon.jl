@@ -27,11 +27,16 @@ const DURATIONS = Dict{String, Float64}()
 const COLD_COMPILE_SHARE = 0.1
 """A run is cold only above this many compile seconds: each run compiles milliseconds, a share of short items' seconds."""
 const COLD_COMPILE_SECONDS = 0.1
+
 """The client fails a run after this many silent seconds, times the longest recorded item: a hung item prints nothing."""
 const STALL_FACTOR = 3
 """The least stall bound in seconds: a cold item compiles for about 10 min on one thread."""
 const STALL_FLOOR_SECONDS = 900
 const HOISTED_HEADS = (:using, :import, :struct, :abstract, :primitive, :macro, :module)
+
+"""Check if compilation exceeds both cold thresholds."""
+compiled_cold(compile_seconds::Real, item_seconds::Real)::Bool =
+    compile_seconds > max(COLD_COMPILE_SHARE * item_seconds, COLD_COMPILE_SECONDS)
 
 """The function name of method signature `target` (a symbol, or an `Expr` for a qualified name), or `nothing`."""
 function signature_name(target::Any)::Any
@@ -376,7 +381,7 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     item_seconds = sum(DURATIONS[item.name] for item in items)
     # Warmth qualifies `cpu_use`, so it covers the same items: an `:alone` item may idle on purpose.
     shared_seconds = window.item_seconds
-    warm = measured_cpu && shared_compile_seconds <= max(COLD_COMPILE_SHARE * shared_seconds, COLD_COMPILE_SECONDS)
+    warm = measured_cpu && !compiled_cold(shared_compile_seconds, shared_seconds)
     gpu = count(each -> on_gpu(each.item), prepared)
     println("WARMD-SUITE wall $(round(wall; digits = 1)) s, item-s $(round(item_seconds; digits = 1)), compile $(round(compile_seconds; digits = 1)) s, $(length(alone)) of $(length(items)) items alone, $gpu on the GPU")
     if isnothing(cpu_use)
