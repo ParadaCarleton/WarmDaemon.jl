@@ -19,36 +19,11 @@ end
 """Each tracked file's stamp, taken before Revise last read it: a file replaced after its stamp differs at the next gate."""
 const READ_STAMPS = Dict{String, Tuple{UInt64, Float64, Int64}}()
 
-"""Binding expressions in the source read at load or at the previous gate."""
-const READ_BINDINGS = Dict{String, Set{Tuple{Tuple{Vararg{Symbol}}, Revise.RelocatableExpr}}}()
-
 """Record the stamps of the tree's tracked files. `load!` calls it under the sync lock, so no sync falls between load and stamp."""
 function record_stamps!(tree::AbstractString)::Nothing
     empty!(READ_STAMPS)
     foreach(full -> READ_STAMPS[full] = file_stamp(full), loaded_sources(tree))
-    empty!(READ_BINDINGS)
-    foreach(full -> READ_BINDINGS[full] = source_bindings(full), keys(READ_STAMPS))
     return nothing
-end
-
-"""Collect binding expressions with their enclosing module names."""
-function collect_bindings!(bindings::Set{Tuple{Tuple{Vararg{Symbol}}, Revise.RelocatableExpr}}, expression::Any, modules::Tuple{Vararg{Symbol}})::Nothing
-    expression isa Expr || return nothing
-    if expression.head === :module
-        collect_bindings!(bindings, expression.args[3], (modules..., expression.args[2]))
-    elseif expression.head in (:toplevel, :block)
-        foreach(part -> collect_bindings!(bindings, part, modules), expression.args)
-    elseif changes_binding(expression)
-        push!(bindings, (modules, Revise.RelocatableExpr(expression)))
-    end
-    return nothing
-end
-
-"""Parse the binding expressions in a source file without evaluating them."""
-function source_bindings(path::AbstractString)::Set{Tuple{Tuple{Vararg{Symbol}}, Revise.RelocatableExpr}}
-    bindings = Set{Tuple{Tuple{Vararg{Symbol}}, Revise.RelocatableExpr}}()
-    collect_bindings!(bindings, Meta.parseall(read(path, String); filename = path), ())
-    return bindings
 end
 
 """
@@ -65,111 +40,91 @@ function stamp_and_queue!(tree::AbstractString)::Int
     return length(changed)
 end
 
-"""Whether a tracked expression can change a top-level binding."""
-function changes_binding(expression::Any)::Bool
-    expression isa Expr || return false
-    expression.head in (:function, :macro, :struct, :abstract, :primitive, :quote, :->) && return false
-    expression.head === :const && return true
-    expression.head in (:(+=), :(-=), :(*=), :(/=), :(÷=), :(%=), :(^=), :(&=), :(|=), :(⊻=), :(<<=), :(>>=), :(>>>=)) && return true
-    if expression.head === :(=)
-        lhs = expression.args[1]
-        while lhs isa Expr && lhs.head in (:where, :(::))
-            lhs = lhs.args[1]
+"""Contents of the tree's Project and Manifest files at the last install."""
+const INSTALLED = String[]
+
+environment_files(tree::AbstractString)::Vector{String} =
+    joinpath.(tree, TOML.parsefile(joinpath(tree, "warmd.toml"))["hashed"])
+
+"""
+Install the environment after a Project or Manifest file of `tree` changed, and queue each loaded package that moved
+for Revise; return whether it installed. Revise's own manifest watcher is asynchronous, so a run would race it.
+"""
+function follow_environment!(tree::AbstractString)::Bool
+    files = environment_files(tree)
+    read.(files, String) == INSTALLED && return false
+    Pkg.instantiate(; workspace = true, io = JOURNAL[])
+    paths = Revise.manifest_paths(Revise.manifest_file())
+    @lock Revise.revise_lock for (id, path) in paths
+        data = get(Revise.pkgdatas, id, nothing)
+        isnothing(data) || samefile(path, Revise.basedir(data)) || Revise.switch_basepath(data, path)
+    end
+    copy!(INSTALLED, read.(files, String))
+    return true
+end
+
+"""A problem line for each extension that failed to load."""
+function extension_problems()::Vector{String}
+    failed = @lock Base.require_lock copy(Base.EXT_DORMITORY_FAILED)
+    return ["extension $(extension.id.name) of $(extension.parentid.name) failed to load" for extension in failed]
+end
+
+"""Extensions whose `__init__` threw and has not run clean since, with their problem lines."""
+const UNPROVEN = Dict{Base.PkgId, @NamedTuple{problem::String, modules::Vector{Module}}}()
+
+"""
+Retry the failed extensions; return a problem line for each still broken. An extension whose module already loaded had a
+throwing `__init__`: Julia's retry skips it, so warmd runs it. Any other retried extension runs its own `__init__`.
+Before Julia 1.14 such an extension stays failed until you restart the daemon.
+"""
+function retried_extension_problems()::Vector{String}
+    @lock Base.require_lock for extension in Base.EXT_DORMITORY_FAILED
+        modules = copy(get(Base.loaded_precompiles, extension.id, Module[]))  # loaded images
+        Base.root_module_exists(extension.id) && push!(modules, Base.root_module(extension.id))  # loaded from source
+        isempty(modules) || (UNPROVEN[extension.id] =
+            (; problem = "extension $(extension.id.name) of $(extension.parentid.name) failed to load; " *
+            "if a fixed source does not take, restart the daemon by hand", modules))
+    end
+    # Julia 1.13 can segfault when it retries an extension that has already loaded code.
+    VERSION < v"1.14-" && !isempty(UNPROVEN) ||
+        Base.retry_load_extensions()
+    filter!(UNPROVEN) do (id, failed)
+        VERSION >= v"1.14-" && Base.root_module_exists(id) || return true
+        extension = Base.root_module(id)
+        extension in failed.modules || return false  # a fresh image: Julia ran its `__init__`
+        try
+            Base.invokelatest(() -> isdefined(extension, :__init__) && extension.__init__())
+            false
+        catch problem
+            @error "warmd: `__init__` of $(id.name) threw again" exception = (problem, catch_backtrace())
+            true
         end
-        return !(lhs isa Expr && lhs.head === :call)
     end
-    if expression.head === :macrocall
-        macro_name = expression.args[1]
-        macro_name = macro_name isa GlobalRef ? macro_name.name : macro_name
-        macro_name in (Symbol("@doc"), Symbol("@inline"), Symbol("@noinline")) || return true
-        return any(changes_binding, expression.args[2:end])
-    end
-    expression.head in (:block, :toplevel, :if, :global, :let, :for, :while, :try) || return false
-    return any(changes_binding, expression.args)
-end
-
-"""Snapshot binding expressions from Revise's tracked files under `tree`."""
-function tracked_bindings(tree::AbstractString)::Set{Tuple{String, Module, Revise.RelocatableExpr}}
-    return @lock Revise.revise_lock Set((joinpath(Revise.basedir(data), file), mod, expression)
-        for data in values(Revise.pkgdatas) if startswith(Revise.basedir(data), tree)
-        for (file, info) in zip(Revise.srcfiles(data), data.fileinfos)
-        for (mod, expressions) in info.mod_exs_infos for expression in keys(expressions)
-        if changes_binding(expression.ex))
+    return sort!(union((failed.problem for failed in values(UNPROVEN)), extension_problems()))
 end
 
 """
-Each type alias bound in the tree's packages: a type whose own name differs from its binding, such as a
-`NamedTuple` alias. Revise rebinds an edited alias, but methods whose text is unchanged keep the old type.
+Install a changed environment and apply every pending edit of `tree`; return why the run must fail, or `nothing`. Cached
+test setups hold values of the old code, so they build again after a change. Revise's log records go to the journal.
 """
-function type_aliases(tree::AbstractString)::Dict{Tuple{Module, Symbol}, Type}
-    modules = Base.IdSet{Module}()
-    foreach(mod -> nested_modules!(modules, mod), tree_modules(tree))
-    aliases = Dict{Tuple{Module, Symbol}, Type}()
-    for mod in modules, symbol in names(mod; all = true)
-        (isdefined(mod, symbol) && !Base.isdeprecated(mod, symbol)) || continue
-        bound = getglobal(mod, symbol)
-        bound isa Type || continue
-        unwrapped = Base.unwrap_unionall(bound)
-        (unwrapped isa DataType && unwrapped.name.module === mod && unwrapped.name.name === symbol) && continue
-        aliases[(mod, symbol)] = bound
-    end
-    return aliases
-end
-
-"""The aliases in `before` that now name another type or no longer exist. Call through `invokelatest`."""
-function rebound_aliases(before::Dict{Tuple{Module, Symbol}, Type})::Vector{String}
-    moved = ["$mod.$symbol" for ((mod, symbol), type) in before
-             if !(isdefined(mod, symbol) && (bound = getglobal(mod, symbol)) isa Type && bound == type)]
-    return sort!(moved)
-end
-
-"""
-Apply pending edits to the tree and return why the daemon must restart cold, or `nothing`; Revise's log records go to the journal. The client reads the reply's first line as
-warmd's mark, so a warning sent to the client before it would break the reply (a file that leaves the package warns).
-"""
-revise_gate(tree::AbstractString)::Union{Nothing, String} = with_logger(() -> gate_verdict(tree), ConsoleLogger(JOURNAL[]))
-
-"""
-Why `tree`'s pending edits need a cold restart, or `nothing`. A run goes on when Revise applied every edit and neither
-a tree package nor a cached setup or item module of the runner names a replaced type or a rebound alias.
-"""
-function gate_verdict(tree::AbstractString)::Union{Nothing, String}
-    sources = loaded_sources(tree)
-    isempty(sources) && return "Revise tracks no package file under $tree, so a file that left the package would go unseen"
-    stamp_and_queue!(tree)
-    aliases = Base.invokelatest(type_aliases, tree)
-    world = Base.get_world_counter()
-    isempty(Revise.queue_errors) || return "Revise queue errors: $(join(keys(Revise.queue_errors), ", "))"
-    try
-        bindings = tracked_bindings(tree)
-        current = Dict(file => source_bindings(file) for file in sources if isfile(file))
-        Revise.revise(; throw = true)
-        isempty(Revise.queue_errors) || return "Revise queue errors: $(join(keys(Revise.queue_errors), ", "))"
-        changed = [file for (file, expressions) in current if haskey(READ_BINDINGS, file) && READ_BINDINGS[file] != expressions]
-        append!(changed, [file for (file, _, _) in symdiff(bindings, tracked_bindings(tree)) if !haskey(READ_BINDINGS, file)])
-        empty!(READ_BINDINGS)
-        merge!(READ_BINDINGS, current)
-        isempty(changed) || return "Revise changed a top-level binding in " * join(sort!(unique!(changed)), ", ")
-    catch problem
-        return "Revise or binding scan failed: " * sprint(showerror, problem, catch_backtrace())
-    end
-    # Revise deletes the methods of a file deleted or no longer included. KernelAbstractions' `@kernel` guards its
-    # launch methods with `if !@isdefined(name)`, so the file coming back would not restore them.
-    dropped_files = setdiff(sources, filter(isfile, loaded_sources(tree)))
-    isempty(dropped_files) || return "Source files left the package; one added back would lose guarded methods:\n" * join(sort!(dropped_files), "\n")
-    failed = extension_problems()
-    isempty(failed) || return "A cold start loads each failed extension again, or fails:\n" * join(failed, "\n")
-    rebound = Base.invokelatest(rebound_aliases, aliases)
-    isempty(rebound) || return "Revise rebound type aliases, and methods that name them keep the old types:\n" * join(rebound, "\n")
-    Base.get_world_counter() == world && return nothing  # the scan takes seconds; stale types arise only from a redefinition
-    stale = try
-        Base.invokelatest() do
-            vcat(stale_references([tree_modules(tree); cached_modules()]), stale_tracked_methods(tree))
+function apply_edits(tree::AbstractString)::Union{Nothing, String}
+    Revise.active[] || return "Revise is inactive. Enable it before running warmd."
+    with_logger(ConsoleLogger(JOURNAL[])) do
+        try
+            changed = stamp_and_queue!(tree) > 0
+            changed |= follow_environment!(tree)
+            Revise.revise(; throw = true)
+            changed && forget_setups!()
+            deferred = @lock Revise.revise_lock [joinpath(Revise.basedir(data), file)
+                for (data, file) in Revise.revision_queue if haskey(Revise.missing_file_times, (data, file))]
+            isempty(deferred) || return "Revise deferred missing source files:\n" * join(sort!(deferred), "\n")
+            failed = retried_extension_problems()
+            isempty(failed) ? nothing : join(failed, "\n")
+        catch problem
+            forget_setups!()
+            "Revise failed:\n" * sprint(showerror, problem, catch_backtrace())
         end
-    catch problem
-        return "Stale-type scan failed: " * sprint(showerror, problem, catch_backtrace())
     end
-    return isempty(stale) ? nothing : "Revise left stale types in the tree's packages or the cached test modules:\n" * join(first(stale, 20), "\n")
 end
 
 """
@@ -179,17 +134,17 @@ of its device library when that library loads, so the core depends on none.
 const DEVICE_PROBES = Function[]
 
 """
-Why the daemon must restart cold before the next run, or `nothing`: the first problem a probe of `probes` reports, else
-the Revise gate's verdict. A probe that throws reports its error.
+Why the daemon's device cannot serve the next run, or `nothing`: the first problem a probe of `probes` reports. A probe
+that throws reports its error.
 """
-function restart_reason(tree::AbstractString, probes::Vector{Function})::Union{Nothing, String}
+function device_problem(probes::AbstractVector{<:Function})::Union{Nothing, AbstractString}
     for probe in probes
         problem = try
-            Base.invokelatest(probe)::Union{Nothing, String}
+            Base.invokelatest(probe)::Union{Nothing, AbstractString}
         catch thrown
             "A device probe threw:\n" * sprint(showerror, thrown, catch_backtrace())
         end
         isnothing(problem) || return problem
     end
-    return revise_gate(tree)
+    return nothing
 end

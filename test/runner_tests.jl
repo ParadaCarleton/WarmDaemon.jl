@@ -198,7 +198,7 @@ end
 
 @testset "a run that compiles milliseconds is warm, though compile is most of its item seconds" begin
     # Regression: a toy suite's rerun compiled 4 ms, 12% of its item seconds, so its CPU-use gate failed every time.
-    # One method: five compiled for over 0.1 s on box-b beside eight pytest workers.
+    # One method: five compiled for over 0.1 s on 8 cores beside eight pytest workers.
     source = """
     @testitem "defines one method" tags = [:alone] begin
         name = gensym(:short)
@@ -334,28 +334,17 @@ end
     @test INCLUDE_RUNS == [true, false, false, true]
 end
 
+@testset "forgetting cached modules clears their include records" begin
+    @test !isempty(W.INCLUDES["setup IncludingSetup"])
+    @test any(startswith("an item and its setup include files:"), keys(W.INCLUDES))
+    W.forget_setups!()
+    @test isempty(W.INCLUDES)
+end
+
 module CacheToy
 struct Point
     x::Int
 end
-end
-
-@testset "the stale-type scan finds a cached setup that names a replaced type" begin
-    # Revise tracks the tree's packages but not the runner's cached modules, which keep the old type.
-    source = "@testsetup module CacheSetup\nconst ORIGIN = Main.CacheToy.Point(0)\nend\n" *
-             "@testitem \"reads a cached point\" setup = [CacheSetup] begin\n    @test CacheSetup.ORIGIN.x == 0\nend\n"
-    path = joinpath(mktempdir(), "cache_tests.jl")
-    @test first(run_items(source; path)).passed
-    @test isempty(Base.invokelatest(W.stale_references, W.cached_modules()))
-    Core.eval(CacheToy, :(struct Point
-        x::Int
-        y::Int
-    end))
-    Core.eval(CacheToy, :(Point(x::Int) = Point(x, 0)))
-    @test any(contains("binding Main.CacheSetup.ORIGIN"), Base.invokelatest(W.stale_references, W.cached_modules()))
-    # A changed setup builds again; later tests scan the cache.
-    @test first(run_items(replace(source, "Point(0)" => "Point(0, 0)"); path)).passed
-    @test isempty(Base.invokelatest(W.stale_references, W.cached_modules()))
 end
 
 """Run the script suite of `source` in a fresh module; return the exit code and the output."""

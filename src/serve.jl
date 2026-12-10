@@ -36,6 +36,7 @@ function load!()::Nothing
     lock = open(ENV["WARMD_SYNC_LOCK"], "a")
     flock_exclusive(lock)
     Pkg.instantiate(; workspace = true)
+    copy!(INSTALLED, read.(environment_files(ENV["WARMD_TREE"]), String))
     # `Pkg.precompile()` with no names drops every package's error; the errors of named packages throw.
     Pkg.precompile(collect(keys(Pkg.project().dependencies)))
     settings = SETTINGS[] = read_settings(ENV["WARMD_TREE"])

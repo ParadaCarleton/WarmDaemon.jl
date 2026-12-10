@@ -24,12 +24,12 @@ end
     @test !any(device -> CUDACore.isactive(CUDACore.CuPrimaryContext(device)), CUDACore.devices())
     @test sum(CuArray(Float32[1, 2, 3])) == 6
     @test extension.context_problem() === nothing
-    @test W.restart_reason(mktempdir(), W.DEVICE_PROBES) |> startswith("Revise tracks no package file")
+    @test W.device_problem(W.DEVICE_PROBES) === nothing
     # A real fault last: the context stays broken for the rest of the process.
     @cuda store_out_of_bounds()
     problem = extension.context_problem()
     @test startswith(problem, "CUDA device 0 failed a synchronization, so its context is broken:\n")
     @test occursin("ILLEGAL_ADDRESS", problem)
     # The driver log in each reason carries its own timestamps, so compare only the head.
-    @test startswith(W.restart_reason(mktempdir(), W.DEVICE_PROBES), "CUDA device 0 failed a synchronization")
+    @test startswith(W.device_problem(W.DEVICE_PROBES), "CUDA device 0 failed a synchronization")
 end

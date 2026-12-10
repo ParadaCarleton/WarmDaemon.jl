@@ -20,13 +20,14 @@ sequenceDiagram
     alt edits applied
         Wrapper-->>Client: WARMD-ACK, output, exit code
     else edits not applied
-        Wrapper-->>Client: WARMD-REVISE and reason; the daemon exits for a cold restart
+        Wrapper-->>Client: WARMD-ACK, error, exit code 1
     end
 ```
 
 ## Install
 
 Run `install.sh BOX REPO` from a checkout of this repository at `main` (`jj new main`).
+Use `localhost` or an SSH host for `BOX`.
 REPO is a jj workspace whose root holds a `warmd.toml`.
 The script refuses when the checkout's files differ from `main`'s, and it prints the `main` commit it installs.
 The script refuses while a client holds the daemon's lock.
@@ -43,7 +44,7 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 | `package` | Package directory, from the repository root |
 | `project` | Environment the daemon runs, from `package` |
 | `julia` | Optional juliaup channel, such as `fork` |
-| `hashed` | Files whose change restarts the daemon (Project and Manifest files) |
+| `hashed` | Project and Manifest files to check for environment changes |
 | `preload` | Optional environments, from `package`, whose packages load at the first run; a load that fails fails that run |
 | `gpu_packages` | Optional packages that load only in GPU items; those items run one at a time beside the CPU items |
 | `startup` | Optional Julia code that runs in `Main` after the packages load |
@@ -65,15 +66,14 @@ Run the commands from the root of a boxrun job directory. `bin/warmd` lists the 
 - The load fails when the tree's package, a preload package, an extension or the startup code fails. That run exits 79 and names the problem, then the daemon exits.
 - A start that fails before it serves fails the waiting client with exit 79.
 - A client that leaves during a load or a run ends the daemon and its child processes.
-- A run that leaves an extension failed to load fails and names it. The next run restarts the daemon cold.
+- Revise redefines structs, constants and types in the running daemon. Never add a restart for a source edit.
+- A run fails when Revise cannot apply an edit, or when it leaves an extension failed to load.
 - The gate queues each tracked file whose inode, mtime or size changed since the last gate stamped it. It stamps before Revise reads and does not wait for Revise's file watcher.
-- A change to a hashed file, to the installed warmd or to the tree's system image restarts the daemon before the run.
-- Edits that Revise cannot apply restart the daemon cold. The client retries once.
-- Changes to tracked top-level constants or global assignments restart the daemon cold.
-- Changes to other tracked top-level macros also restart the daemon cold.
+- A change to a hashed Project or Manifest file installs in the running daemon, and Revise moves each loaded package.
+- The daemon restarts after a change to `warmd.toml`.
+- A new installed warmd or system image applies when the daemon next starts.
 - A CUDA context with a sticky error, or with work still pending after 30 s, restarts the daemon cold before the next run (`WarmDaemonCUDAExt`).
 - A daemon can exit before it takes a run, as for a restart. The client then sends the run once more to the next daemon.
-- A tree package or a cached test module that names a replaced type restarts the daemon cold.
 - A cached item or setup builds again when the content of a file it included changes. Revise tracks none of those files.
 
 ## System images
@@ -82,7 +82,7 @@ Run the commands from the root of a boxrun job directory. `bin/warmd` lists the 
 - The stamp names the Julia build (`julia = "1.13.4+d10f2f4"`) and, in its `[files]` table, the sha256 of each tree file the image was built from.
 - The start uses the image only when every named file matches the tree and its Julia is that build. `Base.julia_cmd()` children use it too.
 - Otherwise the start runs on Julia's default image and writes one line to stderr with the reason.
-- A repository installs an image in a boxrun job: rename `sysimage.so`, then `stamp.toml`, into that folder. The job's next run restarts the daemon on it.
+- A repository installs an image in a boxrun job: rename `sysimage.so`, then `stamp.toml`, into that folder. The daemon uses it from its next start.
 
 ## Tests
 

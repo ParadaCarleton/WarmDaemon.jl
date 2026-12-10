@@ -17,7 +17,6 @@ public serve, process_cpu_seconds
 
 include("settings.jl")
 include("system.jl")
-include("stale.jl")
 include("runner.jl")
 include("gate.jl")
 include("request.jl")

@@ -79,14 +79,15 @@ end
 
 """
 Serve one request from the wrapper that DaemonMode runs in `script_module`; return its exit code. The first request
-loads the tree; a later one asks `restart_reason` first, whose reason sends `REVISE_MARK` and exits for a cold restart.
+loads the tree; a later one applies pending edits, and fails when Revise cannot. A broken device sends `REVISE_MARK`
+and exits for a cold restart.
 The job runs on a default thread with the client's environment; memory goes back to the OS before DaemonMode sends the
 exit code. A job that leaves an extension failed fails.
 """
 function run_request(script_module::Module, args::Vector{String})::Int
     request = parse_request(args)
     loaded = isassigned(SETTINGS)
-    restart = loaded ? restart_reason(SETTINGS[].tree, DEVICE_PROBES) : nothing
+    restart = loaded ? device_problem(DEVICE_PROBES) : nothing
     if !isnothing(restart)
         print(stdout, REVISE_MARK, "\n", restart, "\n")
         journal("warmd: restarting cold: ", restart)
@@ -100,7 +101,15 @@ function run_request(script_module::Module, args::Vector{String})::Int
     watch_client(client, busy)
     # The load reads the daemon's environment: a client's would set what every later run's packages saw at their start.
     loaded || load_for_first_run()
+    problem = loaded ? apply_edits(SETTINGS[].tree) : nothing
+    if !isnothing(problem)
+        println(stderr, "warmd: the run fails: ", problem)
+        flush(stderr)
+        busy[] = false
+        return 1
+    end
     saved, program, failed_before = copy(ENV), Base.PROGRAM_FILE, extension_problems()
+    active_project = Base.ACTIVE_PROJECT[]
     code = try
         merge!(ENV, request.environment)
         set_arguments!(script_module, request.args)
@@ -111,9 +120,10 @@ function run_request(script_module::Module, args::Vector{String})::Int
         Core.eval(Base, :(PROGRAM_FILE = $program))
         foreach(key -> delete!(ENV, key), setdiff(keys(ENV), keys(saved)))
         merge!(ENV, saved)
+        Base.ACTIVE_PROJECT[] == active_project || Base.set_active_project(active_project)
         release_memory()
     end
-    # A package the job loaded triggered the extension, so the job ran without it; the next gate restarts the daemon.
+    # The next request retries any extension that failed during this job.
     failed = setdiff(extension_problems(), failed_before)
     foreach(problem -> println(stderr, "warmd: the run fails: ", problem), failed)
     isempty(failed) || code != 0 || (code = 1)

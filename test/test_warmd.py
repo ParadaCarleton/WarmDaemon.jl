@@ -95,7 +95,7 @@ def test_a_second_daemon_fails_and_keeps_the_first_ones_socket(state: Path) -> N
 
 
 def repo_hash(repo: Path) -> str:
-    return warmd.tree_hash(repo, warmd.read_config(repo))
+    return warmd.config_hash(repo)
 
 
 def write_status(state: Path, tree_hash: str, threads: int, pid: int | None = None, image: str = "none") -> None:
@@ -326,7 +326,7 @@ def test_the_daemon_leaves_a_fault_only_for_a_start_that_never_served(state: Pat
 
 
 def test_a_planned_restart_starts_the_next_server_at_once(state: Path, tmp_path: Path) -> None:
-    """Regression: exit 3 waited systemd's 20 s RestartSec before the next start; box-a idled so 45 times in one day."""
+    """Regression: exit 3 waited systemd's 20 s RestartSec before the next start."""
     make_repo(state / "toy" / "tree")
     starts = tmp_path / "starts"
     body = (f'[[ $ARGV == *serve* ]] || exit 0; echo start >> {starts}; touch "$WARMD_STATUS"\n'
@@ -401,25 +401,27 @@ def test_the_client_syncs_only_after_the_daemon_releases_the_sync_lock(state: Pa
     assert not synced_while_held and waiting.returncode == 0 and (state / "toy" / "tree" / SCRIPT).exists(), stderr
 
 
-def test_the_client_restarts_a_daemon_whose_hashed_files_changed(state: Path, tmp_path: Path) -> None:
+def test_the_client_stops_a_daemon_with_old_launch_settings(state: Path, tmp_path: Path) -> None:
     repo = make_repo(tmp_path)
     requests: list[list[str]] = []
-    server = serve(state, 6, "0" * 40, requests)
-    done = client(state, repo, "test", OMP_NUM_THREADS="6")
-    server.close()
-    # The fake never restarts, so the client times out waiting for a new daemon.
-    assert done.returncode == 73 and requests and all(request == ["STOP"] for request in requests) and "hashed file changed" in done.stderr, done.stderr
+    with serve(state, 6, repo_hash(repo), requests):
+        (repo / "warmd.toml").write_text(CONFIG.replace('project = "test"', 'project = "."'))
+        done = client(state, repo, "test", OMP_NUM_THREADS="6")
+    assert done.returncode == 73 and "warmd.toml changed" in done.stderr, done.stderr
+    assert requests == [["STOP"]]
 
 
-def test_the_client_restarts_a_daemon_of_another_installed_warmd(state: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("differs", ["code_hash", "image"])
+def test_the_client_uses_a_running_daemon_that_differs(state: Path, tmp_path: Path, differs: str) -> None:
+    """Regression: a changed hashed file, installed warmd or system image restarted the daemon cold."""
     repo = make_repo(tmp_path)
     requests: list[list[str]] = []
     server = serve(state, 6, repo_hash(repo), requests)
     status = state / "toy" / "status"
-    status.write_text(re.sub(r'code_hash = "\w+"', 'code_hash = "old"', status.read_text()))
+    status.write_text(re.sub(rf'^{differs} = "\w+"', f'{differs} = "old"', status.read_text(), flags=re.M))
     done = client(state, repo, "test", OMP_NUM_THREADS="6")
     server.close()
-    assert done.returncode == 73 and requests[0] == ["STOP"] and "installed warmd changed" in done.stderr, done.stderr
+    assert done.returncode == 0 and len(requests) == 1 and requests != [["STOP"]], done.stderr
 
 
 @pytest.mark.parametrize("name", ["Manifest.toml", "Manifest-v1.14.toml"])
@@ -430,14 +432,6 @@ def test_the_code_hash_covers_every_manifest(tmp_path: Path, name: str) -> None:
     assert warmd.code_hash(tmp_path) != before
 
 
-def test_the_client_restarts_a_daemon_on_another_image_of_the_tree(state: Path, tmp_path: Path) -> None:
-    repo = make_repo(tmp_path)
-    requests: list[list[str]] = []
-    server = serve(state, 6, repo_hash(repo), requests)
-    install(state, stamp_for(repo))
-    done = client(state, repo, "test", OMP_NUM_THREADS="6")
-    server.close()
-    assert done.returncode == 73 and requests[0] == ["STOP"] and "the tree's system image changed (none -> " in done.stderr, done.stderr
 
 
 def test_the_client_retries_once_after_a_failed_revision_then_gives_up(state: Path, tmp_path: Path) -> None:
@@ -718,7 +712,7 @@ def test_the_stream_keeps_every_output_byte_and_reads_the_code(output: bytes, en
 
 
 def install_fixture(tmp_path: Path, systemd: str = "running") -> tuple[Path, Path, dict[str, str]]:
-    """A warmd checkout, a repository, and stub `jj` and `systemctl` commands for install.sh on the local machine."""
+    """A warmd checkout, a repository, and stub `jj` and `systemctl` commands for install.sh on localhost."""
     code, repo, bins, home = tmp_path / "code", make_repo(tmp_path / "repo"), tmp_path / "bin", tmp_path / "home"
     for path in ("install.sh", "bin/warmd", "systemd/warmd@.service", "launchd/warmd.plist"):
         (code / path).parent.mkdir(parents=True, exist_ok=True)
@@ -743,12 +737,12 @@ def install_fixture(tmp_path: Path, systemd: str = "running") -> tuple[Path, Pat
 
 
 def test_install_refuses_a_user_manager_it_cannot_reach(tmp_path: Path) -> None:
-    """Regression: a shell without the user bus read "offline" on the local machine and started a loop outside the unit's memory cap."""
+    """Regression: a shell without the user bus read "offline" and started a loop outside the unit's memory cap."""
     code, repo, env = install_fixture(tmp_path, systemd="offline")
     (tmp_path / "run" / "systemd").mkdir()
     with socket.socket(socket.AF_UNIX) as manager:
         manager.bind(str(tmp_path / "run" / "systemd" / "private"))
-        done = subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], env=env, capture_output=True, text=True, timeout=30)
+        done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=30)
     assert done.returncode == 1 and "cannot reach" in done.stderr
     assert not (Path(env["HOME"]) / ".local").exists(), "install changed the box before it refused"
 
@@ -758,7 +752,7 @@ def test_install_on_a_unit_box_ends_a_loop_of_an_earlier_install(tmp_path: Path)
     lock = Path(env["HOME"]) / ".local" / "state" / "warmd" / "toy" / "loop.lock"
     (code / "bin" / "warmd").write_text("#!/bin/sh\nexec sleep 600\n")
     try:
-        subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+        subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
         # install starts the loop in the background.
         deadline = time.monotonic() + 10
         while len(loops := subprocess.run(["pgrep", "-f", f"^flock -n {lock} "], capture_output=True, text=True).stdout.split()) != 1:
@@ -766,7 +760,7 @@ def test_install_on_a_unit_box_ends_a_loop_of_an_earlier_install(tmp_path: Path)
             time.sleep(0.1)
         systemctl = tmp_path / "bin" / "systemctl"
         systemctl.write_text(systemctl.read_text().replace("echo offline", "echo running"))
-        subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+        subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
         deadline = time.monotonic() + 10
         while running(int(loops[0])):
             assert time.monotonic() < deadline, "the earlier loop outlived the unit install"
@@ -780,10 +774,10 @@ def test_install_copies_the_code_and_tree_before_it_restarts_the_unit(tmp_path: 
     """Regression: install restarted the unit before the tree held a newly hashed file, so the daemon crash-looped."""
     code, repo, env = install_fixture(tmp_path)
     home = Path(env["HOME"])
-    subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+    subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
     assert f"{home}/.local/state/warmd/toy/tree/{HASHED[1]}" in (tmp_path / "at_restart").read_text().split()
     unit = (home / ".config" / "systemd" / "user" / "warmd@.service").read_text()
-    assert "Slice=background.slice" in unit and "MemoryHigh=18G" in unit and "Environment=WARMD_SUPERVISED=1" in unit
+    assert "Environment=WARMD_SUPERVISED=1" in unit and "MemoryHigh" not in unit
     assert (home / ".local" / "share" / "warmd" / "bin" / "warmd").is_file() and (home / ".local" / "bin" / "warmd").is_symlink()
     with open(home / ".local" / "state" / "warmd" / "toy" / "lock") as lock:
         for _ in range(50):  # the lock holder ends a moment after install exits
@@ -798,8 +792,8 @@ def test_install_copies_the_code_and_tree_before_it_restarts_the_unit(tmp_path: 
 
 def test_install_names_the_main_commit_it_installs(tmp_path: Path) -> None:
     code, repo, env = install_fixture(tmp_path)
-    done = subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], check=True, env=env, capture_output=True, text=True, timeout=30)
-    assert "install: warmd 0123abcd the main commit on laptop\n" in done.stdout
+    done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, text=True, timeout=30)
+    assert "install: warmd 0123abcd the main commit on localhost\n" in done.stdout
 
 
 @pytest.mark.parametrize(("stub", "refusal"), [
@@ -812,7 +806,7 @@ def test_install_off_githubs_main_changes_nothing(tmp_path: Path, stub: dict[str
     """Regression: install ran from a default workspace on an old commit, so every box got that old warmd.
     A failed jj call must refuse too: `set -e` passes a failed `$(...)` inside `[ ]`."""
     code, repo, env = install_fixture(tmp_path)
-    done = subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], env={**env, **stub}, capture_output=True, text=True, timeout=30)
+    done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env={**env, **stub}, capture_output=True, text=True, timeout=30)
     assert done.returncode == 1 and f"install: {refusal.format(code=code)}" in done.stderr
     assert not (Path(env["HOME"]) / ".local").exists() and not (tmp_path / "at_restart").exists()
 
@@ -823,7 +817,7 @@ def test_install_replaces_the_code_whole(tmp_path: Path) -> None:
     stale = Path(env["HOME"]) / ".local" / "share" / "warmd" / "src" / "deleted.jl"
     stale.parent.mkdir(parents=True)
     stale.write_text("")
-    subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+    subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
     assert not stale.exists()
 
 
@@ -838,13 +832,13 @@ def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: 
         (bins / stub).chmod(0o755)
     (home / ".local" / "bin").mkdir(parents=True)
     (home / ".local" / "bin" / "python3").symlink_to(sys.executable)
-    refused = subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], env=env, capture_output=True, text=True, timeout=30)
-    assert refused.returncode == 1 and "pass the CPUs of its boxrun jobs as THREADS" in refused.stderr
+    refused = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=30)
+    assert refused.returncode == 1 and "pass the daemon's thread count as THREADS" in refused.stderr
     # The agent's PATH holds no Python 3.11 yet: install refuses before it copies anything.
     (home / ".local" / "bin" / "python3").unlink()
     (home / ".local" / "bin" / "python3").write_text("#!/bin/sh\nexit 1\n")
     (home / ".local" / "bin" / "python3").chmod(0o755)
-    old = subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo), "8"], env=env, capture_output=True, text=True, timeout=30)
+    old = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), "8"], env=env, capture_output=True, text=True, timeout=30)
     assert old.returncode == 1 and "no python3 3.11 or later" in old.stderr and not (home / ".local" / "share" / "warmd").exists()
     (home / ".local" / "bin" / "python3").unlink()
     (home / ".local" / "bin" / "python3").symlink_to(sys.executable)
@@ -852,9 +846,9 @@ def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: 
     lock.parent.mkdir(parents=True)
     with open(lock, "w") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
-        busy = subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo), "8"], env=env, capture_output=True, text=True, timeout=30)
+        busy = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), "8"], env=env, capture_output=True, text=True, timeout=30)
     assert busy.returncode == 1 and "a warmd client holds" in busy.stderr
-    subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo), "8"], check=True, env=env, capture_output=True, timeout=30)
+    subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), "8"], check=True, env=env, capture_output=True, timeout=30)
     agent = plistlib.loads((home / "Library" / "LaunchAgents" / "dev.warmd.toy.plist").read_bytes())
     program = agent["ProgramArguments"][2]
     assert agent["Label"] == "dev.warmd.toy" and agent["KeepAlive"] is True and agent["ThrottleInterval"] == 20
@@ -871,7 +865,7 @@ def test_install_leaves_everything_alone_while_a_client_holds_the_lock(tmp_path:
     lock.parent.mkdir(parents=True)
     with open(lock, "w") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
-        done = subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], env=env, capture_output=True, text=True, timeout=30)
+        done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=30)
     assert done.returncode == 1 and "holds" in done.stderr and "unbound" not in done.stderr
     assert not (tmp_path / "at_restart").exists() and not (Path(env["HOME"]) / ".local" / "share" / "warmd").exists()
 
@@ -891,7 +885,7 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
     (code / "bin" / "warmd").write_text(f'#!/bin/sh\necho "$1 $2 $$ $WARMD_SUPERVISED" >> {starts}\nexec sleep 600\n')
     try:
         for count in (1, 2):
-            subprocess.run(["bash", str(code / "install.sh"), "laptop", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+            subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
             for _ in range(50):
                 if starts.is_file() and len(starts.read_text().splitlines()) == count:
                     break
@@ -907,6 +901,13 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
 # The restart loop that install.sh starts on a box without systemd, with a 1 s pause.
 RESTART_LOOP = ["sh", "-c", f'while :; do WARMD_SUPERVISED=1 "{CLIENT}" daemon toy; sleep 1; done']
 JULIA_TESTS = pytest.mark.skipif(os.environ.get("WARMD_JULIA_TESTS") != "1", reason="starts Julia daemons; set WARMD_JULIA_TESTS=1 inside a boxrun job")
+def julia_version() -> tuple[int, int]:
+    """The (major, minor) of the `julia` that a live daemon starts."""
+    said = subprocess.run(["julia", "--version"], capture_output=True, text=True, check=True).stdout
+    major, minor = re.search(r"(\d+)\.(\d+)", said).groups()
+    return int(major), int(minor)
+
+
 LIVE_CONFIG = CONFIG + 'cpu_use_floor = 0.0\n'
 LIVE_FILES = {
     "Toy/Project.toml": 'name = "Toy"\nuuid = "7d1f0a52-4f3c-4e2b-9a43-1c3a0b6f9e21"\nversion = "0.1.0"\n',
@@ -1058,7 +1059,7 @@ BROKEN_TREES = {
 @pytest.mark.parametrize("problem", BROKEN_TREES)
 def test_a_live_first_run_whose_tree_fails_to_load_exits_79_with_the_problem(tmp_path: Path, problem: str) -> None:
     """Regression: a start whose extension failed to load served without it. A failed preload too.
-    Then a start that failed its load retried it every 20 s outside any job (box-b, 0.8 cores)."""
+    Then a start that failed its load retried it every 20 s outside any job, using 0.8 cores."""
     repo, (broken, config) = tmp_path / "repo", BROKEN_TREES[problem]
     files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/") or name == "args.jl"}, **broken}
     with own_daemon(repo, files, config + LIVE_CONFIG) as state:
@@ -1090,7 +1091,7 @@ def cpu_seconds(pid: int) -> float:
 
 @JULIA_TESTS
 def test_a_live_daemon_idles_unloaded_until_a_run_asks(tmp_path: Path) -> None:
-    """Regression: every start precompiled and loaded the tree at once, outside the job of any client (box-b)."""
+    """Regression: every start precompiled and loaded the tree at once, outside the job of any client."""
     repo = tmp_path / "repo"
     with own_daemon(repo, {name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/")}, LIVE_CONFIG) as state:
         pid = served_pid(state)
@@ -1149,7 +1150,7 @@ def test_a_live_client_that_leaves_during_the_load_ends_it_and_its_precompile(tm
 
 
 @JULIA_TESTS
-def test_a_live_run_that_leaves_an_extension_failed_fails_and_the_next_run_starts_cold(tmp_path: Path) -> None:
+def test_a_live_run_fails_until_its_failed_extension_loads(tmp_path: Path) -> None:
     """Regression: an extension that a run's load triggered failed only into the daemon log, as MooncakeCUDAExt can.
     Its parent lives outside the tree, so the gate must check every package's extensions."""
     repo, outside = tmp_path / "repo", tmp_path / "Outside"
@@ -1166,17 +1167,55 @@ def test_a_live_run_that_leaves_an_extension_failed_fails_and_the_next_run_start
              "Toy/test/Project.toml": test_project, "Trigger/Project.toml": 'name = "Trigger"\nuuid = "3c9e7a5d-1b2f-4d6e-8a0c-5e7f9b1d3a2c"\nversion = "0.1.0"\n',
              "Trigger/src/Trigger.jl": "module Trigger\nend\n", "trigger.jl": 'using Outside, Trigger\nprintln("loaded")\n'}
     with own_daemon(repo, files, LIVE_CONFIG) as state:
-        runs = [live_client((state, repo), "run", script) for script in ("trigger.jl", "args.jl")]
+        first = live_client((state, repo), "run", "trigger.jl")
+        pid = daemon_pid(state)
+        second = live_client((state, repo), "run", "args.jl")
+        assert daemon_pid(state) == pid, second.stdout + second.stderr
         log = (state / "loop.log").read_text()[-4000:]
-    every = "".join(run.stdout + run.stderr for run in runs) + log
-    assert [run.returncode for run in runs] == [1, 0], every
-    assert "loaded" in runs[0].stdout and "warmd: the run fails: extension OutsideTriggerExt of Outside failed to load" in runs[0].stdout + runs[0].stderr, every
-    assert "A cold start loads each failed extension again" in runs[1].stderr, every
+    every = first.stdout + first.stderr + second.stdout + second.stderr + log
+    problem = "warmd: the run fails: extension OutsideTriggerExt of Outside failed to load"
+    assert first.returncode == second.returncode == 1, every
+    assert "loaded" in first.stdout and problem in first.stdout + first.stderr, every
+    assert "ARGS" not in second.stdout and problem in second.stdout + second.stderr, every
+    assert "restart the daemon by hand" in second.stdout + second.stderr, every
+
+
+@JULIA_TESTS
+@pytest.mark.parametrize("broken", ["this is not julia", '__init__() = error("broken extension")',
+                                    '__precompile__(false)\n__init__() = error("broken extension")'])
+def test_a_live_extension_fixed_after_a_failed_load_initializes_once(tmp_path: Path, broken: str) -> None:
+    """Regression: warmd ran `__init__` again after Julia's retry had run it, which registered a callback twice."""
+    repo, outside = tmp_path / "repo", tmp_path / "Outside"
+    trigger = 'Trigger = "3c9e7a5d-1b2f-4d6e-8a0c-5e7f9b1d3a2c"\n'
+    (outside / "src").mkdir(parents=True)
+    (outside / "ext").mkdir()
+    (outside / "Project.toml").write_text('name = "Outside"\nuuid = "6a2d8f4b-9c1e-4b3a-a5d7-2e4f6a8c0b1d"\nversion = "0.1.0"\n\n[weakdeps]\n'
+                                          + trigger + '\n[extensions]\nOutsideTriggerExt = "Trigger"\n')
+    (outside / "src" / "Outside.jl").write_text("module Outside\nend\n")
+    (outside / "ext" / "OutsideTriggerExt.jl").write_text('module OutsideTriggerExt\nusing Outside, Trigger\n' + broken + '\nend\n')
+    test_project = ('[deps]\nOutside = "6a2d8f4b-9c1e-4b3a-a5d7-2e4f6a8c0b1d"\n' + trigger + LIVE_FILES["Toy/test/Project.toml"].removeprefix("[deps]\n")
+                    + f'Outside = {{path = "{outside}"}}\nTrigger = {{path = "../../Trigger"}}\n')
+    files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/") or name == "args.jl"},
+             "Toy/test/Project.toml": test_project, "Trigger/Project.toml": 'name = "Trigger"\nuuid = "3c9e7a5d-1b2f-4d6e-8a0c-5e7f9b1d3a2c"\nversion = "0.1.0"\n',
+             "Trigger/src/Trigger.jl": "module Trigger\nend\n", "trigger.jl": 'using Outside, Trigger\nprintln("loaded")\n'}
+    count = tmp_path / "inits"
+    with own_daemon(repo, files, LIVE_CONFIG) as state:
+        first = live_client((state, repo), "run", "trigger.jl")
+        (outside / "ext" / "OutsideTriggerExt.jl").write_text(
+            f'module OutsideTriggerExt\nusing Outside, Trigger\n__init__() = open(io -> println(io), "{count}", "a")\nend\n')
+        second = live_client((state, repo), "run", "args.jl")
+    every = first.stdout + first.stderr + second.stdout + second.stderr
+    assert first.returncode == 1, every
+    if julia_version() < (1, 14) and "__init__" in broken:  # Julia 1.13 keeps the extension whose `__init__` threw
+        assert second.returncode == 1 and "restart the daemon by hand" in every and not count.exists(), every
+    else:
+        assert second.returncode == 0, every
+        assert count.read_text() == "\n", count.read_text()
 
 
 @JULIA_TESTS
 def test_a_live_run_writes_a_relative_output_into_the_job_directory(live: tuple[Path, Path]) -> None:
-    """Regression: warmd ran scripts in its tree, so a relative output path wrote into home."""
+    """Regression: the daemon ran scripts in its tree, so a relative output path wrote into home."""
     state, repo = live
     done = live_client(live, "run", "write.jl")
     assert done.returncode == 0, done.stdout + done.stderr
@@ -1208,8 +1247,8 @@ def test_a_live_run_leaves_no_environment_behind(live: tuple[Path, Path]) -> Non
 
 
 @JULIA_TESTS
-def test_a_live_suite_restarts_cold_when_a_cached_setup_names_a_redefined_type(live: tuple[Path, Path]) -> None:
-    """Regression: a cached setup kept the old struct, so its item failed until a cold restart."""
+def test_a_live_suite_rebuilds_cached_setups_after_a_redefined_type(live: tuple[Path, Path]) -> None:
+    """Regression: a cached setup kept the old struct."""
     state, repo = live
     first = live_client(live, "test")
     pid = daemon_pid(state)
@@ -1217,8 +1256,8 @@ def test_a_live_suite_restarts_cold_when_a_cached_setup_names_a_redefined_type(l
     source.write_text(source.read_text().replace("    x::Int\nend", "    x::Int\n    y::Int\nend\nPoint(x::Int) = Point(x, 0)").replace("abs(point.x)", "abs(point.x) + abs(point.y)"))
     second = live_client(live, "test")
     assert first.returncode == 0 and "WARMD-SKIP 1 of 3 items: skip = " in first.stdout, first.stdout + first.stderr
-    assert second.returncode == 0 and "Revise left stale types" in second.stderr and "Points.ORIGIN" in second.stderr, second.stdout + second.stderr
-    assert daemon_pid(state) != pid, "the daemon kept the stale setup"
+    assert second.returncode == 0, second.stdout + second.stderr
+    assert daemon_pid(state) == pid, second.stderr
 
 
 @JULIA_TESTS
@@ -1230,19 +1269,45 @@ def test_a_live_run_of_only_skipped_items_fails_and_says_why(live: tuple[Path, P
     assert on_gpu.returncode == 0, on_gpu.stdout + on_gpu.stderr
 
 
-@JULIA_TESTS
-def test_a_live_daemon_restarts_for_a_hashed_file(live: tuple[Path, Path]) -> None:
-    state, repo = live
-    pid = daemon_pid(state)
-    project = repo / "Toy" / "test" / "Project.toml"
-    project.write_text(project.read_text() + "\n")
-    done = live_client(live, "run", "args.jl")
-    assert done.returncode == 0 and "a hashed file changed" in done.stderr, done.stdout + done.stderr
-    assert daemon_pid(state) != pid
+DEP_UUID = "0c9d6a1e-8b2f-4f57-9f6e-5a4b3c2d1e0f"
 
 
 @JULIA_TESTS
-def test_a_live_daemon_restarts_for_a_changed_constant_and_keeps_function_edits_warm(tmp_path: Path) -> None:
+def test_a_live_dependency_edit_uses_the_daemons_project(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    files = {**LIVE_FILES, "activate.jl": "using Pkg; Pkg.activate(mktempdir())\n",
+             "active.jl": 'println("PROJECT ", basename(dirname(Base.active_project())))\n'}
+    with own_daemon(repo, files, LIVE_CONFIG) as state:
+        first = live_client((state, repo), "run", "activate.jl")
+        assert first.returncode == 0, first.stdout + first.stderr
+        project = repo / "Toy" / "test" / "Project.toml"
+        project.write_text(project.read_text() + "\n# Check the current project after a sync.\n")
+        second = live_client((state, repo), "run", "active.jl")
+    assert second.returncode == 0 and "PROJECT test" in second.stdout, second.stdout + second.stderr
+
+
+@JULIA_TESTS
+def test_a_live_daemon_moves_to_a_new_dependency_version_without_restarting(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    dependency = {f"Dep{n}/Project.toml": f'name = "Dep"\nuuid = "{DEP_UUID}"\nversion = "{n}.0.0"\n' for n in (1, 2)}
+    dependency |= {f"Dep{n}/src/Dep.jl": f"module Dep\nanswer() = {n}\nend\n" for n in (1, 2)}
+    manifest = 'manifest_format = "2.0"\n\n[[deps.Dep]]\npath = "../Dep1"\nuuid = "' + DEP_UUID + '"\nversion = "1.0.0"\n'
+    files = {**LIVE_FILES, **dependency, "Toy/Project.toml": LIVE_FILES["Toy/Project.toml"] + f'\n[deps]\nDep = "{DEP_UUID}"\n',
+             "Toy/Manifest.toml": manifest, "Toy/src/Toy.jl": LIVE_FILES["Toy/src/Toy.jl"].replace("module Toy\n", "module Toy\nusing Dep\n"),
+             "dep.jl": 'using Toy\nprintln("DEP ", Toy.Dep.answer())\n'}
+    config = LIVE_CONFIG.replace('project = "test"', 'project = "."').replace('"Toy/Project.toml"', '"Toy/Project.toml", "Toy/Manifest.toml"')
+    with own_daemon(repo, files, config) as state:
+        first = live_client((state, repo), "run", "dep.jl")
+        assert first.returncode == 0 and "DEP 1" in first.stdout, first.stdout + first.stderr
+        pid = daemon_pid(state)
+        (repo / "Toy" / "Manifest.toml").write_text(manifest.replace("Dep1", "Dep2").replace('"1.0.0"', '"2.0.0"'))
+        second = live_client((state, repo), "run", "dep.jl")
+        assert second.returncode == 0 and "DEP 2" in second.stdout, second.stdout + second.stderr
+        assert daemon_pid(state) == pid, second.stderr
+
+
+@JULIA_TESTS
+def test_a_live_daemon_applies_a_changed_constant_and_function(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     source_name = "Toy/src/Toy.jl"
     source = "module Toy\nconst WIDTH = 32\nconst BLOCKS = WIDTH * 2\nanswer() = 1\nend\n"
@@ -1256,9 +1321,7 @@ def test_a_live_daemon_restarts_for_a_changed_constant_and_keeps_function_edits_
         (repo / source_name).write_text(source.replace("WIDTH = 32", "WIDTH = 64"))
         revised = live_client(live, "run", "bindings.jl")
         assert revised.returncode == 0 and "BINDINGS 64 128 1" in revised.stdout, revised.stdout + revised.stderr
-        assert "Revise changed a top-level binding" in revised.stderr and "; restarting the daemon" in revised.stderr, revised.stderr
-        assert daemon_pid(state) != pid
-        pid = daemon_pid(state)
+        assert daemon_pid(state) == pid, revised.stderr
         (repo / source_name).write_text(source.replace("WIDTH = 32", "WIDTH = 64").replace("answer() = 1", "answer() = 2"))
         warm = live_client(live, "run", "bindings.jl")
         assert warm.returncode == 0 and "BINDINGS 64 128 2" in warm.stdout, warm.stdout + warm.stderr
@@ -1266,19 +1329,19 @@ def test_a_live_daemon_restarts_for_a_changed_constant_and_keeps_function_edits_
 
 
 @JULIA_TESTS
-def test_a_live_daemon_restarts_after_edits_revise_cannot_apply(live: tuple[Path, Path]) -> None:
-    """A syntax error fails the revision, then the next daemon's load; the fixed file serves again."""
+def test_a_live_daemon_fails_a_run_revise_cannot_apply_and_stays(live: tuple[Path, Path]) -> None:
     state, repo = live
     source = repo / "Toy" / "src" / "Toy.jl"
     good = source.read_text()
+    pid = daemon_pid(state)
     source.write_text(good + "norm2(point::Point) = (\n")
     try:
         broken = live_client(live, "run", "args.jl")
     finally:
         source.write_text(good)  # later tests share the daemon
-    assert broken.returncode == 79 and "the daemon needs a cold restart" in broken.stderr and "failed to precompile" in broken.stdout, broken.stdout + broken.stderr
+    assert broken.returncode == 1 and "Revise failed" in broken.stdout + broken.stderr, broken.stdout + broken.stderr
     fixed = live_client(live, "run", "args.jl")
-    assert fixed.returncode == 0, fixed.stdout + fixed.stderr
+    assert fixed.returncode == 0 and daemon_pid(state) == pid, fixed.stdout + fixed.stderr
 
 
 @JULIA_TESTS
