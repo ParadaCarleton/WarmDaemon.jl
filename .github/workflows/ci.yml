@@ -1,0 +1,27 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      JULIA_NUM_THREADS: "4"  # test items must run beside each other
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: pre
+      - uses: julia-actions/cache@v2
+      - uses: astral-sh/setup-uv@v6
+      - name: Julia tests
+        run: julia --project=. -e 'using Pkg; Pkg.instantiate(); Pkg.test()'
+      - name: Client and live daemon tests
+        run: uv run --no-project --with pytest --with hypothesis python -m pytest -q -p no:cacheprovider test/test_warmd.py
+        env:
+          WARMD_JULIA_TESTS: "1"
