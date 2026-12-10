@@ -387,7 +387,7 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     if isnothing(cpu_use)
         println("WARMD-CPU use unavailable: no shared CPU items ran")
     else
-        println("WARMD-CPU use $(round(cpu_use; digits = 3)): $(round(cpu_seconds; digits = 1)) cpu-s over $(round(cpu_wall; digits = 1)) s on $(Threads.nthreads()) threads, $(warm ? "warm" : "cold") run: compile $(round(100 * shared_compile_seconds / shared_seconds; digits = 1))% of shared item-s ($(round(shared_seconds; digits = 1)) s; cold above $(round(Int, 100 * COLD_COMPILE_SHARE))%)")
+        println("WARMD-CPU use $(round(cpu_use; digits = 3)): $(round(cpu_seconds; digits = 1)) cpu-s over $(round(cpu_wall; digits = 1)) s on $(Threads.nthreads()) threads, $(warm ? "warm" : "cold") run: compile $(round(100 * shared_compile_seconds / shared_seconds; digits = 1))% of shared item-s ($(round(shared_seconds; digits = 1)) s; cold above $(round(Int, 100 * COLD_COMPILE_SHARE))% and $COLD_COMPILE_SECONDS compile-s)")
     end
     println("WARMD-MEM daemon peak RSS $(round(Sys.maxrss() / 2^30; digits = 1)) GiB")
     return (; passed, cpu_use, warm)

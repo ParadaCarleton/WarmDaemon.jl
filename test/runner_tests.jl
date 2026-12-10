@@ -228,6 +228,7 @@ end
     runs = [run_items(source; path), run_items(source; path), run_items(replace(source, "@test 0 + 1 == 1" => "@test 1 == 1"); path)]
     @test [outcome.warm for (outcome, _) in runs] == [false, true, false]
     @test count(((_, printed),) -> occursin("cold run: compile", printed), runs) == 2
+    @test all(((_, printed),) -> occursin("cold above 10% and 0.1 compile-s", printed), runs)
 end
 
 @testset "an `:alone` item's idle time stays outside the compile measurement" begin
