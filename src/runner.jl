@@ -254,41 +254,55 @@ struct Progress
     lock::ReentrantLock
 end
 
-"""Run `prepared`, record its duration and testset, and print its line."""
-function run_recorded!(progress::Progress, prepared::Prepared)::Nothing
+const ItemTiming = @NamedTuple{started::Float64, stopped::Float64}
+
+"""Run `prepared`. Record its duration and testset. Print its line and return its timing."""
+function run_recorded!(progress::Progress, prepared::Prepared)::ItemTiming
     started = time()
     testset = run_item(prepared)
-    seconds = time() - started
+    stopped = time()
+    seconds = stopped - started
     Base.@lock progress.lock begin
         DURATIONS[prepared.item.name] = seconds
         Test.record(progress.results, testset)
         progress.finished[] += 1
         println("DONE ($(progress.finished[])/$(progress.total)) $(round(seconds; digits = 1)) secs $(prepared.item.name)")
     end
-    return nothing
+    return (; started, stopped)
 end
 
-"""The time and process CPU seconds when the last shared item of `run_together!` ended."""
-const SharedEnd = @NamedTuple{wall::Float64, cpu::Float64}
+const SharedEnd = @NamedTuple{wall::Float64, cpu::Float64, compile_ns::UInt64}
+
+"""Read the wall, process CPU, and compile counters at the end of the CPU-use window."""
+shared_end_counters()::SharedEnd = (; wall = time(), cpu = process_cpu_seconds(), compile_ns = Base.cumulative_compile_time_ns()[1])
+
+"""Return the seconds of `timing` before `cutoff`."""
+seconds_before(timing::ItemTiming, cutoff::Real)::Float64 = max(0, min(timing.stopped, cutoff) - timing.started)
 
 """
 Run `shared` on one worker task per thread, each taking the longest item left. A nonempty `lane` takes one of the workers,
 which runs the lane's items one at a time in their order, then takes shared items. After an interrupt or a failed worker,
-the rest take no new item; the client ends the process when it leaves during the run. Returns when the last shared item ended.
+the rest take no new item. Return the counters and item seconds through the end of the shared CPU items.
 """
-function run_together!(progress::Progress, lane::Vector{Prepared}, shared::Vector{Prepared})::SharedEnd
+function run_together!(progress::Progress, lane::AbstractVector{Prepared}, shared::AbstractVector{Prepared})::@NamedTuple{ended::SharedEnd, item_seconds::Float64}
     queue, stopping = Channel{Prepared}(length(shared)), Threads.Atomic{Bool}(false)
     foreach(each -> put!(queue, each), shared)
     close(queue)
-    left, ended = Threads.Atomic{Int}(length(shared)), Ref((; wall = time(), cpu = process_cpu_seconds()))
+    left, ended = Threads.Atomic{Int}(length(shared)), Ref(shared_end_counters())
+    lane_timings = ItemTiming[]
     run_lane() = for each in lane
         stopping[] && return
-        run_recorded!(progress, each)
+        push!(lane_timings, run_recorded!(progress, each))
     end
-    take_shared() = for each in queue
-        stopping[] && return
-        run_recorded!(progress, each)
-        Threads.atomic_sub!(left, 1) == 1 && (ended[] = (; wall = time(), cpu = process_cpu_seconds()))
+    function take_shared()::Float64
+        seconds = 0.0
+        for each in queue
+            stopping[] && break
+            timing = run_recorded!(progress, each)
+            seconds += timing.stopped - timing.started
+            Threads.atomic_sub!(left, 1) == 1 && (ended[] = shared_end_counters())
+        end
+        return seconds
     end
     lane_worker = isempty(lane) ? Task[] : [Threads.@spawn (run_lane(); take_shared())]
     workers = [lane_worker; [Threads.@spawn(take_shared()) for _ in 1:min(Threads.nthreads() - length(lane_worker), length(shared))]]
@@ -299,7 +313,9 @@ function run_together!(progress::Progress, lane::Vector{Prepared}, shared::Vecto
         foreach(worker -> try wait(worker) catch end, workers)  # the first failure is rethrown below
         rethrow()
     end
-    return ended[]
+    cutoff = ended[].wall
+    item_seconds = sum(fetch, workers; init = 0.0) + sum(timing -> seconds_before(timing, cutoff), lane_timings; init = 0.0)
+    return (; ended = ended[], item_seconds)
 end
 
 """
@@ -332,12 +348,12 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     progress = Progress(DefaultTestSet(SETTINGS[].package_name), Ref(0), length(items), ReentrantLock())
     world = Base.get_world_counter()
     shared = kind(false, false)
-    shared_end = run_together!(progress, kind(true, false), shared)
-    shared_compile_seconds = (Base.cumulative_compile_time_ns()[1] - compile_start) / 1.0e9
+    window = run_together!(progress, kind(true, false), shared)
+    shared_compile_seconds = (window.ended.compile_ns - compile_start) / 1.0e9
     world_held = Base.get_world_counter() == world  # `:alone` items may define methods; only the lane and shared items count
     # The CPU-use gate ends with the last shared item; a lane that runs on keeps one thread busy while the device works.
-    cpu_wall, cpu_seconds = shared_end.wall - wall_start, shared_end.cpu - cpu_start
-    measured_cpu = any(each -> !isnothing(each.body), shared)
+    cpu_wall, cpu_seconds = window.ended.wall - wall_start, window.ended.cpu - cpu_start
+    measured_cpu = cpu_wall > 0 && window.item_seconds > 0 && any(each -> !isnothing(each.body), shared)
     cpu_use = measured_cpu ? cpu_seconds / (cpu_wall * Threads.nthreads()) : nothing
     alone = [kind(false, true); kind(true, true)]
     foreach(each -> run_recorded!(progress, each), alone)
@@ -359,14 +375,14 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     compile_seconds = (Base.cumulative_compile_time_ns()[1] - compile_start) / 1.0e9
     item_seconds = sum(DURATIONS[item.name] for item in items)
     # Warmth qualifies `cpu_use`, so it covers the same items: an `:alone` item may idle on purpose.
-    shared_seconds = sum((DURATIONS[each.item.name] for each in [kind(true, false); kind(false, false)]); init = 0.0)
+    shared_seconds = window.item_seconds
     warm = measured_cpu && shared_compile_seconds <= max(COLD_COMPILE_SHARE * shared_seconds, COLD_COMPILE_SECONDS)
     gpu = count(each -> on_gpu(each.item), prepared)
     println("WARMD-SUITE wall $(round(wall; digits = 1)) s, item-s $(round(item_seconds; digits = 1)), compile $(round(compile_seconds; digits = 1)) s, $(length(alone)) of $(length(items)) items alone, $gpu on the GPU")
     if isnothing(cpu_use)
         println("WARMD-CPU use unavailable: no shared CPU items ran")
     else
-        println("WARMD-CPU use $(round(cpu_use; digits = 3)): $(round(cpu_seconds; digits = 1)) cpu-s over $(round(cpu_wall; digits = 1)) s on $(Threads.nthreads()) threads, $(warm ? "warm" : "cold") run: compile $(round(100 * shared_compile_seconds / shared_seconds; digits = 1))% of shared item-s (cold above $(round(Int, 100 * COLD_COMPILE_SHARE))%)")
+        println("WARMD-CPU use $(round(cpu_use; digits = 3)): $(round(cpu_seconds; digits = 1)) cpu-s over $(round(cpu_wall; digits = 1)) s on $(Threads.nthreads()) threads, $(warm ? "warm" : "cold") run: compile $(round(100 * shared_compile_seconds / shared_seconds; digits = 1))% of shared item-s ($(round(shared_seconds; digits = 1)) s; cold above $(round(Int, 100 * COLD_COMPILE_SHARE))%)")
     end
     println("WARMD-MEM daemon peak RSS $(round(Sys.maxrss() / 2^30; digits = 1)) GiB")
     return (; passed, cpu_use, warm)

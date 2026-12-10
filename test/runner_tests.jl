@@ -318,7 +318,9 @@ end
     @test outcome.passed
     suite_wall = parse(Float64, only(match(r"WARMD-SUITE wall ([\d.]+) s", printed)))
     window = parse(Float64, only(match(r"cpu-s over ([\d.]+) s on", printed)))
+    shared_item_seconds = parse(Float64, only(match(r"of shared item-s \(([\d.]+) s", printed)))
     @test suite_wall - window > 5
+    @test shared_item_seconds <= 2 * window + 0.2
 end
 
 @testset "a run that leaves GPU items out refuses a file of GPU items only" begin
