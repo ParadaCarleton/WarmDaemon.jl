@@ -1,5 +1,7 @@
 [deps]
 DaemonMode = "d749ddd5-2b29-4920-8305-6ff5a704e36e"
+LinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"
+Random = "9a3f8284-a2c9-5f02-9a11-845980a1fd5c"
 Supposition = "5a0628fe-1738-4658-9b6d-0b7605a9755b"
 Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 WarmDaemon = "0f3b9e47-3bab-4ec9-95cc-38b67b2e5215"

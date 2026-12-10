@@ -422,6 +422,14 @@ def test_the_client_restarts_a_daemon_of_another_installed_warmd(state: Path, tm
     assert done.returncode == 73 and requests[0] == ["STOP"] and "installed warmd changed" in done.stderr, done.stderr
 
 
+@pytest.mark.parametrize("name", ["Manifest.toml", "Manifest-v1.14.toml"])
+def test_the_code_hash_covers_every_manifest(tmp_path: Path, name: str) -> None:
+    """Regression: an install that changed only a versioned manifest left running daemons on their old dependencies."""
+    before = warmd.code_hash(tmp_path)
+    (tmp_path / name).write_text("julia_version = \"1.14.0\"\n")
+    assert warmd.code_hash(tmp_path) != before
+
+
 def test_the_client_restarts_a_daemon_on_another_image_of_the_tree(state: Path, tmp_path: Path) -> None:
     repo = make_repo(tmp_path)
     requests: list[list[str]] = []
