@@ -99,7 +99,7 @@ end
 @testset "a device probe reports its problem" begin
     # Regression: a daemon whose CUDA context held a sticky error (code 999) failed the next job at its first CUDA call.
     @test W.device_problem(Function[() -> nothing, () -> "context broken"]) == "context broken"
-    @test W.device_problem(Function[() -> nothing]) === nothing
+    @test W.device_problem(view([() -> nothing], :)) === nothing
     thrown = W.device_problem(Function[() -> error("probe exploded")])
     @test startswith(thrown, "A device probe threw:\n") && occursin("probe exploded", thrown)
     # A probe must answer a reason or `nothing`; any other answer is a broken probe, reported as such.

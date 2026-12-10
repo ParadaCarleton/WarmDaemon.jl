@@ -99,10 +99,10 @@ const DEVICE_PROBES = Function[]
 Why the daemon's device cannot serve the next run, or `nothing`: the first problem a probe of `probes` reports. A probe
 that throws reports its error.
 """
-function device_problem(probes::Vector{Function})::Union{Nothing, String}
+function device_problem(probes::AbstractVector{<:Function})::Union{Nothing, AbstractString}
     for probe in probes
         problem = try
-            Base.invokelatest(probe)::Union{Nothing, String}
+            Base.invokelatest(probe)::Union{Nothing, AbstractString}
         catch thrown
             "A device probe threw:\n" * sprint(showerror, thrown, catch_backtrace())
         end
