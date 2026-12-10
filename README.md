@@ -43,7 +43,7 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 | `package` | Package directory, from the repository root |
 | `project` | Environment the daemon runs, from `package` |
 | `julia` | Optional juliaup channel, such as `fork` |
-| `hashed` | Files whose change restarts the daemon (Project and Manifest files) |
+| `hashed` | Project and Manifest files to check for environment changes |
 | `preload` | Optional environments, from `package`, whose packages load at the first run; a load that fails fails that run |
 | `gpu_packages` | Optional packages that load only in GPU items; those items run one at a time beside the CPU items |
 | `startup` | Optional Julia code that runs in `Main` after the packages load |
@@ -69,6 +69,7 @@ Run the commands from the root of a boxrun job directory. `bin/warmd` lists the 
 - A run fails when Revise cannot apply an edit, or when it leaves an extension failed to load.
 - The gate queues each tracked file whose inode, mtime or size changed since the last gate stamped it. It stamps before Revise reads and does not wait for Revise's file watcher.
 - A change to a hashed Project or Manifest file installs in the running daemon, and Revise moves each loaded package.
+- The daemon restarts after a change to `warmd.toml`.
 - A new installed warmd or system image applies when the daemon next starts.
 - A CUDA context with a sticky error, or with work still pending after 30 s, restarts the daemon cold before the next run (`WarmDaemonCUDAExt`).
 - A daemon can exit before it takes a run, as for a restart. The client then sends the run once more to the next daemon.

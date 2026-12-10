@@ -95,7 +95,7 @@ def test_a_second_daemon_fails_and_keeps_the_first_ones_socket(state: Path) -> N
 
 
 def repo_hash(repo: Path) -> str:
-    return warmd.tree_hash(repo, warmd.read_config(repo))
+    return warmd.config_hash(repo)
 
 
 def write_status(state: Path, tree_hash: str, threads: int, pid: int | None = None, image: str = "none") -> None:
@@ -401,7 +401,17 @@ def test_the_client_syncs_only_after_the_daemon_releases_the_sync_lock(state: Pa
     assert not synced_while_held and waiting.returncode == 0 and (state / "toy" / "tree" / SCRIPT).exists(), stderr
 
 
-@pytest.mark.parametrize("differs", ["hash", "code_hash", "image"])
+def test_the_client_stops_a_daemon_with_old_launch_settings(state: Path, tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    requests: list[list[str]] = []
+    with serve(state, 6, repo_hash(repo), requests):
+        (repo / "warmd.toml").write_text(CONFIG.replace('project = "test"', 'project = "."'))
+        done = client(state, repo, "test", OMP_NUM_THREADS="6")
+    assert done.returncode == 73 and "warmd.toml changed" in done.stderr, done.stderr
+    assert requests == [["STOP"]]
+
+
+@pytest.mark.parametrize("differs", ["code_hash", "image"])
 def test_the_client_uses_a_running_daemon_that_differs(state: Path, tmp_path: Path, differs: str) -> None:
     """Regression: a changed hashed file, installed warmd or system image restarted the daemon cold."""
     repo = make_repo(tmp_path)
