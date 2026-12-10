@@ -311,7 +311,7 @@ moves the world age under their cached AD interpreters. Prints a summary; return
 the process CPU use as a share of its threads until the last shared item ended, and whether the run was warm: its shared items
 compiled for at most `COLD_COMPILE_SHARE` of their seconds.
 """
-function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::ItemSuite, gpu_packages::Vector{String}, gpu_items::Bool)::@NamedTuple{passed::Bool, cpu_use::Float64, warm::Bool}
+function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::ItemSuite, gpu_packages::Vector{String}, gpu_items::Bool)::@NamedTuple{passed::Bool, cpu_use::Union{Nothing, Float64}, warm::Bool}
     # Measure from discovery on: the serial build counts against the CPU-use gate.
     Base.cumulative_compile_timing(true)
     compile_start, wall_start, cpu_start = Base.cumulative_compile_time_ns()[1], time(), process_cpu_seconds()
@@ -331,12 +331,14 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     kind(gpu::Bool, alone::Bool)::Vector{Prepared} = filter(each -> on_gpu(each.item) == gpu && runs_alone(each.item, setups) == alone, prepared)
     progress = Progress(DefaultTestSet(SETTINGS[].package_name), Ref(0), length(items), ReentrantLock())
     world = Base.get_world_counter()
-    shared_end = run_together!(progress, kind(true, false), kind(false, false))
+    shared = kind(false, false)
+    shared_end = run_together!(progress, kind(true, false), shared)
     shared_compile_seconds = (Base.cumulative_compile_time_ns()[1] - compile_start) / 1.0e9
     world_held = Base.get_world_counter() == world  # `:alone` items may define methods; only the lane and shared items count
     # The CPU-use gate ends with the last shared item; a lane that runs on keeps one thread busy while the device works.
     cpu_wall, cpu_seconds = shared_end.wall - wall_start, shared_end.cpu - cpu_start
-    cpu_use = cpu_seconds / (cpu_wall * Threads.nthreads())
+    measured_cpu = any(each -> !isnothing(each.body), shared)
+    cpu_use = measured_cpu ? cpu_seconds / (cpu_wall * Threads.nthreads()) : nothing
     alone = [kind(false, true); kind(true, true)]
     foreach(each -> run_recorded!(progress, each), alone)
     wall = time() - wall_start
@@ -358,10 +360,14 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     item_seconds = sum(DURATIONS[item.name] for item in items)
     # Warmth qualifies `cpu_use`, so it covers the same items: an `:alone` item may idle on purpose.
     shared_seconds = sum((DURATIONS[each.item.name] for each in [kind(true, false); kind(false, false)]); init = 0.0)
-    warm = shared_compile_seconds <= max(COLD_COMPILE_SHARE * shared_seconds, COLD_COMPILE_SECONDS)
+    warm = measured_cpu && shared_compile_seconds <= max(COLD_COMPILE_SHARE * shared_seconds, COLD_COMPILE_SECONDS)
     gpu = count(each -> on_gpu(each.item), prepared)
     println("WARMD-SUITE wall $(round(wall; digits = 1)) s, item-s $(round(item_seconds; digits = 1)), compile $(round(compile_seconds; digits = 1)) s, $(length(alone)) of $(length(items)) items alone, $gpu on the GPU")
-    println("WARMD-CPU use $(round(cpu_use; digits = 3)): $(round(cpu_seconds; digits = 1)) cpu-s over $(round(cpu_wall; digits = 1)) s on $(Threads.nthreads()) threads, $(warm ? "warm" : "cold") run: compile $(round(100 * shared_compile_seconds / shared_seconds; digits = 1))% of shared item-s (cold above $(round(Int, 100 * COLD_COMPILE_SHARE))%)")
+    if isnothing(cpu_use)
+        println("WARMD-CPU use unavailable: no shared CPU items ran")
+    else
+        println("WARMD-CPU use $(round(cpu_use; digits = 3)): $(round(cpu_seconds; digits = 1)) cpu-s over $(round(cpu_wall; digits = 1)) s on $(Threads.nthreads()) threads, $(warm ? "warm" : "cold") run: compile $(round(100 * shared_compile_seconds / shared_seconds; digits = 1))% of shared item-s (cold above $(round(Int, 100 * COLD_COMPILE_SHARE))%)")
+    end
     println("WARMD-MEM daemon peak RSS $(round(Sys.maxrss() / 2^30; digits = 1)) GiB")
     return (; passed, cpu_use, warm)
 end
@@ -390,14 +396,16 @@ end
 """Run the suite and report advisory CPU use when `floor` is set. Return the exit code."""
 function run_with_cpu_floor(run_once::Run, floor::Union{Nothing, Real})::Int where {Run}
     first_run = run_once(true)
-    isnothing(floor) && return first_run.passed ? 0 : 1
+    (isnothing(floor) || isnothing(first_run.cpu_use)) && return first_run.passed ? 0 : 1
     if first_run.warm
         measured_run = first_run
     else
         println("WARMD-RERUN the first run compiled cold; rerunning CPU items to measure warm CPU use")
         measured_run = run_once(false)
     end
-    if !measured_run.warm
+    if isnothing(measured_run.cpu_use)
+        return first_run.passed && measured_run.passed ? 0 : 1
+    elseif !measured_run.warm
         println("WARMD-CPU WARNING: the rerun compiled cold too, so no warm run measured CPU use")
     elseif measured_run.cpu_use >= floor
         println("WARMD-CPU passed: use at least $floor")

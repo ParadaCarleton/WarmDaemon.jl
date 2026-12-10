@@ -187,6 +187,18 @@ end
     @test Base.invokelatest(() -> Main.GpuRuns.runs[]) == 1
 end
 
+@testset "GPU-only and alone-only suites pass without a CPU-use measurement" begin
+    alone = "@testitem \"CPU alone\" tags = [:alone] begin\n    @test true\nend\n"
+    gpu = "@testitem \"GPU only\" begin\n    using LinearAlgebra: LinearAlgebra\n    @test true\nend\n"
+    skipped = "@testitem \"skipped CPU item\" skip = true begin\n    @test false\nend\n"
+    for source in (alone, gpu, gpu * skipped)
+        code, printed = with_gpu_packages(() -> run_gated(mktempdir(), source), ["LinearAlgebra"])
+        @test code == 0
+        @test occursin("WARMD-CPU use unavailable: no shared CPU items ran", printed)
+        @test !occursin("WARMD-RERUN", printed)
+    end
+end
+
 @testset "a whole suite that compiles cold twice warns and passes" begin
     # Each run compiles for fresh types, so no run is warm, and the shared item leaves the world age alone.
     source = """
