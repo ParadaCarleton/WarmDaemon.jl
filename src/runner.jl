@@ -178,6 +178,7 @@ end
 function forget_setups!()::Nothing
     empty!(SETUP_HASHES)
     empty!(MODULES)
+    empty!(INCLUDES)
     return nothing
 end
 

@@ -334,6 +334,13 @@ end
     @test INCLUDE_RUNS == [true, false, false, true]
 end
 
+@testset "forgetting cached modules clears their include records" begin
+    @test !isempty(W.INCLUDES["setup IncludingSetup"])
+    @test any(startswith("an item and its setup include files:"), keys(W.INCLUDES))
+    W.forget_setups!()
+    @test isempty(W.INCLUDES)
+end
+
 module CacheToy
 struct Point
     x::Int
