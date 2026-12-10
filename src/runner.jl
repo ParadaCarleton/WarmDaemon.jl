@@ -23,7 +23,7 @@ const MODULES = Dict{String, Module}()
 const SETUP_HASHES = Dict{Symbol, UInt}()
 """Seconds of each item's last run in this daemon, so the longest items start first."""
 const DURATIONS = Dict{String, Float64}()
-"""A run is cold when its compile seconds exceed this share of its shared item seconds (one job: warm 1.3%, cold 49%)."""
+"""Compile share threshold for shared item seconds in the CPU-use window."""
 const COLD_COMPILE_SHARE = 0.1
 """A run is cold only above this many compile seconds: each run compiles milliseconds, a share of short items' seconds."""
 const COLD_COMPILE_SECONDS = 0.1
@@ -324,13 +324,16 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
 end
 
 """
-Run the items of `files` in this process, longest previous duration first. Shared items run on every thread at once, and GPU
-items run one at a time in a lane on one of those threads. Then `runs_alone` items run one at a time: CPU items, then GPU
-items. `gpu_items = false` leaves the GPU items out. A run whose items all skip fails, naming each skip reason. Every item is
-built first, with its `using`s, so GPU packages load before items run: a method defined while items run beside each other
-moves the world age under their cached AD interpreters. Prints a summary; returns whether all passed at any testset depth,
-the process CPU use as a share of its threads until the last shared item ended, and whether the run was warm: its shared items
-compiled for at most `COLD_COMPILE_SHARE` of their seconds.
+Build all items in `files` before they run to hold the world age steady during concurrent execution.
+Run shared CPU items in order of longest previous duration first.
+Run shared GPU items in a serial lane on one thread.
+Run alone items in series after the shared items, with CPU items first.
+Set `gpu_items = false` to omit GPU items.
+Fail when all selected items skip and report their skip reasons.
+Print the suite summary and return its pass status, CPU use, and warmth.
+Measure CPU use and warmth through the end of the shared CPU items.
+Return `nothing` for CPU use when no shared CPU item ran.
+Mark a measured run cold when compile time exceeds both `COLD_COMPILE_SECONDS` and `COLD_COMPILE_SHARE` of measured item time.
 """
 function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::ItemSuite, gpu_packages::Vector{String}, gpu_items::Bool)::@NamedTuple{passed::Bool, cpu_use::Union{Nothing, Float64}, warm::Bool}
     # Measure from discovery on: the serial build counts against the CPU-use gate.
@@ -403,9 +406,10 @@ function suite_files(suite::ItemSuite)::Vector{String}
 end
 
 """
-Run the whole suite, or the test files `names` (paths from the tree root), and return the exit code. A whole suite with a
-`cpu_use_floor` that runs cold (compile over `COLD_COMPILE_SHARE` of its shared item seconds) runs its CPU items again.
-Print a warning when the warm run is under the floor, or when no run is warm. A test failure in either run fails.
+Run the whole suite or the test files `names` relative to the tree root.
+Rerun CPU items when a whole suite has a `cpu_use_floor` and its first measurement is cold.
+Warn when the warm measurement falls below the floor or both measurements are cold.
+Return a failed exit code when either run fails.
 """
 function run_tests(suite::ItemSuite, names::Vector{String}, ::Module)::Int
     all_files = suite_files(suite)
