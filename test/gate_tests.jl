@@ -1,5 +1,5 @@
-"""Write the package `name` under `tree` with `answer() = 1`, load it, and return its source file and module."""
-function load_gate_package(tree::String, name::String, contents::String = "module $name\nanswer() = 1\nend\n")::Tuple{String, Module}
+"""Write and load a package under `tree`. Return its source file and module."""
+function load_gate_package(tree::AbstractString, name::AbstractString, contents::AbstractString = "module $name\nanswer() = 1\nend\n")::Tuple{AbstractString, Module}
     mkpath(joinpath(tree, name, "src"))
     write(joinpath(tree, name, "Project.toml"), "name = \"$name\"\nuuid = \"$(Base.UUID(rand(UInt128)))\"\nversion = \"0.1.0\"\n")
     source = joinpath(tree, name, "src", "$name.jl")
@@ -71,8 +71,8 @@ end
 
 @testset "an edit to a struct and a constant applies in the running session" begin
     tree = mktempdir()
-    text(fields, width) = "module GateTypes\nconst WIDTH = $width\nconst BLOCKS = WIDTH * 2\nstruct Point\n$fields\nend\nend\n"
-    source, gate_module = load_gate_package(tree, "GateTypes", text("x::Int", 32))
+    text(fields::AbstractString, width::Integer)::AbstractString = "module GateTypes\nconst WIDTH = $width\nconst BLOCKS = WIDTH * 2\nstruct Point\n$fields\nend\nend\n"
+    source, gate_module = load_gate_package(tree, "GateTypes", SubString(text("x::Int", 32)))
     W.record_stamps!(tree)
     problem = @lock W.Revise.revise_lock begin
         replace_file(source, text("x::Int\ny::Int", 64))
