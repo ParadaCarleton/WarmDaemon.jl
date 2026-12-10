@@ -187,39 +187,37 @@ end
     @test Base.invokelatest(() -> Main.GpuRuns.runs[]) == 1
 end
 
-@testset "a whole suite that compiles cold twice warns and passes" begin
-    # Each run evaluates fresh methods, so no run is warm; `:alone` lets the item move the world age.
-    source = """
-    @testitem "compiles every run" tags = [:alone] begin
-        sleep(0.05)
-        for _ in 1:200
-            name = gensym(:fresh)
-            Core.eval(Main, :(\$name(x) = sum(abs2, x) + length(string(x))))
-            @test Base.invokelatest(getfield(Main, name), [1.0, 2.0]) > 0
-        end
+@testset "GPU-only and alone-only suites pass without a CPU-use measurement" begin
+    alone = "@testitem \"CPU alone\" tags = [:alone] begin\n    @test true\nend\n"
+    gpu = "@testitem \"GPU only\" begin\n    using LinearAlgebra: LinearAlgebra\n    @test true\nend\n"
+    skipped = "@testitem \"skipped CPU item\" skip = true begin\n    @test false\nend\n"
+    for source in (alone, gpu, gpu * skipped)
+        code, printed = with_gpu_packages(() -> run_gated(mktempdir(), source), ["LinearAlgebra"])
+        @test code == 0
+        @test occursin("WARMD-CPU use unavailable: no shared CPU items ran", printed)
+        @test !occursin("WARMD-RERUN", printed)
     end
-    """
-    code, printed = run_gated(mktempdir(), source)
+end
+
+@testset "a whole suite that compiles cold twice warns and passes" begin
+    runs = Bool[]
+    function run_cold(gpu_items::Bool)::@NamedTuple{passed::Bool, cpu_use::Float64, warm::Bool}
+        push!(runs, gpu_items)
+        return (; passed = true, cpu_use = 0.1, warm = false)
+    end
+    code, printed = captured(() -> W.run_with_cpu_floor(run_cold, 0.5))
     @test code == 0
-    @test count("WARMD-SUITE wall", printed) == 2
+    @test runs == [true, false]
     @test occursin("WARMD-CPU WARNING: the rerun compiled cold too", printed)
     @test !occursin("WARMD-CPU passed", printed)
 end
 
-@testset "a run that compiles milliseconds is warm, though compile is most of its item seconds" begin
-    # Regression: a toy suite's rerun compiled 4 ms, 12% of its item seconds, so its CPU-use gate failed every time.
-    # One method: five compiled for over 0.1 s on 8 cores beside eight pytest workers.
-    source = """
-    @testitem "defines one method" tags = [:alone] begin
-        name = gensym(:short)
-        Core.eval(Main, :(\$name(x) = sum(abs2, x) + length(string(x))))
-        @test Base.invokelatest(getfield(Main, name), [1.0, 2.0]) > 0
-    end
-    """
-    outcome, printed = run_items(source; path = joinpath(mktempdir(), "short_tests.jl"))
-    # The run reproduces the case only while its compile share is over the share rule's limit.
-    @test parse(Float64, match(r"compile ([0-9.]+)% of item-s", printed)[1]) > 100 * W.COLD_COMPILE_SHARE
-    @test outcome.warm
+@testset "a run is cold only above both compile thresholds" begin
+    @test !W.compiled_cold(0.004, 0.033)
+    @test !W.compiled_cold(0.100, 0.033)
+    @test W.compiled_cold(0.101, 0.033)
+    @test !W.compiled_cold(0.3, 4.0)
+    @test W.compiled_cold(0.3, 2.0)
 end
 
 @testset "a run is cold while compile exceeds a tenth of its item seconds" begin
@@ -230,6 +228,22 @@ end
     runs = [run_items(source; path), run_items(source; path), run_items(replace(source, "@test 0 + 1 == 1" => "@test 1 == 1"); path)]
     @test [outcome.warm for (outcome, _) in runs] == [false, true, false]
     @test count(((_, printed),) -> occursin("cold run: compile", printed), runs) == 2
+    @test all(((_, printed),) -> occursin("cold above 10% and 0.1 compile-s", printed), runs)
+end
+
+@testset "an `:alone` item's idle time stays outside the compile measurement" begin
+    source = """
+    @testitem "runs beside others" begin
+        @test true
+    end
+    @testitem "idles alone" tags = [:alone] begin
+        sleep(0.25)
+    end
+    """
+    outcome, printed = run_items(source)
+    @test outcome.passed
+    shared_item_seconds = parse(Float64, only(match(r"of shared item-s \(([\d.]+) s", printed)))
+    @test shared_item_seconds ≈ round(W.DURATIONS["runs beside others"]; digits = 1)
 end
 
 const GPU_ITEM = "@testitem \"on the GPU NAME\" skip = !haskey(ENV, \"TOY_GPU\") begin\n    @test true\nend\n"
@@ -300,13 +314,27 @@ end
     @test outcome.passed
     suite_wall = parse(Float64, only(match(r"WARMD-SUITE wall ([\d.]+) s", printed)))
     window = parse(Float64, only(match(r"cpu-s over ([\d.]+) s on", printed)))
+    shared_item_seconds = parse(Float64, only(match(r"of shared item-s \(([\d.]+) s", printed)))
     @test suite_wall - window > 5
+    @test shared_item_seconds <= 2 * window + 0.2
 end
 
 @testset "a run that leaves GPU items out refuses a file of GPU items only" begin
     path = joinpath(mktempdir(), "gpu_only_tests.jl")
     write(path, "@testitem \"on the GPU only\" begin\n    using LinearAlgebra: LinearAlgebra\nend\n")
     @test_throws "leaves GPU items out" W.run_suite([path]; setup_files = [path], suite = W.SETTINGS[].suite, gpu_packages = ["LinearAlgebra"], gpu_items = false)
+end
+
+@testset "the runner accepts views of file names and GPU package names" begin
+    path = joinpath(TREE, "view_inputs_tests.jl")
+    write(path, "@testitem \"CPU item with view inputs\" begin\n    @test true\nend\n")
+    files = view([SubString(path, firstindex(path), lastindex(path))], :)
+    gpu_packages = view(["LinearAlgebra"], :)
+    outcome, _ = captured(() -> W.run_suite(files; setup_files = files, suite = W.SETTINGS[].suite, gpu_packages, gpu_items = true))
+    @test outcome.passed
+    names = view([basename(path)], :)
+    code, _ = captured(() -> W.run_tests(W.SETTINGS[].suite, names, Module(:ViewInputs)))
+    @test code == 0
 end
 
 @testset "the runner hoists an item's include" begin
