@@ -81,8 +81,8 @@ function retried_extension_problems()::Vector{String}
         modules = copy(get(Base.loaded_precompiles, extension.id, Module[]))  # loaded images
         Base.root_module_exists(extension.id) && push!(modules, Base.root_module(extension.id))  # loaded from source
         isempty(modules) || (UNPROVEN[extension.id] =
-            (; modules, problem = "extension $(extension.id.name) of $(extension.parentid.name) failed to load; " *
-            "if a fixed source does not take, restart the daemon by hand"))
+            (; problem = "extension $(extension.id.name) of $(extension.parentid.name) failed to load; " *
+            "if a fixed source does not take, restart the daemon by hand", modules))
     end
     Base.retry_load_extensions()
     filter!(UNPROVEN) do (id, failed)

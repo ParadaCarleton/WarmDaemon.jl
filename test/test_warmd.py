@@ -1170,6 +1170,7 @@ def test_a_live_run_fails_until_its_failed_extension_loads(tmp_path: Path) -> No
     assert first.returncode == second.returncode == 1, every
     assert "loaded" in first.stdout and problem in first.stdout + first.stderr, every
     assert "ARGS" not in second.stdout and problem in second.stdout + second.stderr, every
+    assert "restart the daemon by hand" in second.stdout + second.stderr, every
 
 
 @JULIA_TESTS
