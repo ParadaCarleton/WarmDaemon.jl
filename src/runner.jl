@@ -69,7 +69,7 @@ end
 setup_name(module_expression::Expr)::Symbol = module_expression.args[end - 1]
 
 """The `@testitem`s and `@testsetup` modules (name => module expression) defined in `files`."""
-function discover(files::Vector{String})::Tuple{Vector{Item}, Dict{Symbol, Expr}}
+function discover(files::AbstractVector{<:AbstractString})::Tuple{Vector{Item}, Dict{Symbol, Expr}}
     items, setups = Item[], Dict{Symbol, Expr}()
     for file in files, statement in Meta.parseall(read(file, String); filename = file).args
         Meta.isexpr(statement, :macrocall) || continue
@@ -201,7 +201,7 @@ end
 symbols_in(node::Any)::Vector{Symbol} = node isa Symbol ? [node] : node isa QuoteNode ? symbols_in(node.value) : node isa Expr ? reduce(vcat, symbols_in.(node.args); init = Symbol[]) : Symbol[]
 
 """Whether `item`'s body names one of `gpu_packages` in a `using` or `import`."""
-function needs_gpu(item::Item, gpu_packages::Vector{String})::Bool
+function needs_gpu(item::Item, gpu_packages::AbstractVector{<:AbstractString})::Bool
     loads(node::Any)::Bool = node isa Expr && (node.head in (:using, :import) ? any(in(Symbol.(gpu_packages)), symbols_in(node)) : any(loads, node.args))
     return loads(item.body)
 end
@@ -335,7 +335,7 @@ Measure CPU use and warmth through the end of the shared CPU items.
 Return `nothing` for CPU use when no shared CPU item ran.
 Mark a measured run cold when compile time exceeds both `COLD_COMPILE_SECONDS` and `COLD_COMPILE_SHARE` of measured item time.
 """
-function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::ItemSuite, gpu_packages::Vector{String}, gpu_items::Bool)::@NamedTuple{passed::Bool, cpu_use::Union{Nothing, Float64}, warm::Bool}
+function run_suite(files::AbstractVector{<:AbstractString}; setup_files::AbstractVector{<:AbstractString}, suite::ItemSuite, gpu_packages::AbstractVector{<:AbstractString}, gpu_items::Bool)::@NamedTuple{passed::Bool, cpu_use::Union{Nothing, Float64}, warm::Bool}
     # Measure from discovery on: the serial build counts against the CPU-use gate.
     Base.cumulative_compile_timing(true)
     compile_start, wall_start, cpu_start = Base.cumulative_compile_time_ns()[1], time(), process_cpu_seconds()
@@ -411,7 +411,7 @@ Rerun CPU items when a whole suite has a `cpu_use_floor` and its first measureme
 Warn when the warm measurement falls below the floor or both measurements are cold.
 Return a failed exit code when either run fails.
 """
-function run_tests(suite::ItemSuite, names::Vector{String}, ::Module)::Int
+function run_tests(suite::ItemSuite, names::AbstractVector{<:AbstractString}, ::Module)::Int
     all_files = suite_files(suite)
     files = isempty(names) ? filter(file -> any(suffix -> endswith(file, suffix), suite.test_suffixes), all_files) : joinpath.(SETTINGS[].tree, names)
     run_once(gpu_items::Bool) = run_suite(files; setup_files = all_files, suite, SETTINGS[].gpu_packages, gpu_items)

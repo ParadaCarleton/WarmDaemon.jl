@@ -325,6 +325,18 @@ end
     @test_throws "leaves GPU items out" W.run_suite([path]; setup_files = [path], suite = W.SETTINGS[].suite, gpu_packages = ["LinearAlgebra"], gpu_items = false)
 end
 
+@testset "the runner accepts views of file names and GPU package names" begin
+    path = joinpath(TREE, "view_inputs_tests.jl")
+    write(path, "@testitem \"CPU item with view inputs\" begin\n    @test true\nend\n")
+    files = view([SubString(path, firstindex(path), lastindex(path))], :)
+    gpu_packages = view(["LinearAlgebra"], :)
+    outcome, _ = captured(() -> W.run_suite(files; setup_files = files, suite = W.SETTINGS[].suite, gpu_packages, gpu_items = true))
+    @test outcome.passed
+    names = view([basename(path)], :)
+    code, _ = captured(() -> W.run_tests(W.SETTINGS[].suite, names, Module(:ViewInputs)))
+    @test code == 0
+end
+
 @testset "the runner hoists an item's include" begin
     # Regression: an item's `include` threw UndefVarError, since a bare `Module` defines no `include`.
     dir = mktempdir()
