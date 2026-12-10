@@ -1143,7 +1143,7 @@ def test_a_live_client_that_leaves_during_the_load_ends_it_and_its_precompile(tm
 
 
 @JULIA_TESTS
-def test_a_live_run_that_leaves_an_extension_failed_fails_and_the_next_run_starts_cold(tmp_path: Path) -> None:
+def test_a_live_run_fails_until_its_failed_extension_loads(tmp_path: Path) -> None:
     """Regression: an extension that a run's load triggered failed only into the daemon log, as MooncakeCUDAExt can.
     Its parent lives outside the tree, so the gate must check every package's extensions."""
     repo, outside = tmp_path / "repo", tmp_path / "Outside"
@@ -1160,12 +1160,16 @@ def test_a_live_run_that_leaves_an_extension_failed_fails_and_the_next_run_start
              "Toy/test/Project.toml": test_project, "Trigger/Project.toml": 'name = "Trigger"\nuuid = "3c9e7a5d-1b2f-4d6e-8a0c-5e7f9b1d3a2c"\nversion = "0.1.0"\n',
              "Trigger/src/Trigger.jl": "module Trigger\nend\n", "trigger.jl": 'using Outside, Trigger\nprintln("loaded")\n'}
     with own_daemon(repo, files, LIVE_CONFIG) as state:
-        runs = [live_client((state, repo), "run", script) for script in ("trigger.jl", "args.jl")]
+        first = live_client((state, repo), "run", "trigger.jl")
+        pid = daemon_pid(state)
+        second = live_client((state, repo), "run", "args.jl")
+        assert daemon_pid(state) == pid, second.stdout + second.stderr
         log = (state / "loop.log").read_text()[-4000:]
-    every = "".join(run.stdout + run.stderr for run in runs) + log
-    assert [run.returncode for run in runs] == [1, 0], every
-    assert "loaded" in runs[0].stdout and "warmd: the run fails: extension OutsideTriggerExt of Outside failed to load" in runs[0].stdout + runs[0].stderr, every
-    assert "A cold start loads each failed extension again" in runs[1].stderr, every
+    every = first.stdout + first.stderr + second.stdout + second.stderr + log
+    problem = "warmd: the run fails: extension OutsideTriggerExt of Outside failed to load"
+    assert first.returncode == second.returncode == 1, every
+    assert "loaded" in first.stdout and problem in first.stdout + first.stderr, every
+    assert "ARGS" not in second.stdout and problem in second.stdout + second.stderr, every
 
 
 @JULIA_TESTS

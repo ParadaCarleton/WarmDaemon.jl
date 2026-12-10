@@ -121,7 +121,7 @@ function run_request(script_module::Module, args::Vector{String})::Int
         merge!(ENV, saved)
         release_memory()
     end
-    # A package the job loaded triggered the extension, so the job ran without it; the next gate restarts the daemon.
+    # The next request retries any extension that failed during this job.
     failed = setdiff(extension_problems(), failed_before)
     foreach(problem -> println(stderr, "warmd: the run fails: ", problem), failed)
     isempty(failed) || code != 0 || (code = 1)
