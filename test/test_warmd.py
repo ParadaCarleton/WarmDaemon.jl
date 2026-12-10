@@ -1232,6 +1232,20 @@ DEP_UUID = "0c9d6a1e-8b2f-4f57-9f6e-5a4b3c2d1e0f"
 
 
 @JULIA_TESTS
+def test_a_live_dependency_edit_uses_the_daemons_project(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    files = {**LIVE_FILES, "activate.jl": "using Pkg; Pkg.activate(mktempdir())\n",
+             "active.jl": 'println("PROJECT ", basename(dirname(Base.active_project())))\n'}
+    with own_daemon(repo, files, LIVE_CONFIG) as state:
+        first = live_client((state, repo), "run", "activate.jl")
+        assert first.returncode == 0, first.stdout + first.stderr
+        project = repo / "Toy" / "test" / "Project.toml"
+        project.write_text(project.read_text() + "\n# Check the current project after a sync.\n")
+        second = live_client((state, repo), "run", "active.jl")
+    assert second.returncode == 0 and "PROJECT test" in second.stdout, second.stdout + second.stderr
+
+
+@JULIA_TESTS
 def test_a_live_daemon_moves_to_a_new_dependency_version_without_restarting(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     dependency = {f"Dep{n}/Project.toml": f'name = "Dep"\nuuid = "{DEP_UUID}"\nversion = "{n}.0.0"\n' for n in (1, 2)}

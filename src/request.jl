@@ -109,6 +109,7 @@ function run_request(script_module::Module, args::Vector{String})::Int
         return 1
     end
     saved, program, failed_before = copy(ENV), Base.PROGRAM_FILE, extension_problems()
+    active_project = Base.ACTIVE_PROJECT[]
     code = try
         merge!(ENV, request.environment)
         set_arguments!(script_module, request.args)
@@ -119,6 +120,7 @@ function run_request(script_module::Module, args::Vector{String})::Int
         Core.eval(Base, :(PROGRAM_FILE = $program))
         foreach(key -> delete!(ENV, key), setdiff(keys(ENV), keys(saved)))
         merge!(ENV, saved)
+        Base.ACTIVE_PROJECT[] == active_project || Base.set_active_project(active_project)
         release_memory()
     end
     # The next request retries any extension that failed during this job.
