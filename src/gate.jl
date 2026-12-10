@@ -73,14 +73,15 @@ end
 const UNPROVEN = Dict{Base.PkgId, @NamedTuple{problem::String, modules::Vector{Module}}}()
 
 """
-Retry the failed extensions; return a problem line for each still broken. An extension whose image already loaded had a
+Retry the failed extensions; return a problem line for each still broken. An extension whose module already loaded had a
 throwing `__init__`: Julia's retry skips it, so warmd runs it. Any other retried extension runs its own `__init__`.
 """
 function retried_extension_problems()::Vector{String}
     @lock Base.require_lock for extension in Base.EXT_DORMITORY_FAILED
-        haskey(Base.loaded_precompiles, extension.id) && (UNPROVEN[extension.id] =
-            (; problem = "extension $(extension.id.name) of $(extension.parentid.name) failed to load",
-             modules = copy(Base.loaded_precompiles[extension.id])))
+        modules = copy(get(Base.loaded_precompiles, extension.id, Module[]))  # loaded images
+        Base.root_module_exists(extension.id) && push!(modules, Base.root_module(extension.id))  # loaded from source
+        isempty(modules) || (UNPROVEN[extension.id] =
+            (; problem = "extension $(extension.id.name) of $(extension.parentid.name) failed to load", modules))
     end
     Base.retry_load_extensions()
     filter!(UNPROVEN) do (id, failed)

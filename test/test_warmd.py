@@ -1173,7 +1173,8 @@ def test_a_live_run_fails_until_its_failed_extension_loads(tmp_path: Path) -> No
 
 
 @JULIA_TESTS
-@pytest.mark.parametrize("broken", ["this is not julia", '__init__() = error("broken extension")'])
+@pytest.mark.parametrize("broken", ["this is not julia", '__init__() = error("broken extension")',
+                                    '__precompile__(false)\n__init__() = error("broken extension")'])
 def test_a_live_extension_fixed_after_a_failed_load_initializes_once(tmp_path: Path, broken: str) -> None:
     """Regression: warmd ran `__init__` again after Julia's retry had run it, which registered a callback twice."""
     repo, outside = tmp_path / "repo", tmp_path / "Outside"
