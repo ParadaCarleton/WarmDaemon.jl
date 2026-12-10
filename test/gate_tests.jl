@@ -86,11 +86,14 @@ end
     tree = mktempdir()
     source, gate_module = load_gate_package(tree, "GateBroken")
     W.record_stamps!(tree)
+    @test first(run_items("@testitem \"before failed revision\" begin\n    @test true\nend\n")).passed
+    @test !isempty(W.MODULES)
     broken = @lock W.Revise.revise_lock begin
         replace_file(source, "module GateBroken\nanswer( = 2\nend\n")
         W.apply_edits(tree)
     end
     @test startswith(broken, "Revise failed:")
+    @test isempty(W.MODULES)
     replace_file(source, "module GateBroken\nanswer() = 3\nend\n")
     @test W.apply_edits(tree) === nothing
     @test Base.invokelatest(gate_module.answer) == 3

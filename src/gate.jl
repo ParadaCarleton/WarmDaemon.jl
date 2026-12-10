@@ -88,6 +88,7 @@ function apply_edits(tree::AbstractString)::Union{Nothing, String}
             failed = extension_problems()
             isempty(failed) ? nothing : join(failed, "\n")
         catch problem
+            forget_setups!()
             "Revise failed:\n" * sprint(showerror, problem, catch_backtrace())
         end
     end
