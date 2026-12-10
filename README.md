@@ -51,7 +51,7 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 | `test.mode` | `testitems` (needs `dir`) or `script` (needs `entry`) |
 | `test.dir` | Directory of `@testitem` files, from `package` |
 | `test.entry` | Script that runs the suite, from `package` |
-| `test.cpu_use_floor` | Optional least CPU use of a warm whole-suite run; a cold run reruns its CPU items to measure it |
+| `test.cpu_use_floor` | Optional CPU use below which a warm whole-suite run prints a warning; a cold run reruns its CPU items to measure it |
 | `test.test_suffixes`, `test.setup_suffixes` | Optional file suffixes of test and setup files |
 
 ## Commands
