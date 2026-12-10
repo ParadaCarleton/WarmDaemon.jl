@@ -901,6 +901,13 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
 # The restart loop that install.sh starts on a box without systemd, with a 1 s pause.
 RESTART_LOOP = ["sh", "-c", f'while :; do WARMD_SUPERVISED=1 "{CLIENT}" daemon toy; sleep 1; done']
 JULIA_TESTS = pytest.mark.skipif(os.environ.get("WARMD_JULIA_TESTS") != "1", reason="starts Julia daemons; set WARMD_JULIA_TESTS=1 inside a boxrun job")
+def julia_version() -> tuple[int, int]:
+    """The (major, minor) of the `julia` that a live daemon starts."""
+    said = subprocess.run(["julia", "--version"], capture_output=True, text=True, check=True).stdout
+    major, minor = re.search(r"(\d+)\.(\d+)", said).groups()
+    return int(major), int(minor)
+
+
 LIVE_CONFIG = CONFIG + 'cpu_use_floor = 0.0\n'
 LIVE_FILES = {
     "Toy/Project.toml": 'name = "Toy"\nuuid = "7d1f0a52-4f3c-4e2b-9a43-1c3a0b6f9e21"\nversion = "0.1.0"\n',
@@ -1197,8 +1204,13 @@ def test_a_live_extension_fixed_after_a_failed_load_initializes_once(tmp_path: P
         (outside / "ext" / "OutsideTriggerExt.jl").write_text(
             f'module OutsideTriggerExt\nusing Outside, Trigger\n__init__() = open(io -> println(io), "{count}", "a")\nend\n')
         second = live_client((state, repo), "run", "args.jl")
-    assert first.returncode == 1 and second.returncode == 0, first.stderr + second.stderr
-    assert count.read_text() == "\n", count.read_text()
+    every = first.stdout + first.stderr + second.stdout + second.stderr
+    assert first.returncode == 1, every
+    if julia_version() < (1, 14) and "__init__" in broken:  # Julia 1.13 keeps the extension whose `__init__` threw
+        assert second.returncode == 1 and "restart the daemon by hand" in every and not count.exists(), every
+    else:
+        assert second.returncode == 0, every
+        assert count.read_text() == "\n", count.read_text()
 
 
 @JULIA_TESTS
