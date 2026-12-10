@@ -74,6 +74,7 @@ Install a changed environment and apply every pending edit of `tree`; return why
 test setups hold values of the old code, so they build again after a change. Revise's log records go to the journal.
 """
 function apply_edits(tree::AbstractString)::Union{Nothing, String}
+    Revise.active[] || return "Revise is inactive. Enable it before running warmd."
     with_logger(ConsoleLogger(JOURNAL[])) do
         try
             changed = stamp_and_queue!(tree) > 0

@@ -96,6 +96,21 @@ end
     @test Base.invokelatest(gate_module.answer) == 3
 end
 
+@testset "an inactive Revise cannot approve a request" begin
+    tree = mktempdir()
+    source, _ = load_gate_package(tree, "GateInactive")
+    W.record_stamps!(tree)
+    was_active = W.Revise.active[]
+    try
+        W.Revise.active[] = false
+        replace_file(source, "module GateInactive\nanswer() = 2\nend\n")
+        @test startswith(W.apply_edits(tree), "Revise is inactive")
+    finally
+        W.Revise.active[] = was_active
+    end
+    @test W.apply_edits(tree) === nothing
+end
+
 @testset "a device probe reports its problem" begin
     # Regression: a daemon whose CUDA context held a sticky error (code 999) failed the next job at its first CUDA call.
     @test W.device_problem(Function[() -> nothing, () -> "context broken"]) == "context broken"
