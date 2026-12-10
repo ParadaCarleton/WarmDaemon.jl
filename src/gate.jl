@@ -69,6 +69,33 @@ function extension_problems()::Vector{String}
     return ["extension $(extension.id.name) of $(extension.parentid.name) failed to load" for extension in failed]
 end
 
+"""Extensions whose `__init__` threw and has not run clean since, with their problem lines."""
+const UNPROVEN = Dict{Base.PkgId, String}()
+
+"""
+Retry the failed extensions; return a problem line for each still broken. An extension whose image already loaded had a
+throwing `__init__`: Julia's retry skips it, so warmd runs it. Any other retried extension runs its own `__init__`.
+"""
+function retried_extension_problems()::Vector{String}
+    @lock Base.require_lock for extension in Base.EXT_DORMITORY_FAILED
+        haskey(Base.loaded_precompiles, extension.id) &&
+            (UNPROVEN[extension.id] = "extension $(extension.id.name) of $(extension.parentid.name) failed to load")
+    end
+    Base.retry_load_extensions()
+    filter!(UNPROVEN) do (id, _)
+        Base.root_module_exists(id) || return true
+        extension = Base.root_module(id)
+        try
+            Base.invokelatest(() -> isdefined(extension, :__init__) && extension.__init__())
+            false
+        catch problem
+            @error "warmd: `__init__` of $(id.name) threw again" exception = (problem, catch_backtrace())
+            true
+        end
+    end
+    return sort!(union(values(UNPROVEN), extension_problems()))
+end
+
 """
 Install a changed environment and apply every pending edit of `tree`; return why the run must fail, or `nothing`. Cached
 test setups hold values of the old code, so they build again after a change. Revise's log records go to the journal.
@@ -84,8 +111,7 @@ function apply_edits(tree::AbstractString)::Union{Nothing, String}
             deferred = @lock Revise.revise_lock [joinpath(Revise.basedir(data), file)
                 for (data, file) in Revise.revision_queue if haskey(Revise.missing_file_times, (data, file))]
             isempty(deferred) || return "Revise deferred missing source files:\n" * join(sort!(deferred), "\n")
-            Base.retry_load_extensions()
-            failed = extension_problems()
+            failed = retried_extension_problems()
             isempty(failed) ? nothing : join(failed, "\n")
         catch problem
             forget_setups!()
