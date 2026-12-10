@@ -70,7 +70,7 @@ function extension_problems()::Vector{String}
 end
 
 """Extensions whose `__init__` threw and has not run clean since, with their problem lines."""
-const UNPROVEN = Dict{Base.PkgId, String}()
+const UNPROVEN = Dict{Base.PkgId, @NamedTuple{problem::String, modules::Vector{Module}}}()
 
 """
 Retry the failed extensions; return a problem line for each still broken. An extension whose image already loaded had a
@@ -78,13 +78,15 @@ throwing `__init__`: Julia's retry skips it, so warmd runs it. Any other retried
 """
 function retried_extension_problems()::Vector{String}
     @lock Base.require_lock for extension in Base.EXT_DORMITORY_FAILED
-        haskey(Base.loaded_precompiles, extension.id) &&
-            (UNPROVEN[extension.id] = "extension $(extension.id.name) of $(extension.parentid.name) failed to load")
+        haskey(Base.loaded_precompiles, extension.id) && (UNPROVEN[extension.id] =
+            (; problem = "extension $(extension.id.name) of $(extension.parentid.name) failed to load",
+             modules = copy(Base.loaded_precompiles[extension.id])))
     end
     Base.retry_load_extensions()
-    filter!(UNPROVEN) do (id, _)
+    filter!(UNPROVEN) do (id, failed)
         Base.root_module_exists(id) || return true
         extension = Base.root_module(id)
+        extension in failed.modules || return false  # a fresh image: Julia ran its `__init__`
         try
             Base.invokelatest(() -> isdefined(extension, :__init__) && extension.__init__())
             false
@@ -93,7 +95,7 @@ function retried_extension_problems()::Vector{String}
             true
         end
     end
-    return sort!(union(values(UNPROVEN), extension_problems()))
+    return sort!(union((failed.problem for failed in values(UNPROVEN)), extension_problems()))
 end
 
 """

@@ -1173,7 +1173,8 @@ def test_a_live_run_fails_until_its_failed_extension_loads(tmp_path: Path) -> No
 
 
 @JULIA_TESTS
-def test_a_live_extension_fixed_after_a_failed_load_initializes_once(tmp_path: Path) -> None:
+@pytest.mark.parametrize("broken", ["this is not julia", '__init__() = error("broken extension")'])
+def test_a_live_extension_fixed_after_a_failed_load_initializes_once(tmp_path: Path, broken: str) -> None:
     """Regression: warmd ran `__init__` again after Julia's retry had run it, which registered a callback twice."""
     repo, outside = tmp_path / "repo", tmp_path / "Outside"
     trigger = 'Trigger = "3c9e7a5d-1b2f-4d6e-8a0c-5e7f9b1d3a2c"\n'
@@ -1182,7 +1183,7 @@ def test_a_live_extension_fixed_after_a_failed_load_initializes_once(tmp_path: P
     (outside / "Project.toml").write_text('name = "Outside"\nuuid = "6a2d8f4b-9c1e-4b3a-a5d7-2e4f6a8c0b1d"\nversion = "0.1.0"\n\n[weakdeps]\n'
                                           + trigger + '\n[extensions]\nOutsideTriggerExt = "Trigger"\n')
     (outside / "src" / "Outside.jl").write_text("module Outside\nend\n")
-    (outside / "ext" / "OutsideTriggerExt.jl").write_text('module OutsideTriggerExt\nusing Outside, Trigger\nthis is not julia\nend\n')
+    (outside / "ext" / "OutsideTriggerExt.jl").write_text('module OutsideTriggerExt\nusing Outside, Trigger\n' + broken + '\nend\n')
     test_project = ('[deps]\nOutside = "6a2d8f4b-9c1e-4b3a-a5d7-2e4f6a8c0b1d"\n' + trigger + LIVE_FILES["Toy/test/Project.toml"].removeprefix("[deps]\n")
                     + f'Outside = {{path = "{outside}"}}\nTrigger = {{path = "../../Trigger"}}\n')
     files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/") or name == "args.jl"},
