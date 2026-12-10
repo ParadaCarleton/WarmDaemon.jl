@@ -153,9 +153,13 @@ end
 end
 
 @testset "a warm suite under the CPU-use floor warns and passes" begin
-    code, printed = run_gated(mktempdir(), "@testitem \"idles\" begin\n    sleep(1)\n    @test true\nend\n"; floor = 1.0e9)
-    @test code == 0
-    @test occursin("WARMD-CPU WARNING: use under", printed)
+    run_once(gpu_items::Bool) = (; passed = gpu_items, cpu_use = 0.25, warm = true)
+    advised_code, advised_output = captured(() -> W.run_with_cpu_floor(run_once, 0.5))
+    @test advised_code == 0
+    @test occursin("WARMD-CPU WARNING: use under", advised_output)
+    plain_code, plain_output = captured(() -> W.run_with_cpu_floor(run_once, nothing))
+    @test plain_code == 0
+    @test isempty(plain_output)
 end
 
 """Run `f` with `packages` as the settings' GPU packages."""
