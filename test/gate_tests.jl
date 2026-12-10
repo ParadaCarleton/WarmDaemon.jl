@@ -111,6 +111,22 @@ end
     @test W.apply_edits(tree) === nothing
 end
 
+@testset "a request fails while Revise defers a missing source file" begin
+    tree = mktempdir()
+    source, _ = load_gate_package(tree, "GateMissing")
+    W.record_stamps!(tree)
+    @lock W.Revise.revise_lock begin
+        saved = source * ".saved"
+        mv(source, saved)
+        try
+            @test startswith(W.apply_edits(tree), "Revise deferred missing source files:")
+        finally
+            mv(saved, source)
+        end
+    end
+    @test W.apply_edits(tree) === nothing
+end
+
 @testset "a device probe reports its problem" begin
     # Regression: a daemon whose CUDA context held a sticky error (code 999) failed the next job at its first CUDA call.
     @test W.device_problem(Function[() -> nothing, () -> "context broken"]) == "context broken"
