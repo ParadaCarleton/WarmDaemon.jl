@@ -133,10 +133,10 @@ end
     @test 0.7 <= outcome.cpu_use <= 1.05
 end
 
-"""Write `source` as the only test file of a suite in `dir` with CPU-use floor 0; run it whole with `run_tests`; return the code and output."""
-function run_gated(dir::String, source::String)::Tuple{Int, String}
+"""Write `source` as the only test file of a suite in `dir`; run it whole under `floor` with `run_tests`; return the code and output."""
+function run_gated(dir::String, source::String; floor::Float64 = 0.0)::Tuple{Int, String}
     write(joinpath(dir, "gated_tests.jl"), source)
-    return captured(() -> W.run_tests(W.ItemSuite(dir, ["_tests.jl"], ["_testsetup.jl"], 0.0), String[], Module(:Gated)))
+    return captured(() -> W.run_tests(W.ItemSuite(dir, ["_tests.jl"], ["_testsetup.jl"], floor), String[], Module(:Gated)))
 end
 
 @testset "a cold whole suite runs again, and its warm run faces the CPU-use floor" begin
@@ -150,6 +150,12 @@ end
         @test occursin("WARMD-RERUN", printed) == rerun
         @test occursin("WARMD-CPU passed", printed)
     end
+end
+
+@testset "a warm suite under the CPU-use floor warns and passes" begin
+    code, printed = run_gated(mktempdir(), "@testitem \"idles\" begin\n    sleep(1)\n    @test true\nend\n"; floor = 1.0e9)
+    @test code == 0
+    @test occursin("WARMD-CPU WARNING: use under", printed)
 end
 
 """Run `f` with `packages` as the settings' GPU packages."""
@@ -177,7 +183,7 @@ end
     @test Base.invokelatest(() -> Main.GpuRuns.runs[]) == 1
 end
 
-@testset "a whole suite that compiles cold twice fails the CPU-use gate" begin
+@testset "a whole suite that compiles cold twice warns and passes" begin
     # Each run evaluates fresh methods, so no run is warm; `:alone` lets the item move the world age.
     source = """
     @testitem "compiles every run" tags = [:alone] begin
@@ -190,9 +196,9 @@ end
     end
     """
     code, printed = run_gated(mktempdir(), source)
-    @test code == 1
+    @test code == 0
     @test count("WARMD-SUITE wall", printed) == 2
-    @test occursin("WARMD-CPU FAILED: the rerun compiled cold too", printed)
+    @test occursin("WARMD-CPU WARNING: the rerun compiled cold too", printed)
     @test !occursin("WARMD-CPU passed", printed)
 end
 

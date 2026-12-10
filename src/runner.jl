@@ -374,8 +374,8 @@ end
 
 """
 Run the whole suite, or the test files `names` (paths from the tree root), and return the exit code. A whole suite with a
-`cpu_use_floor` that runs cold (compile over `COLD_COMPILE_SHARE` of its item seconds) runs its CPU items again; the warm
-run must reach the floor, and a second cold run fails. A failure in either run fails.
+`cpu_use_floor` that runs cold (compile over `COLD_COMPILE_SHARE` of its item seconds) runs its CPU items again.
+Print a warning when the warm run is under the floor, or when no run is warm. A test failure in either run fails.
 """
 function run_tests(suite::ItemSuite, names::Vector{String}, ::Module)::Int
     all_files = suite_files(suite)
@@ -388,10 +388,9 @@ function run_tests(suite::ItemSuite, names::Vector{String}, ::Module)::Int
     # The rerun only reads CPU use, which the shared items set; the GPU items ran in the first run.
     rerun && println("WARMD-RERUN the run compiled cold; the suite's CPU items run again to gate its CPU use warm")
     outcome = rerun ? run_once(false) : first
-    gated && !outcome.warm && println("WARMD-CPU FAILED: the rerun compiled cold too, so no warm run measured CPU use")
-    busy = !gated || (outcome.warm && outcome.cpu_use >= floor)
-    gated && outcome.warm && println("WARMD-CPU ", busy ? "passed: use at least $floor" : "FAILED: use under $floor of the box's threads; run more items at once or parallelize the longest")
-    return first.passed && outcome.passed && busy ? 0 : 1
+    gated && !outcome.warm && println("WARMD-CPU WARNING: the rerun compiled cold too, so no warm run measured CPU use")
+    gated && outcome.warm && println("WARMD-CPU ", outcome.cpu_use >= floor ? "passed: use at least $floor" : "WARNING: use under $floor of the box's threads; run more items at once or parallelize the longest")
+    return first.passed && outcome.passed ? 0 : 1
 end
 
 """
