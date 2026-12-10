@@ -23,7 +23,7 @@ const MODULES = Dict{String, Module}()
 const SETUP_HASHES = Dict{Symbol, UInt}()
 """Seconds of each item's last run in this daemon, so the longest items start first."""
 const DURATIONS = Dict{String, Float64}()
-"""A run is cold when its compile seconds exceed this share of its item seconds (one job: warm 1.3%, cold 49%)."""
+"""A run is cold when its compile seconds exceed this share of its shared item seconds (one job: warm 1.3%, cold 49%)."""
 const COLD_COMPILE_SHARE = 0.1
 """A run is cold only above this many compile seconds: each run compiles milliseconds, a share of short items' seconds."""
 const COLD_COMPILE_SECONDS = 0.1
@@ -308,8 +308,8 @@ items run one at a time in a lane on one of those threads. Then `runs_alone` ite
 items. `gpu_items = false` leaves the GPU items out. A run whose items all skip fails, naming each skip reason. Every item is
 built first, with its `using`s, so GPU packages load before items run: a method defined while items run beside each other
 moves the world age under their cached AD interpreters. Prints a summary; returns whether all passed at any testset depth,
-the process CPU use as a share of its threads until the last shared item ended, and whether the run was warm: it compiled for
-at most `COLD_COMPILE_SHARE` of its item seconds.
+the process CPU use as a share of its threads until the last shared item ended, and whether the run was warm: its shared items
+compiled for at most `COLD_COMPILE_SHARE` of their seconds.
 """
 function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::ItemSuite, gpu_packages::Vector{String}, gpu_items::Bool)::@NamedTuple{passed::Bool, cpu_use::Float64, warm::Bool}
     # Measure from discovery on: the serial build counts against the CPU-use gate.
@@ -332,6 +332,7 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     progress = Progress(DefaultTestSet(SETTINGS[].package_name), Ref(0), length(items), ReentrantLock())
     world = Base.get_world_counter()
     shared_end = run_together!(progress, kind(true, false), kind(false, false))
+    shared_compile_seconds = (Base.cumulative_compile_time_ns()[1] - compile_start) / 1.0e9
     world_held = Base.get_world_counter() == world  # `:alone` items may define methods; only the lane and shared items count
     # The CPU-use gate ends with the last shared item; a lane that runs on keeps one thread busy while the device works.
     cpu_wall, cpu_seconds = shared_end.wall - wall_start, shared_end.cpu - cpu_start
@@ -355,10 +356,12 @@ function run_suite(files::Vector{String}; setup_files::Vector{String}, suite::It
     passed &= !ran_none
     compile_seconds = (Base.cumulative_compile_time_ns()[1] - compile_start) / 1.0e9
     item_seconds = sum(DURATIONS[item.name] for item in items)
-    warm = compile_seconds <= max(COLD_COMPILE_SHARE * item_seconds, COLD_COMPILE_SECONDS)
+    # Warmth qualifies `cpu_use`, so it covers the same items: an `:alone` item may idle on purpose.
+    shared_seconds = sum((DURATIONS[each.item.name] for each in [kind(true, false); kind(false, false)]); init = 0.0)
+    warm = shared_compile_seconds <= max(COLD_COMPILE_SHARE * shared_seconds, COLD_COMPILE_SECONDS)
     gpu = count(each -> on_gpu(each.item), prepared)
     println("WARMD-SUITE wall $(round(wall; digits = 1)) s, item-s $(round(item_seconds; digits = 1)), compile $(round(compile_seconds; digits = 1)) s, $(length(alone)) of $(length(items)) items alone, $gpu on the GPU")
-    println("WARMD-CPU use $(round(cpu_use; digits = 3)): $(round(cpu_seconds; digits = 1)) cpu-s over $(round(cpu_wall; digits = 1)) s on $(Threads.nthreads()) threads, $(warm ? "warm" : "cold") run: compile $(round(100 * compile_seconds / item_seconds; digits = 1))% of item-s (cold above $(round(Int, 100 * COLD_COMPILE_SHARE))%)")
+    println("WARMD-CPU use $(round(cpu_use; digits = 3)): $(round(cpu_seconds; digits = 1)) cpu-s over $(round(cpu_wall; digits = 1)) s on $(Threads.nthreads()) threads, $(warm ? "warm" : "cold") run: compile $(round(100 * shared_compile_seconds / shared_seconds; digits = 1))% of shared item-s (cold above $(round(Int, 100 * COLD_COMPILE_SHARE))%)")
     println("WARMD-MEM daemon peak RSS $(round(Sys.maxrss() / 2^30; digits = 1)) GiB")
     return (; passed, cpu_use, warm)
 end
@@ -374,7 +377,7 @@ end
 
 """
 Run the whole suite, or the test files `names` (paths from the tree root), and return the exit code. A whole suite with a
-`cpu_use_floor` that runs cold (compile over `COLD_COMPILE_SHARE` of its item seconds) runs its CPU items again.
+`cpu_use_floor` that runs cold (compile over `COLD_COMPILE_SHARE` of its shared item seconds) runs its CPU items again.
 Print a warning when the warm run is under the floor, or when no run is warm. A test failure in either run fails.
 """
 function run_tests(suite::ItemSuite, names::Vector{String}, ::Module)::Int

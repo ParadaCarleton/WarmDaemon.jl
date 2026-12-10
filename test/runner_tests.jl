@@ -188,14 +188,12 @@ end
 end
 
 @testset "a whole suite that compiles cold twice warns and passes" begin
-    # Each run evaluates fresh methods, so no run is warm; `:alone` lets the item move the world age.
+    # Each run compiles for fresh types, so no run is warm, and the shared item leaves the world age alone.
     source = """
-    @testitem "compiles every run" tags = [:alone] begin
-        sleep(0.05)
+    @testitem "compiles every run" begin
         for _ in 1:200
-            name = gensym(:fresh)
-            Core.eval(Main, :(\$name(x) = sum(abs2, x) + length(string(x))))
-            @test Base.invokelatest(getfield(Main, name), [1.0, 2.0]) > 0
+            row = NamedTuple{(gensym(:fresh),)}((1.0,))
+            @test length(string(map(abs2, row))) > 0
         end
     end
     """
@@ -208,17 +206,16 @@ end
 
 @testset "a run that compiles milliseconds is warm, though compile is most of its item seconds" begin
     # Regression: a toy suite's rerun compiled 4 ms, 12% of its item seconds, so its CPU-use gate failed every time.
-    # One method: five compiled for over 0.1 s on 8 cores beside eight pytest workers.
+    # One fresh type: a method definition takes over 0.1 s to compile in a shared item.
     source = """
-    @testitem "defines one method" tags = [:alone] begin
-        name = gensym(:short)
-        Core.eval(Main, :(\$name(x) = sum(abs2, x) + length(string(x))))
-        @test Base.invokelatest(getfield(Main, name), [1.0, 2.0]) > 0
+    @testitem "compiles one method" begin
+        row = NamedTuple{(gensym(:short),)}((1.0,))
+        @test only(map(abs2, row)) == 1.0
     end
     """
     outcome, printed = run_items(source; path = joinpath(mktempdir(), "short_tests.jl"))
     # The run reproduces the case only while its compile share is over the share rule's limit.
-    @test parse(Float64, match(r"compile ([0-9.]+)% of item-s", printed)[1]) > 100 * W.COLD_COMPILE_SHARE
+    @test parse(Float64, match(r"compile ([0-9.]+)% of shared item-s", printed)[1]) > 100 * W.COLD_COMPILE_SHARE
     @test outcome.warm
 end
 
@@ -230,6 +227,15 @@ end
     runs = [run_items(source; path), run_items(source; path), run_items(replace(source, "@test 0 + 1 == 1" => "@test 1 == 1"); path)]
     @test [outcome.warm for (outcome, _) in runs] == [false, true, false]
     @test count(((_, printed),) -> occursin("cold run: compile", printed), runs) == 2
+end
+
+@testset "an `:alone` item's idle time does not make a cold run warm" begin
+    # Regression: a 60 s wait before a timing item hid the shared items' compile in the item seconds.
+    tests = join("    @test $i + 3 == $(i + 3)\n" for i in 0:299)
+    source = "@testitem \"compiles beside others\" begin\n$(tests)end\n@testitem \"idles alone\" tags = [:alone] begin\n    sleep(20)\nend\n"
+    outcome, printed = run_items(source; path = joinpath(mktempdir(), "idle_tests.jl"))
+    @test !outcome.warm
+    @test parse(Float64, match(r"compile ([0-9.]+)% of shared item-s", printed)[1]) > 50
 end
 
 const GPU_ITEM = "@testitem \"on the GPU NAME\" skip = !haskey(ENV, \"TOY_GPU\") begin\n    @test true\nend\n"
