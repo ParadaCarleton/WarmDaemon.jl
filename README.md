@@ -20,13 +20,14 @@ sequenceDiagram
     alt edits applied
         Wrapper-->>Client: WARMD-ACK, output, exit code
     else edits not applied
-        Wrapper-->>Client: WARMD-REVISE and reason; the daemon exits for a cold restart
+        Wrapper-->>Client: WARMD-ACK, error, exit code 1
     end
 ```
 
 ## Install
 
 Run `install.sh BOX REPO` from a checkout of this repository at `main` (`jj new main`).
+Use `localhost` or an SSH host for `BOX`.
 REPO is a jj workspace whose root holds a `warmd.toml`.
 The script refuses when the checkout's files differ from `main`'s, and it prints the `main` commit it installs.
 The script refuses while a client holds the daemon's lock.
