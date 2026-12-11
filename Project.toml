@@ -3,6 +3,9 @@ uuid = "0f3b9e47-3bab-4ec9-95cc-38b67b2e5215"
 version = "0.1.0"
 authors = ["Carlos Parada"]
 
+[workspace]
+projects = ["test"]
+
 [deps]
 DaemonMode = "d749ddd5-2b29-4920-8305-6ff5a704e36e"
 Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
@@ -15,12 +18,12 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 [weakdeps]
 CUDACore = "bd0ed864-bdfe-4181-a5ed-ce625a5fdea2"
 
+[sources]
+DaemonMode = {rev = "warmd", url = "https://github.com/ParadaCarleton/DaemonMode.jl"}
+Revise = {rev = "ec22455494152187c8d9f7ed368876da462b94b9", url = "https://github.com/ParadaCarleton/Revise.jl"}
+
 [extensions]
 WarmDaemonCUDAExt = "CUDACore"
-
-[sources]
-DaemonMode = {url = "https://github.com/ParadaCarleton/DaemonMode.jl", rev = "warmd"}
-Revise = {url = "https://github.com/ParadaCarleton/Revise.jl", rev = "397423549265c6f97cf3516ddfa318f8b98a27f8"}
 
 [compat]
 CUDACore = "6"
@@ -32,6 +35,3 @@ Revise = "3.13"
 TOML = "1"
 Test = "1"
 julia = "1.13"
-
-[workspace]
-projects = ["test"]
