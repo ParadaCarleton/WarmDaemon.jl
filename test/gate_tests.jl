@@ -82,6 +82,26 @@ end
     @test Base.invokelatest(() -> (gate_module.BLOCKS, fieldnames(gate_module.Point))) == (128, (:x, :y))
 end
 
+@testset "a changed type alias moves an unchanged method signature" begin
+    tree = mktempdir()
+    original = """
+    module GateMethodSignature
+    const Shape = Tuple{Integer}
+    dimensions(shape::Shape) = length(shape)
+    end
+    """
+    source, gate_module = load_gate_package(tree, "GateMethodSignature", original)
+    W.record_stamps!(tree)
+    @test Base.invokelatest(gate_module.dimensions, (1,)) == 1
+    problem = @lock W.Revise.revise_lock begin
+        replace_file(source, replace(original, "Tuple{Integer}" => "Tuple{Integer, Integer}"))
+        W.apply_edits(tree)
+    end
+    @test problem === nothing
+    @test Base.invokelatest(gate_module.dimensions, (1, 2)) == 2
+    @test !Base.invokelatest(applicable, gate_module.dimensions, (1,))
+end
+
 @testset "an edit Revise cannot apply fails the run and applies once fixed" begin
     tree = mktempdir()
     source, gate_module = load_gate_package(tree, "GateBroken")
