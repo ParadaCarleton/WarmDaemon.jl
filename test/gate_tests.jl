@@ -102,6 +102,41 @@ end
     @test !Base.invokelatest(applicable, gate_module.dimensions, (1,))
 end
 
+@testset "editing methods and a struct retires the old signatures" begin
+    tree = mktempdir()
+    original = """
+    module GateStaleMethods
+    struct Part{Amount<:Integer}
+        amount::Amount
+    end
+    struct Parcel
+        part::Part
+    end
+    total(parcel::Parcel) = parcel.part.amount
+    total(base::Integer; parcel::Union{Parcel, Nothing}) = base + (isnothing(parcel) ? 0 : parcel.part.amount)
+    end
+    """
+    source, gate_module = load_gate_package(tree, "GateStaleMethods", original)
+    W.record_stamps!(tree)
+    previous = Base.invokelatest(() -> gate_module.Parcel(gate_module.Part(2)))
+    @test Base.invokelatest(gate_module.total, previous) == 2
+    @test Base.invokelatest(gate_module.total, 1; parcel = previous) == 3
+
+    revised = replace(original,
+        "    amount::Amount\n" => "    amount::Amount\n    extra::Amount\n",
+        "= parcel.part.amount" => "= 10 + parcel.part.amount",
+        "= base + (" => "= 10base + (")
+    problem = @lock W.Revise.revise_lock begin
+        replace_file(source, revised)
+        W.apply_edits(tree)
+    end
+    @test problem === nothing
+    current = Base.invokelatest(() -> gate_module.Parcel(gate_module.Part(2, 0)))
+    @test Base.invokelatest(gate_module.total, current) == 12
+    @test Base.invokelatest(gate_module.total, 1; parcel = current) == 12
+    @test_throws MethodError Base.invokelatest(gate_module.total, previous)
+end
+
 @testset "an edit Revise cannot apply fails the run and applies once fixed" begin
     tree = mktempdir()
     source, gate_module = load_gate_package(tree, "GateBroken")
