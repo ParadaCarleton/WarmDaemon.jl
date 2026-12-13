@@ -84,6 +84,14 @@ Run the commands from a boxrun job directory or a subdirectory of it. `bin/warmd
 - Otherwise the start runs on Julia's default image and writes one line to stderr with the reason.
 - A repository installs an image in a boxrun job: rename `sysimage.so`, then `stamp.toml`, into that folder. The daemon uses it from its next start.
 
+## One run without a daemon
+
+`WarmDaemon.run_tree(tree)` loads the tree and runs its CPU items once, in this process.
+Items run side by side on every thread, as in the daemon.
+It returns whether every item passed.
+Start Julia with the tree's test environment as its project.
+A system image build runs it under `--trace-compile`.
+
 ## Tests
 
 ```sh

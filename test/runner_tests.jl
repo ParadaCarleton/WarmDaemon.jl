@@ -413,3 +413,39 @@ end
     @test joinpath(TREE, "sub", "x_tests.jl") in found && joinpath(TREE, "sub", "s_testsetup.jl") in found
     @test joinpath(TREE, "sub", "notes.jl") ∉ found
 end
+
+@testset "run_tree loads a tree and runs its CPU items once, without a daemon" begin
+    tree = mktempdir()
+    package = joinpath(tree, "TreeUnderTest")
+    mkpath(joinpath(package, "src"))
+    mkpath(joinpath(package, "test"))
+    write(joinpath(package, "Project.toml"), "name = \"TreeUnderTest\"\nuuid = \"9b2f6a1e-3c4d-4e5f-8a7b-1c2d3e4f5a6b\"\n")
+    write(joinpath(package, "src", "TreeUnderTest.jl"), "module TreeUnderTest\nanswer() = 42\nend\n")
+    write(joinpath(tree, "warmd.toml"), """
+        package = "TreeUnderTest"
+        startup = "const TREE_STARTUP_RAN = true"
+        gpu_packages = ["LinearAlgebra"]
+        [test]
+        mode = "testitems"
+        dir = "test"
+        """)
+    items = joinpath(package, "test", "items_tests.jl")
+    passing = "@testitem \"sees the package and the startup code\" begin\n    @test TreeUnderTest.answer() == 42\n    @test Main.TREE_STARTUP_RAN\nend\n" *
+              "@testitem \"needs a GPU\" begin\n    using LinearAlgebra\n    @test false\nend\n"
+    previous = W.SETTINGS[]
+    push!(LOAD_PATH, package)
+    try
+        write(items, passing)
+        passed, printed = captured(() -> W.run_tree(tree))
+        @test passed
+        @test occursin("DONE (1/1)", printed)
+        write(items, passing * "@testitem \"fails\" begin\n    @test TreeUnderTest.answer() == 0\nend\n")
+        caller = Test.DefaultTestSet("caller")
+        failed, _ = Test.@with_testset caller captured(() -> W.run_tree(tree))
+        @test !failed
+    finally
+        pop!(LOAD_PATH)
+        W.SETTINGS[] = previous
+        W.make_skip_module!()
+    end
+end
