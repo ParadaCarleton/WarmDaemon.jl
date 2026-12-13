@@ -213,10 +213,9 @@ def test_the_daemon_runs_and_precompiles_on_every_core_unless_told(state: Path, 
     assert not (state / "toy" / "status").exists(), "the start left the status of a daemon that exited"
 
 
-def test_the_heap_hint_leaves_room_beside_the_heap() -> None:
-    gib = 2**30
-    hints = {budget: warmd.heap_hint(budget * gib) / gib for budget in (8, 16, 18, 25, 64)}
-    assert hints == {8: 4, 16: 10, 18: 12, 25: 18.75, 64: 48}
+@pytest.mark.parametrize(("budget_gib", "hint_mib"), [(8, 4096), (16, 10240), (18, 12288), (25, 19200), (64, 49152)])
+def test_the_heap_hint_leaves_room_beside_the_heap(budget_gib: int, hint_mib: int) -> None:
+    assert warmd.heap_hint(budget_gib * 2**30) == hint_mib * 2**20
 
 
 @pytest.mark.parametrize(("budget", "hint"), [(1536 * 1024, 768 * 1024), (18 * 2**30, 12 * 2**30)])
