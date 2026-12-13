@@ -54,6 +54,23 @@ function perform(request::Request, script_module::Module)::Int
 end
 
 """
+End the children this process started after `before` (`child_pids()` as of the run's start) and that still run: a
+`run(command; wait = false)` the script never waited for. Send SIGTERM, and SIGKILL to those alive after `grace` seconds.
+Return how many it ended. A process that left its parent (a daemonized one) escapes.
+"""
+function end_leftover_children!(before::Vector{String}; grace::Real = 2)::Int
+    leftover = parse.(Int, setdiff(child_pids(), before))
+    alive(pid::Int)::Bool = ccall(:kill, Cint, (Cint, Cint), pid, 0) == 0
+    foreach(pid -> ccall(:kill, Cint, (Cint, Cint), pid, Base.SIGTERM), leftover)
+    deadline = time() + grace
+    while time() < deadline && any(alive, leftover)
+        sleep(0.05)
+    end
+    foreach(pid -> ccall(:kill, Cint, (Cint, Cint), pid, Base.SIGKILL), filter(alive, leftover))
+    return length(leftover)
+end
+
+"""
 End the process when the client leaves while `busy`, as during a load or a job: no API stops a running task, and nobody
 reads its output.
 """
@@ -81,8 +98,8 @@ end
 Serve one request from the wrapper that DaemonMode runs in `script_module`; return its exit code. The first request
 loads the tree; a later one applies pending edits, and fails when Revise cannot. A broken device sends `REVISE_MARK`
 and exits for a cold restart.
-The job runs on a default thread with the client's environment; memory goes back to the OS before DaemonMode sends the
-exit code. A job that leaves an extension failed fails.
+The job runs on a default thread with the client's environment; processes it left running end, and memory goes back to the OS,
+before DaemonMode sends the exit code. A job that leaves an extension failed fails.
 """
 function run_request(script_module::Module, args::Vector{String})::Int
     request = parse_request(args)
@@ -110,12 +127,14 @@ function run_request(script_module::Module, args::Vector{String})::Int
     end
     saved, program, failed_before = copy(ENV), Base.PROGRAM_FILE, extension_problems()
     active_project = Base.ACTIVE_PROJECT[]
+    children_before, ended = child_pids(), 0
     code = try
         merge!(ENV, request.environment)
         set_arguments!(script_module, request.args)
         job_exit_code(Threads.@spawn :default perform(request, script_module))
     finally
         busy[] = false
+        ended = end_leftover_children!(children_before)
         set_arguments!(script_module, String[])
         Core.eval(Base, :(PROGRAM_FILE = $program))
         foreach(key -> delete!(ENV, key), setdiff(keys(ENV), keys(saved)))
@@ -123,6 +142,7 @@ function run_request(script_module::Module, args::Vector{String})::Int
         Base.ACTIVE_PROJECT[] == active_project || Base.set_active_project(active_project)
         release_memory()
     end
+    ended > 0 && println(stderr, "warmd: ended ", ended, " process(es) the run left running")
     # The next request retries any extension that failed during this job.
     failed = setdiff(extension_problems(), failed_before)
     foreach(problem -> println(stderr, "warmd: the run fails: ", problem), failed)
