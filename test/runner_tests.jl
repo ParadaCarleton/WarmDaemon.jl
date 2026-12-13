@@ -13,7 +13,7 @@ end
 """Write `source` to `path`, then run its items with `run_suite`; return the outcome and the output."""
 function run_items(source::String; path::String = joinpath(mktempdir(), "items_tests.jl"), gpu_packages::Vector{String} = String[])
     write(path, source)
-    return captured(() -> W.run_suite([path]; setup_files = [path], suite = W.SETTINGS[].suite, gpu_packages, gpu_items = true))
+    return captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, gpu_items = true))
 end
 
 """A setup whose `meet(count)` waits up to 30 s until `count` items arrived; `tag` makes a fresh module with a zero count."""
@@ -322,7 +322,7 @@ end
 @testset "a run that leaves GPU items out refuses a file of GPU items only" begin
     path = joinpath(mktempdir(), "gpu_only_tests.jl")
     write(path, "@testitem \"on the GPU only\" begin\n    using LinearAlgebra: LinearAlgebra\nend\n")
-    @test_throws "leaves GPU items out" W.run_suite([path]; setup_files = [path], suite = W.SETTINGS[].suite, gpu_packages = ["LinearAlgebra"], gpu_items = false)
+    @test_throws "leaves GPU items out" W.run_suite([path]; setup_files = [path], gpu_packages = ["LinearAlgebra"], gpu_items = false)
 end
 
 @testset "the runner accepts views of file names and GPU package names" begin
@@ -330,7 +330,7 @@ end
     write(path, "@testitem \"CPU item with view inputs\" begin\n    @test true\nend\n")
     files = view([SubString(path, firstindex(path), lastindex(path))], :)
     gpu_packages = view(["LinearAlgebra"], :)
-    outcome, _ = captured(() -> W.run_suite(files; setup_files = files, suite = W.SETTINGS[].suite, gpu_packages, gpu_items = true))
+    outcome, _ = captured(() -> W.run_suite(files; setup_files = files, gpu_packages, gpu_items = true))
     @test outcome.passed
     names = view([basename(path)], :)
     code, _ = captured(() -> W.run_tests(W.SETTINGS[].suite, names, Module(:ViewInputs)))
