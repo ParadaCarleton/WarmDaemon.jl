@@ -86,11 +86,19 @@ Run the commands from a boxrun job directory or a subdirectory of it. `bin/warmd
 
 ## One run without a daemon
 
-`WarmDaemon.run_tree(tree)` loads the tree and runs its CPU items once, in this process.
-Items run side by side on every thread, as in the daemon.
-It returns whether every item passed.
-Start Julia with the tree's test environment as its project.
-A system image build runs it under `--trace-compile`.
+Set `test.mode = "testitems"` in `warmd.toml`.
+Start a Julia process with the tree's test environment as its project.
+Make `WarmDaemon` available on Julia's load path.
+Call `WarmDaemon.run_tree(tree)` to run the CPU items once.
+Shared items run in parallel, and `:alone` items run in series.
+The call returns whether the run passed.
+
+Generate a system image trace with this command.
+
+```sh
+julia --project=/path/to/tree/package/test -t auto --trace-compile=trace.jl \
+  -e 'import WarmDaemon; exit(WarmDaemon.run_tree(ARGS[1]) ? 0 : 1)' -- /path/to/tree
+```
 
 ## Tests
 
