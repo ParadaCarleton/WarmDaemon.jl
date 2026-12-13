@@ -16,7 +16,7 @@ end
 """Fail the load unless `problems` is empty."""
 function refuse_load(problems::Vector{String})::Nothing
     isempty(problems) && return nothing
-    error("the daemon cannot load the tree:\n" * join(problems, "\n"))
+    error("warmd cannot load the tree:\n" * join(problems, "\n"))
 end
 
 """Take the exclusive lock on the open file `lock`; closing the file releases it."""
@@ -27,11 +27,11 @@ function flock_exclusive(lock::IOStream)::Nothing
 end
 
 """
-Load the tree's package, the packages of the preload environments but the GPU packages, then the startup code in `Main`.
-A package of the tree that cannot load throws; return a problem line for each other load that failed.
+Load the tree's package and the CPU packages from the preload environments.
+Run the startup code in `Main`.
+Fail if a package, an extension, or the startup code fails to load.
 """
-function load_tree!(settings::Settings)::Vector{String}
-    # A failure here fails the load: no run can serve without the package.
+function load_tree!(settings::Settings)::Nothing
     Base.require(Base.PkgId(Base.UUID(TOML.parsefile(joinpath(settings.package, "Project.toml"))["uuid"]), settings.package_name))
     problems = preload(settings.preload, settings.gpu_packages)
     try
@@ -40,7 +40,8 @@ function load_tree!(settings::Settings)::Vector{String}
         push!(problems, "the startup code failed: $(first(sprint(showerror, problem), 2000))")
     end
     settings.suite isa ItemSuite && make_skip_module!()
-    return problems
+    refuse_load([problems; extension_problems()])
+    return nothing
 end
 
 """
@@ -52,10 +53,13 @@ function run_tree(tree::AbstractString)::Bool
     settings = SETTINGS[] = read_settings(abspath(tree))
     suite = settings.suite
     suite isa ItemSuite || error("run_tree needs `test.mode = \"testitems\"` in warmd.toml")
-    refuse_load(load_tree!(settings))
+    load_tree!(settings)
     files = suite_files(suite)
     tests = filter(file -> any(suffix -> endswith(file, suffix), suite.test_suffixes), files)
-    return run_suite(tests; setup_files = files, suite, settings.gpu_packages, gpu_items = false).passed
+    outcome = run_suite(tests; setup_files = files, suite, settings.gpu_packages, gpu_items = false)
+    failed = extension_problems()
+    foreach(problem -> println(stderr, "warmd: the run fails: ", problem), failed)
+    return outcome.passed && isempty(failed)
 end
 
 """
@@ -72,9 +76,7 @@ function load!()::Nothing
     # `Pkg.precompile()` with no names drops every package's error; the errors of named packages throw.
     Pkg.precompile(collect(keys(Pkg.project().dependencies)))
     settings = SETTINGS[] = read_settings(ENV["WARMD_TREE"])
-    problems = load_tree!(settings)
-    # A run on a daemon without a package or an extension would differ from a cold run unseen.
-    refuse_load([problems; extension_problems()])
+    load_tree!(settings)
     # The lock kept the tree as the loads read it; the first gate compares each tracked file against these stamps.
     record_stamps!(settings.tree)
     close(lock)
