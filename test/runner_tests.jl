@@ -423,25 +423,42 @@ end
     write(joinpath(package, "src", "TreeUnderTest.jl"), "module TreeUnderTest\nanswer() = 42\nend\n")
     write(joinpath(tree, "warmd.toml"), """
         package = "TreeUnderTest"
-        startup = "const TREE_STARTUP_RAN = true"
+        startup = "global TREE_STARTUP_RUNS = isdefined(Main, :TREE_STARTUP_RUNS) ? Main.TREE_STARTUP_RUNS + 1 : 1"
         gpu_packages = ["LinearAlgebra"]
         [test]
         mode = "testitems"
         dir = "test"
         """)
     items = joinpath(package, "test", "items_tests.jl")
-    passing = "@testitem \"sees the package and the startup code\" begin\n    @test TreeUnderTest.answer() == 42\n    @test Main.TREE_STARTUP_RAN\nend\n" *
-              "@testitem \"needs a GPU\" begin\n    using LinearAlgebra\n    @test false\nend\n"
-    previous = W.SETTINGS[]
+    passing = """
+        @testsetup module StandaloneStartup
+            const RUN = Main.TREE_STARTUP_RUNS
+        end
+        @testitem "sees the package and the current startup" setup = [StandaloneStartup] begin
+            @test TreeUnderTest.answer() == 42
+            @test StandaloneStartup.RUN == Main.TREE_STARTUP_RUNS
+        end
+        @testitem "needs a GPU" begin
+            using LinearAlgebra
+            @test false
+        end
+        """
+    previous_settings = W.SETTINGS[]
+    previous_skip_module = W.SKIP_MODULE[]
     push!(LOAD_PATH, package)
     try
         write(items, passing)
         passed, printed = captured(() -> W.run_tree(tree))
         @test passed
         @test occursin("DONE (1/1)", printed)
+        @test W.run_tree(tree)
+        @test W.SETTINGS[] === previous_settings
+        @test W.SKIP_MODULE[] === previous_skip_module
         other_tree = joinpath(mktempdir(), "other_tree")
         cp(tree, other_tree)
         @test_throws "TreeUnderTest loaded from" W.run_tree(other_tree)
+        @test W.SETTINGS[] === previous_settings
+        @test W.SKIP_MODULE[] === previous_skip_module
         write(items, passing * "@testitem \"fails\" begin\n    @test TreeUnderTest.answer() == 0\nend\n")
         caller = Test.DefaultTestSet("caller")
         failed, _ = Test.@with_testset caller captured(() -> W.run_tree(tree))
@@ -462,7 +479,5 @@ end
         end
     finally
         pop!(LOAD_PATH)
-        W.SETTINGS[] = previous
-        W.make_skip_module!()
     end
 end

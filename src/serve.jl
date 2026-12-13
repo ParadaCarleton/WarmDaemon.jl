@@ -51,21 +51,31 @@ no Revise gate. The active project must hold the tree's test environment. Return
 does not load throws. A build runs this under `--trace-compile`.
 """
 function run_tree(tree::AbstractString)::Bool
-    settings = SETTINGS[] = read_settings(abspath(tree))
+    settings = read_settings(abspath(tree))
     suite = settings.suite
     suite isa ItemSuite || error("run_tree needs `test.mode = \"testitems\"` in warmd.toml")
-    package = load_tree!(settings)
-    loaded_from = pkgdir(package)
-    (!isnothing(loaded_from) && samefile(loaded_from, settings.package)) ||
-        error("run_tree: $(settings.package_name) loaded from $(repr(loaded_from)); expected $(settings.package)")
-    Base.identify_package(settings.package_name) == Base.PkgId(package) ||
-        error("run_tree: $(settings.package_name) resolves to a different package in the active environment")
-    files = suite_files(suite)
-    tests = filter(file -> any(suffix -> endswith(file, suffix), suite.test_suffixes), files)
-    outcome = run_suite(tests; setup_files = files, suite, settings.gpu_packages, gpu_items = false)
-    failed = extension_problems()
-    foreach(problem -> println(stderr, "warmd: the run fails: ", problem), failed)
-    return outcome.passed && isempty(failed)
+    previous_settings = SETTINGS[]
+    previous_skip_module = SKIP_MODULE[]
+    forget_setups!()
+    SETTINGS[] = settings
+    try
+        package = load_tree!(settings)
+        loaded_from = pkgdir(package)
+        (!isnothing(loaded_from) && samefile(loaded_from, settings.package)) ||
+            error("run_tree: $(settings.package_name) loaded from $(repr(loaded_from)); expected $(settings.package)")
+        Base.identify_package(settings.package_name) == Base.PkgId(package) ||
+            error("run_tree: $(settings.package_name) resolves to a different package in the active environment")
+        files = suite_files(suite)
+        tests = filter(file -> any(suffix -> endswith(file, suffix), suite.test_suffixes), files)
+        outcome = run_suite(tests; setup_files = files, suite, settings.gpu_packages, gpu_items = false)
+        failed = extension_problems()
+        foreach(problem -> println(stderr, "warmd: the run fails: ", problem), failed)
+        return outcome.passed && isempty(failed)
+    finally
+        forget_setups!()
+        SETTINGS[] = previous_settings
+        SKIP_MODULE[] = previous_skip_module
+    end
 end
 
 """

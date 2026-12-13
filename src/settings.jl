@@ -41,4 +41,4 @@ function read_settings(tree::AbstractString)::Settings
 end
 
 """The settings of this daemon's tree; `load!` sets them."""
-const SETTINGS = Ref{Settings}()
+const SETTINGS = Ref{Union{Nothing, Settings}}(nothing)
