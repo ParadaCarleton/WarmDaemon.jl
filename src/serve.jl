@@ -56,9 +56,11 @@ function run_tree(tree::AbstractString)::Bool
     suite isa ItemSuite || error("run_tree needs `test.mode = \"testitems\"` in warmd.toml")
     previous_settings = SETTINGS[]
     previous_skip_module = SKIP_MODULE[]
+    previous_load_path = copy(LOAD_PATH)
     forget_setups!()
     SETTINGS[] = settings
     try
+        prepend!(LOAD_PATH, ["@"; settings.preload])
         package = load_tree!(settings)
         loaded_from = pkgdir(package)
         (!isnothing(loaded_from) && samefile(loaded_from, settings.package)) ||
@@ -75,6 +77,8 @@ function run_tree(tree::AbstractString)::Bool
         forget_setups!()
         SETTINGS[] = previous_settings
         SKIP_MODULE[] = previous_skip_module
+        empty!(LOAD_PATH)
+        append!(LOAD_PATH, previous_load_path)
     end
 end
 

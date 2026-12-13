@@ -421,9 +421,24 @@ end
     mkpath(joinpath(package, "test"))
     write(joinpath(package, "Project.toml"), "name = \"TreeUnderTest\"\nuuid = \"9b2f6a1e-3c4d-4e5f-8a7b-1c2d3e4f5a6b\"\n")
     write(joinpath(package, "src", "TreeUnderTest.jl"), "module TreeUnderTest\nanswer() = 42\nend\n")
+    addon = joinpath(package, "TreePreloadOnly")
+    preload_env = joinpath(package, "preload")
+    mkpath(joinpath(addon, "src"))
+    mkpath(preload_env)
+    preload_uuid = "c1e61577-4261-49c9-91e9-9496a99517b0"
+    write(joinpath(addon, "Project.toml"), "name = \"TreePreloadOnly\"\nuuid = \"$preload_uuid\"\n")
+    write(joinpath(addon, "src", "TreePreloadOnly.jl"), "module TreePreloadOnly\nloaded() = true\nend\n")
+    write(joinpath(preload_env, "Project.toml"), "[deps]\nTreePreloadOnly = \"$preload_uuid\"\n")
+    write(joinpath(preload_env, "Manifest.toml"), """
+        manifest_format = "2.0"
+        [[deps.TreePreloadOnly]]
+        path = "../TreePreloadOnly"
+        uuid = "$preload_uuid"
+        """)
     write(joinpath(tree, "warmd.toml"), """
         package = "TreeUnderTest"
-        startup = "global TREE_STARTUP_RUNS = isdefined(Main, :TREE_STARTUP_RUNS) ? Main.TREE_STARTUP_RUNS + 1 : 1"
+        preload = ["preload"]
+        startup = "using TreePreloadOnly; global TREE_STARTUP_RUNS = isdefined(Main, :TREE_STARTUP_RUNS) ? Main.TREE_STARTUP_RUNS + 1 : 1"
         gpu_packages = ["LinearAlgebra"]
         [test]
         mode = "testitems"
@@ -436,6 +451,7 @@ end
         end
         @testitem "sees the package and the current startup" setup = [StandaloneStartup] begin
             @test TreeUnderTest.answer() == 42
+            @test Main.TreePreloadOnly.loaded()
             @test StandaloneStartup.RUN == Main.TREE_STARTUP_RUNS
         end
         @testitem "needs a GPU" begin
@@ -446,6 +462,7 @@ end
     previous_settings = W.SETTINGS[]
     previous_skip_module = W.SKIP_MODULE[]
     push!(LOAD_PATH, package)
+    previous_load_path = copy(LOAD_PATH)
     try
         write(items, passing)
         passed, printed = captured(() -> W.run_tree(tree))
@@ -454,11 +471,13 @@ end
         @test W.run_tree(tree)
         @test W.SETTINGS[] === previous_settings
         @test W.SKIP_MODULE[] === previous_skip_module
+        @test LOAD_PATH == previous_load_path
         other_tree = joinpath(mktempdir(), "other_tree")
         cp(tree, other_tree)
         @test_throws "TreeUnderTest loaded from" W.run_tree(other_tree)
         @test W.SETTINGS[] === previous_settings
         @test W.SKIP_MODULE[] === previous_skip_module
+        @test LOAD_PATH == previous_load_path
         write(items, passing * "@testitem \"fails\" begin\n    @test TreeUnderTest.answer() == 0\nend\n")
         caller = Test.DefaultTestSet("caller")
         failed, _ = Test.@with_testset caller captured(() -> W.run_tree(tree))
