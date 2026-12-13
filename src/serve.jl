@@ -46,9 +46,19 @@ function load_tree!(settings::Settings)::Module
 end
 
 """
-Run every CPU test item of the tree at `tree` once in this process, items side by side on every thread, with no daemon and
-no Revise gate. The active project must hold the tree's test environment. Return whether every item passed; a tree that
-does not load throws. A build runs this under `--trace-compile`.
+    run_tree(tree)
+
+Run the CPU test items under `tree` once in this Julia process.
+Set `test.mode = "testitems"` and activate the tree's test environment before calling.
+Provide at least one CPU item.
+Run shared items in parallel and alone items in series.
+Return whether the run passed.
+Throw if the tree fails to load.
+
+```julia
+import WarmDaemon
+WarmDaemon.run_tree(pwd())
+```
 """
 function run_tree(tree::AbstractString)::Bool
     settings = read_settings(abspath(tree))
