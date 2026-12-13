@@ -448,8 +448,10 @@ end
     passing = """
         @testsetup module StandaloneStartup
             const RUN = Main.TREE_STARTUP_RUNS
+            const ITEMS_RUN = Threads.Atomic{Int}(0)
         end
         @testitem "sees the package and the current startup" setup = [StandaloneStartup] begin
+            Threads.atomic_add!(StandaloneStartup.ITEMS_RUN, 1)
             @test TreeUnderTest.answer() == 42
             @test Main.TreePreloadOnly.loaded()
             @test StandaloneStartup.RUN == Main.TREE_STARTUP_RUNS
@@ -471,9 +473,8 @@ end
     previous_load_path = copy(LOAD_PATH)
     try
         write(items, passing)
-        passed, printed = captured(() -> W.run_tree(tree))
-        @test passed
-        @test occursin("DONE (1/1)", printed)
+        @test W.run_tree(tree)
+        @test Base.invokelatest(() -> Main.StandaloneStartup.ITEMS_RUN[]) == 1
         @test W.run_tree(tree)
         @test W.SETTINGS[] === previous_settings
         @test W.SKIP_MODULE[] === previous_skip_module
@@ -486,7 +487,7 @@ end
         @test LOAD_PATH == previous_load_path
         write(items, passing * "@testitem \"fails\" begin\n    @test TreeUnderTest.answer() == 0\nend\n")
         caller = Test.DefaultTestSet("caller")
-        failed, _ = Test.@with_testset caller captured(() -> W.run_tree(tree))
+        failed = Test.@with_testset caller W.run_tree(tree)
         @test !failed
 
         write(items, passing * """
