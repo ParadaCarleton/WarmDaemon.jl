@@ -30,9 +30,10 @@ end
 Load the tree's package and the CPU packages from the preload environments.
 Run the startup code in `Main`.
 Fail if a package, an extension, or the startup code fails to load.
+Return the loaded tree package.
 """
-function load_tree!(settings::Settings)::Nothing
-    Base.require(Base.PkgId(Base.UUID(TOML.parsefile(joinpath(settings.package, "Project.toml"))["uuid"]), settings.package_name))
+function load_tree!(settings::Settings)::Module
+    package = Base.require(Base.PkgId(Base.UUID(TOML.parsefile(joinpath(settings.package, "Project.toml"))["uuid"]), settings.package_name))
     problems = preload(settings.preload, settings.gpu_packages)
     try
         include_string(Main, settings.startup, "warmd.toml startup")
@@ -41,7 +42,7 @@ function load_tree!(settings::Settings)::Nothing
     end
     settings.suite isa ItemSuite && make_skip_module!()
     refuse_load([problems; extension_problems()])
-    return nothing
+    return package
 end
 
 """
@@ -53,7 +54,12 @@ function run_tree(tree::AbstractString)::Bool
     settings = SETTINGS[] = read_settings(abspath(tree))
     suite = settings.suite
     suite isa ItemSuite || error("run_tree needs `test.mode = \"testitems\"` in warmd.toml")
-    load_tree!(settings)
+    package = load_tree!(settings)
+    loaded_from = pkgdir(package)
+    (!isnothing(loaded_from) && samefile(loaded_from, settings.package)) ||
+        error("run_tree: $(settings.package_name) loaded from $(repr(loaded_from)); expected $(settings.package)")
+    Base.identify_package(settings.package_name) == Base.PkgId(package) ||
+        error("run_tree: $(settings.package_name) resolves to a different package in the active environment")
     files = suite_files(suite)
     tests = filter(file -> any(suffix -> endswith(file, suffix), suite.test_suffixes), files)
     outcome = run_suite(tests; setup_files = files, suite, settings.gpu_packages, gpu_items = false)
