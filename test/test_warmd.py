@@ -844,7 +844,7 @@ def test_install_replaces_the_code_whole(tmp_path: Path) -> None:
 
 
 def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: Path) -> None:
-    """A Mac has no systemd and no `flock` command: install lists it by `uname`, needs the job CPUs, and loads a launchd agent at nice 18."""
+    """A Mac has no systemd and no `flock` command: install lists it by `uname`, needs the job CPUs, and loads a launchd agent at nice 19."""
     code, repo, env = install_fixture(tmp_path, systemd="offline")
     home, calls = Path(env["HOME"]), tmp_path / "launchctl.log"
     bins = Path(env["PATH"].split(":")[0])
@@ -874,7 +874,9 @@ def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: 
     agent = plistlib.loads((home / "Library" / "LaunchAgents" / "dev.warmd.toy.plist").read_bytes())
     program = agent["ProgramArguments"][2]
     assert agent["Label"] == "dev.warmd.toy" and agent["KeepAlive"] is True and agent["ThrottleInterval"] == 20
-    assert "WARMD_THREADS=8" in program and "WARMD_SUPERVISED=1" in program and "exec nice -n 18" in program and "daemon toy" in program and "__" not in program
+    assert "WARMD_THREADS=8" in program and "WARMD_SUPERVISED=1" in program and "exec nice -n 19" in program and "daemon toy" in program and "__" not in program
+    # Regression: launchd's Background process type held a busy process to 0.32 of a core.
+    assert "ProcessType" not in agent
     uid = str(os.getuid())
     assert calls.read_text().splitlines() == [f"bootout user/{uid}/dev.warmd.toy", f"bootstrap user/{uid} {home}/Library/LaunchAgents/dev.warmd.toy.plist"]
     assert not (home / ".config" / "systemd" / "user" / "warmd@.service").exists()
