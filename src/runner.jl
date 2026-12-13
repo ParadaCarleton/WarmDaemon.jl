@@ -188,7 +188,7 @@ function forget_setups!()::Nothing
 end
 
 """Where `skip` expressions run. One module for every item: each new module binding raises the world age, which makes AD recompile its rules."""
-const SKIP_MODULE = Ref{Module}()
+const SKIP_MODULE = Ref{Union{Nothing, Module}}(nothing)
 
 """Make `SKIP_MODULE` for the tree's package; `load!` calls it once the package can load."""
 function make_skip_module!()::Nothing

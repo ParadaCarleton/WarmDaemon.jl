@@ -103,7 +103,7 @@ before DaemonMode sends the exit code. A job that leaves an extension failed fai
 """
 function run_request(script_module::Module, args::Vector{String})::Int
     request = parse_request(args)
-    loaded = isassigned(SETTINGS)
+    loaded = !isnothing(SETTINGS[])
     restart = loaded ? device_problem(DEVICE_PROBES) : nothing
     if !isnothing(restart)
         print(stdout, REVISE_MARK, "\n", restart, "\n")
