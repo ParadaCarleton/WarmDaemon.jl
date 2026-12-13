@@ -604,8 +604,10 @@ def daemon(name: str) -> int:
     sysimage = [] if problem else [f"--sysimage={image.path}"]
     # Julia's GC reads memory.max but not memory.high, which throttles every thread once passed.
     # Julia marks on half of `-t` by default, which idles cores in allocation-heavy jobs; mark on all of them.
-    heap = heap_hint(memory_budget()) // 2**20
-    code = subprocess.run([*julia, *sysimage, "--startup-file=no", f"--project={project}", "-t", threads, f"--gcthreads={threads}", f"--heap-size-hint={heap}M", "-e", SERVE],
+    heap_bytes = heap_hint(memory_budget())
+    if heap_bytes <= 0:
+        fail("the memory budget leaves no bytes for the Julia heap hint")
+    code = subprocess.run([*julia, *sysimage, "--startup-file=no", f"--project={project}", "-t", threads, f"--gcthreads={threads}", f"--heap-size-hint={heap_bytes}", "-e", SERVE],
                           env=environment).returncode
     # An exit after the server wrote its status (a stop, a failed revision or load) leaves no fault.
     served = home.status.exists()

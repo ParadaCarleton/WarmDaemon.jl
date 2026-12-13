@@ -209,7 +209,7 @@ def test_the_daemon_runs_and_precompiles_on_every_core_unless_told(state: Path, 
     server = (tmp_path / "calls").read_text().split()
     assert server[0] == server[server.index("-t") + 1] == want
     assert f"--gcthreads={want}" in server
-    assert any(re.fullmatch(r"--heap-size-hint=[1-9][0-9]*M", argument) for argument in server)
+    assert any(re.fullmatch(r"--heap-size-hint=[1-9][0-9]*", argument) for argument in server)
     assert not (state / "toy" / "status").exists(), "the start left the status of a daemon that exited"
 
 
@@ -217,6 +217,24 @@ def test_the_heap_hint_leaves_room_beside_the_heap() -> None:
     gib = 2**30
     hints = {budget: warmd.heap_hint(budget * gib) / gib for budget in (8, 16, 18, 25, 64)}
     assert hints == {8: 4, 16: 10, 18: 12, 25: 18.75, 64: 48}
+
+
+@pytest.mark.parametrize(("budget", "hint"), [(1536 * 1024, 768 * 1024), (18 * 2**30, 12 * 2**30)])
+def test_the_daemon_passes_the_heap_hint_in_bytes(state: Path, monkeypatch: pytest.MonkeyPatch, budget: int, hint: int) -> None:
+    make_repo(state / "toy" / "tree")
+    monkeypatch.setenv("WARMD_STATE", str(state))
+    monkeypatch.setenv("WARMD_SUPERVISED", "1")
+    monkeypatch.setenv("WARMD_THREADS", "2")
+    monkeypatch.setattr(warmd, "STATE", state)
+    monkeypatch.setattr(warmd, "memory_budget", lambda: budget)
+
+    def serve_with_hint(command: list[str], *, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
+        assert f"--heap-size-hint={hint}" in command
+        Path(env["WARMD_STATUS"]).touch()
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(warmd.subprocess, "run", serve_with_hint)
+    assert warmd.daemon("toy") == 0
 
 
 def test_the_daemon_runs_the_configured_julia_channel(state: Path, tmp_path: Path) -> None:
