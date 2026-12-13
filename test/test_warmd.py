@@ -877,8 +877,8 @@ def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: 
     assert agent["Nice"] == 19
     assert "WARMD_THREADS=8" in program and "WARMD_SUPERVISED=1" in program and "__" not in program
     assert program.endswith('exec "$HOME/.local/share/warmd/bin/warmd" daemon toy')
-    # Regression: launchd's Background process type held a busy process to 0.32 of a core.
-    assert "ProcessType" not in agent
+    # Background scheduling throttled a busy daemon.
+    assert agent.get("ProcessType", "Standard") == "Standard"
     uid = str(os.getuid())
     assert calls.read_text().splitlines() == [f"bootout user/{uid}/dev.warmd.toy", f"bootstrap user/{uid} {home}/Library/LaunchAgents/dev.warmd.toy.plist"]
     assert not (home / ".config" / "systemd" / "user" / "warmd@.service").exists()
