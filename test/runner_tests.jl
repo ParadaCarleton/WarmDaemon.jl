@@ -439,6 +439,9 @@ end
         passed, printed = captured(() -> W.run_tree(tree))
         @test passed
         @test occursin("DONE (1/1)", printed)
+        other_tree = joinpath(mktempdir(), "other_tree")
+        cp(tree, other_tree)
+        @test_throws "TreeUnderTest loaded from" W.run_tree(other_tree)
         write(items, passing * "@testitem \"fails\" begin\n    @test TreeUnderTest.answer() == 0\nend\n")
         caller = Test.DefaultTestSet("caller")
         failed, _ = Test.@with_testset caller captured(() -> W.run_tree(tree))
