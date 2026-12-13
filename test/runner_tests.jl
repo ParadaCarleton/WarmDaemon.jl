@@ -408,10 +408,13 @@ end
 @testset "suite files are absolute paths in the tree, so a run in the job directory finds them" begin
     mkpath(joinpath(TREE, "sub"))
     foreach(name -> write(joinpath(TREE, "sub", name), ""), ("x_tests.jl", "s_testsetup.jl", "notes.jl"))
-    found = cd(() -> W.suite_files(W.SETTINGS[].suite), mktempdir())
-    @test all(isabspath, found) && all(isfile, found)
-    @test joinpath(TREE, "sub", "x_tests.jl") in found && joinpath(TREE, "sub", "s_testsetup.jl") in found
-    @test joinpath(TREE, "sub", "notes.jl") ∉ found
+    (; test_files, setup_files) = cd(() -> W.suite_files(W.SETTINGS[].suite), mktempdir())
+    @test all(isabspath, setup_files) && all(isfile, setup_files)
+    test_file = joinpath(TREE, "sub", "x_tests.jl")
+    setup_file = joinpath(TREE, "sub", "s_testsetup.jl")
+    @test test_file in test_files && test_file in setup_files
+    @test setup_file ∈ setup_files && setup_file ∉ test_files
+    @test joinpath(TREE, "sub", "notes.jl") ∉ setup_files
 end
 
 @testset "run_tree loads a tree and runs its CPU items once, without a daemon" begin

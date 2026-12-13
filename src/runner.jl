@@ -399,13 +399,15 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     return (; passed, cpu_use, warm)
 end
 
-"""Test and setup files under `suite.dir`, as absolute paths in the tree, sorted. The cwd is the job directory."""
-function suite_files(suite::ItemSuite)::Vector{String}
-    found = String[]
+"""Return sorted, absolute test and setup candidate paths under `suite.dir`."""
+function suite_files(suite::ItemSuite)::NamedTuple
+    setup_files = String[]
     for (root, _, names) in walkdir(suite.dir), name in names
-        any(suffix -> endswith(name, suffix), [suite.test_suffixes; suite.setup_suffixes]) && push!(found, joinpath(root, name))
+        any(suffix -> endswith(name, suffix), [suite.test_suffixes; suite.setup_suffixes]) && push!(setup_files, joinpath(root, name))
     end
-    return sort!(found)
+    sort!(setup_files)
+    test_files = filter(file -> any(suffix -> endswith(file, suffix), suite.test_suffixes), setup_files)
+    return (; test_files, setup_files)
 end
 
 """
@@ -415,9 +417,9 @@ Warn when the warm measurement falls below the floor or both measurements are co
 Return a failed exit code when either run fails.
 """
 function run_tests(suite::ItemSuite, names::AbstractVector{<:AbstractString}, ::Module)::Int
-    all_files = suite_files(suite)
-    files = isempty(names) ? filter(file -> any(suffix -> endswith(file, suffix), suite.test_suffixes), all_files) : joinpath.(SETTINGS[].tree, names)
-    run_once(gpu_items::Bool) = run_suite(files; setup_files = all_files, suite, SETTINGS[].gpu_packages, gpu_items)
+    (; test_files, setup_files) = suite_files(suite)
+    files = isempty(names) ? test_files : joinpath.(SETTINGS[].tree, names)
+    run_once(gpu_items::Bool) = run_suite(files; setup_files, suite, SETTINGS[].gpu_packages, gpu_items)
     return run_with_cpu_floor(run_once, isempty(names) ? suite.cpu_use_floor : nothing)
 end
 
