@@ -70,7 +70,6 @@ read -r held <&"${HOLDER[0]}" || true
 run "rm -rf ~/$code.old && { [ ! -e ~/$code ] || mv ~/$code ~/$code.old; } && mv ~/$code.new ~/$code && rm -rf ~/$code.old && chmod +x ~/$code/bin/warmd && ln -sf ~/$code/bin/warmd ~/.local/bin/warmd"
 (cd "$repo" && jj file list) | rsync -a --files-from=- "$repo/" "$(target "$state/tree")"
 if $mac_box; then
-    # The agent runs the daemon at nice 19, with no background process type, which holds a busy process to a third of a core. `bootout` then `bootstrap` restarts it, as `systemctl restart` does.
     agent=$(<"$here/launchd/warmd.plist")
     agent=${agent//__NAME__/$name}
     agent=${agent//__PATH__/$agent_path}

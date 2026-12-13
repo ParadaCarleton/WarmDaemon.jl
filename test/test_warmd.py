@@ -844,7 +844,7 @@ def test_install_replaces_the_code_whole(tmp_path: Path) -> None:
 
 
 def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: Path) -> None:
-    """A Mac has no systemd and no `flock` command: install lists it by `uname`, needs the job CPUs, and loads a launchd agent at nice 19."""
+    """Check the plist and launchctl calls for a macOS install."""
     code, repo, env = install_fixture(tmp_path, systemd="offline")
     home, calls = Path(env["HOME"]), tmp_path / "launchctl.log"
     bins = Path(env["PATH"].split(":")[0])

@@ -31,7 +31,10 @@ Use `localhost` or an SSH host for `BOX`.
 REPO is a jj workspace whose root holds a `warmd.toml`.
 The script refuses when the checkout's files differ from `main`'s, and it prints the `main` commit it installs.
 The script refuses while a client holds the daemon's lock.
-A Mac (`uname` Darwin) takes `install.sh BOX REPO THREADS`, with THREADS the CPUs of its boxrun jobs: it has no affinity to read them from. It gets the launchd agent `dev.warmd.NAME` from `launchd/warmd.plist`, which runs the daemon at nice 19.
+On macOS, run `install.sh BOX REPO THREADS`.
+Set `THREADS` to the CPU count reserved by the daemon's boxrun jobs.
+The installer loads `dev.warmd.NAME` from `launchd/warmd.plist`.
+The agent runs the daemon at nice 19 with launchd's Standard process type.
 The Mac needs `python3` 3.11 or later first in `PATH` and juliaup in `~/.juliaup/bin`. The `fork` channel has no macOS build, so a start with `julia = "fork"` fails at once and says so.
 
 Install on a box before a boxrun job that runs warmd starts there: boxrun binds `~/.local/state/warmd` writable only when it exists at job start.
