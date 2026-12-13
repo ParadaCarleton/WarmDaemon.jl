@@ -7,7 +7,8 @@
   warmd daemon NAME              start daemon NAME on every core, unloaded; its systemd unit or shell loop calls this after every exit
                                  with WARMD_SUPERVISED=1; a start without it, or beside a running daemon NAME, fails
 
-Call `run`, `test` and `stop` from the root of a boxrun job directory that holds a warmd.toml. The client copies
+Call `run`, `test` and `stop` from a boxrun job directory that holds a warmd.toml, or from a subdirectory of it (the job
+directory is the nearest one up that holds `.boxrun-files`; a run keeps the subdirectory as its working directory). The client copies
 the files that `.boxrun-files` lists into the daemon's tree and streams the run's output. A running daemon installs
 changed Project and Manifest files itself. Runs and suites work in the job directory, so a relative output path lands there;
 scripts and test files load from the daemon's tree. The first run after a start precompiles and loads the tree, then compiles
@@ -252,32 +253,38 @@ def take_lock(path: Path, holder: str) -> IO:
 MANIFEST = re.compile(r"(Julia)?Manifest(-v[0-9]+\.[0-9]+)?\.toml")
 
 
-def copied_files() -> str:
-    """The files `boxrun start --from` copied into the cwd, from its `.boxrun-files`; exit 64 without that list.
-    Other files in the cwd may be stale copies of deleted files, and a stale test file would run."""
-    if not Path(COPIED_LIST).is_file():
-        die(f"{Path.cwd()} lacks {COPIED_LIST}; copy the repository with `boxrun start --from`", 64)
-    return Path(COPIED_LIST).read_text()
+def job_root() -> Path:
+    """The job directory: the nearest directory from the cwd up that holds `.boxrun-files`; the cwd when none does."""
+    here = Path.cwd().resolve()
+    return next((each for each in (here, *here.parents) if (each / COPIED_LIST).is_file()), here)
 
 
-def script_request(script: str, files: str) -> tuple[str, str]:
-    """The path the daemon opens for `script`, and the files to sync with it. A script in the cwd joins the sync even
-    when `.boxrun-files` lacks it (the job wrote it); a script outside the cwd goes by its absolute path."""
-    path, root = Path(script).resolve(), Path.cwd().resolve()
+def copied_files(root: Path) -> str:
+    """The files `boxrun start --from` copied into `root`, from its `.boxrun-files`; exit 64 without that list.
+    Other files in `root` may be stale copies of deleted files, and a stale test file would run."""
+    if not (root / COPIED_LIST).is_file():
+        die(f"{root} lacks {COPIED_LIST}; copy the repository with `boxrun start --from`", 64)
+    return (root / COPIED_LIST).read_text()
+
+
+def script_request(script: str, files: str, root: Path) -> tuple[str, str]:
+    """The path the daemon opens for `script`, and the files to sync with it. A script in the job directory `root` joins
+    the sync even when `.boxrun-files` lacks it (the job wrote it); a script outside it goes by its absolute path."""
+    path = Path(script).resolve()
     if not path.is_relative_to(root):
         return str(path), files
     name = path.relative_to(root).as_posix()
     return name, files if name in files.splitlines() else f"{files.rstrip(chr(10))}\n{name}\n".lstrip("\n")
 
 
-def sync_tree(tree: Path, files: str) -> None:
-    """Make the daemon's tree hold exactly `files` from the cwd, and keep the Julia manifests its start resolved: a
+def sync_tree(tree: Path, files: str, root: Path) -> None:
+    """Make the daemon's tree hold exactly `files` from the job directory `root`, and keep the Julia manifests its start resolved: a
     repository that tracks no manifest loads every package its start did not load through them."""
     listed = set(files.splitlines())
     for path in [path for path in tree.rglob("*") if not path.is_dir() and path.relative_to(tree).as_posix() not in listed and not MANIFEST.fullmatch(path.name)]:
         path.unlink()
     # --no-times: a changed file gets a fresh mtime, so Revise sees it; --checksum leaves unchanged files alone.
-    subprocess.run(["rsync", "-l", "--checksum", "--no-times", "--files-from=-", f"{Path.cwd()}/", f"{tree}/"], input=files, text=True, check=True)
+    subprocess.run(["rsync", "-l", "--checksum", "--no-times", "--files-from=-", f"{root}/", f"{tree}/"], input=files, text=True, check=True)
 
 
 def require_matching_threads(threads: int) -> None:
@@ -403,19 +410,20 @@ RETRIED = {"REVISE": "the daemon needs a cold restart", "GONE": "the daemon exit
 
 def run(kind: str, script: str, args: list[str]) -> int:
     """Sync the tree, make sure the daemon serves it, and run the request."""
-    config = config_or_exit(Path.cwd())
-    if missing := [name for name in hashed_files(config) if not Path(name).is_file()]:
-        die(f"run from the repository root; {Path.cwd()} lacks {', '.join(missing)}", 64)
+    root = job_root()
+    config = config_or_exit(root)
+    if missing := [name for name in hashed_files(config) if not (root / name).is_file()]:
+        die(f"run from the repository root; {root} lacks {', '.join(missing)}", 64)
     if kind == "run" and not Path(script).is_file():
         die(f"no script {script}", 66)
-    files = copied_files()
+    files = copied_files(root)
     if kind == "run":
-        script, files = script_request(script, files)
+        script, files = script_request(script, files, root)
     home = writable_home(config.name)
     lock = take_lock(home.lock, "another warmd client")
     home.tree.mkdir(exist_ok=True)
     with take_lock(home.sync_lock, "the daemon's start"):
-        sync_tree(home.tree, files)
+        sync_tree(home.tree, files, root)
         want_hash = config_hash(home.tree)
     found = wait_for_daemon(home, want_hash)
     require_matching_threads(found.threads)
@@ -437,7 +445,7 @@ def run(kind: str, script: str, args: list[str]) -> int:
 
 def stop() -> int:
     """End the daemon of the repository at the cwd; refuse with 76 while a client runs a job."""
-    home = writable_home(config_or_exit(Path.cwd()).name)
+    home = writable_home(config_or_exit(job_root()).name)
     with open(home.lock, "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

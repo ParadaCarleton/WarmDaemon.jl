@@ -606,10 +606,32 @@ def test_the_client_syncs_a_script_the_job_wrote_and_sends_an_outside_script_by_
     assert not (state / "toy" / "tree" / "outside.jl").exists() and not (state / "toy" / "tree" / "written.jl").exists()
 
 
+def test_a_run_from_a_subdirectory_syncs_the_job_directory_and_keeps_the_subdirectory_as_its_working_directory(state: Path, tmp_path: Path) -> None:
+    """Regression: `cd DIR && julia SCRIPT` exited 64 because only the job directory itself held warmd.toml."""
+    repo = make_repo(tmp_path / "repo")
+    (repo / "sub").mkdir()
+    (repo / "sub" / "inner.jl").write_text("println(3)")
+    requests: list[list[str]] = []
+    server = serve(state, 6, repo_hash(repo), requests)
+    done = client(state, repo / "sub", "run", "inner.jl", OMP_NUM_THREADS="6")
+    server.close()
+    assert done.returncode == 0, done.stderr
+    assert requests[0][0] == str((repo / "sub").resolve())
+    fields = arguments(requests[0])
+    assert fields[2 + int(fields[1])] == "sub/inner.jl"
+    assert (state / "toy" / "tree" / "warmd.toml").is_file()
+
+
+def test_stop_works_from_a_subdirectory(state: Path, tmp_path: Path) -> None:
+    repo = make_repo(tmp_path / "repo")
+    (repo / "sub").mkdir()
+    assert "no daemon answers" in client(state, repo / "sub", "stop").stderr
+
+
 @pytest.mark.parametrize(("files", "want"), [("", "x.jl\n"), ("a\n", "a\nx.jl\n"), ("a", "a\nx.jl\n"), ("a\nx.jl\n", "a\nx.jl\n")])
 def test_a_script_joins_the_file_list_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, files: str, want: str) -> None:
     monkeypatch.chdir(tmp_path)
-    assert warmd.script_request("x.jl", files) == ("x.jl", want)
+    assert warmd.script_request("x.jl", files, tmp_path.resolve()) == ("x.jl", want)
 
 
 def test_the_client_refuses_a_job_directory_without_the_copied_file_list(state: Path, tmp_path: Path) -> None:
