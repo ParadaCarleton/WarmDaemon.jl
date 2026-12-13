@@ -56,7 +56,7 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 
 ## Commands
 
-Run the commands from the root of a boxrun job directory. `bin/warmd` lists the commands and exit codes.
+Run the commands from a boxrun job directory or a subdirectory of it. `bin/warmd` lists the commands and exit codes.
 
 ## Restarts
 
