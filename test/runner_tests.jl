@@ -458,6 +458,12 @@ end
             using LinearAlgebra
             @test false
         end
+        @testsetup module StandaloneGPU
+            using LinearAlgebra
+        end
+        @testitem "needs a GPU through its setup" setup = [StandaloneGPU] begin
+            @test false
+        end
         """
     previous_settings = W.SETTINGS[]
     previous_skip_module = W.SKIP_MODULE[]
