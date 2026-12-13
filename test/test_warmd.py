@@ -874,7 +874,9 @@ def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: 
     agent = plistlib.loads((home / "Library" / "LaunchAgents" / "dev.warmd.toy.plist").read_bytes())
     program = agent["ProgramArguments"][2]
     assert agent["Label"] == "dev.warmd.toy" and agent["KeepAlive"] is True and agent["ThrottleInterval"] == 20
-    assert "WARMD_THREADS=8" in program and "WARMD_SUPERVISED=1" in program and "exec nice -n 19" in program and "daemon toy" in program and "__" not in program
+    assert agent["Nice"] == 19
+    assert "WARMD_THREADS=8" in program and "WARMD_SUPERVISED=1" in program and "__" not in program
+    assert program.endswith('exec "$HOME/.local/share/warmd/bin/warmd" daemon toy')
     # Regression: launchd's Background process type held a busy process to 0.32 of a core.
     assert "ProcessType" not in agent
     uid = str(os.getuid())
