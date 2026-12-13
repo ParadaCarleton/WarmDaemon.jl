@@ -200,10 +200,11 @@ end
 """Every symbol in `node`."""
 symbols_in(node::Any)::Vector{Symbol} = node isa Symbol ? [node] : node isa QuoteNode ? symbols_in(node.value) : node isa Expr ? reduce(vcat, symbols_in.(node.args); init = Symbol[]) : Symbol[]
 
-"""Whether `item`'s body names one of `gpu_packages` in a `using` or `import`."""
-function needs_gpu(item::Item, gpu_packages::AbstractVector{<:AbstractString})::Bool
-    loads(node::Any)::Bool = node isa Expr && (node.head in (:using, :import) ? any(in(Symbol.(gpu_packages)), symbols_in(node)) : any(loads, node.args))
-    return loads(item.body)
+"""Check for GPU package imports in the item and its setups."""
+function needs_gpu(item::Item, setups::AbstractDict{Symbol, <:Expr}, gpu_packages::AbstractSet{Symbol})::Bool
+    isempty(gpu_packages) && return false
+    loads(node::Any)::Bool = node isa Expr && (node.head in (:using, :import) ? any(in(gpu_packages), symbols_in(node)) : any(loads, node.args))
+    return loads(item.body) || any(name -> loads(get(setups, name, nothing)), item.setups)
 end
 
 """Symbols whose items run alone: they read process-wide allocation or time counters, or change process-wide state."""
@@ -342,7 +343,9 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     found, _ = discover(files)
     isempty(found) && error("no @testitem in $(join(files, ", "))")
     _, setups = discover(setup_files)
-    on_gpu(item::Item)::Bool = needs_gpu(item, gpu_packages)
+    gpu_names = Set(Symbol.(gpu_packages))
+    gpu_required = IdDict(item => needs_gpu(item, setups, gpu_names) for item in found)
+    on_gpu(item::Item)::Bool = gpu_required[item]
     items = gpu_items ? found : filter(!on_gpu, found)
     isempty(items) && error("every @testitem in $(join(files, ", ")) loads a GPU package, and this run leaves GPU items out")
     sort!(items; by = item -> -get(DURATIONS, item.name, Inf))
