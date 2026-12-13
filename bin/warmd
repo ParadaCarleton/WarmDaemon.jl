@@ -538,10 +538,10 @@ def memory_budget() -> int:
 
 
 def heap_hint(budget: int) -> int:
-    """Bytes of Julia heap to hint: three quarters of `budget`, less where that leaves under 6 GiB beside the heap.
+    """Return the Julia heap hint in bytes.
 
-    Compiled code, the system image and a GPU context took 3.8 GiB beside the heap of a test suite's daemon.
-    A small box keeps half of `budget` for the heap.
+    Use three quarters of `budget` if this leaves at least 6 GiB outside the heap.
+    Otherwise, reserve 6 GiB and keep at least half of `budget` for the heap.
     """
     return min(budget * 3 // 4, max(budget // 2, budget - 6 * 2**30))
 
