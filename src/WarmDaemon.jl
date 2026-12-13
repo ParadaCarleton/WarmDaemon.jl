@@ -13,7 +13,7 @@ using Revise: Revise
 using TOML: TOML
 using Test: Test, DefaultTestSet, TestSetException
 
-public serve, process_cpu_seconds
+public serve, process_cpu_seconds, run_tree
 
 include("settings.jl")
 include("system.jl")

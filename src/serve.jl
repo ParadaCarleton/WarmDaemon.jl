@@ -27,6 +27,38 @@ function flock_exclusive(lock::IOStream)::Nothing
 end
 
 """
+Load the tree's package, the packages of the preload environments but the GPU packages, then the startup code in `Main`.
+A package of the tree that cannot load throws; return a problem line for each other load that failed.
+"""
+function load_tree!(settings::Settings)::Vector{String}
+    # A failure here fails the load: no run can serve without the package.
+    Base.require(Base.PkgId(Base.UUID(TOML.parsefile(joinpath(settings.package, "Project.toml"))["uuid"]), settings.package_name))
+    problems = preload(settings.preload, settings.gpu_packages)
+    try
+        include_string(Main, settings.startup, "warmd.toml startup")
+    catch problem
+        push!(problems, "the startup code failed: $(first(sprint(showerror, problem), 2000))")
+    end
+    settings.suite isa ItemSuite && make_skip_module!()
+    return problems
+end
+
+"""
+Run every CPU test item of the tree at `tree` once in this process, items side by side on every thread, with no daemon and
+no Revise gate. The active project must hold the tree's test environment. Return whether every item passed; a tree that
+does not load throws. A build runs this under `--trace-compile`.
+"""
+function run_tree(tree::AbstractString)::Bool
+    settings = SETTINGS[] = read_settings(abspath(tree))
+    suite = settings.suite
+    suite isa ItemSuite || error("run_tree needs `test.mode = \"testitems\"` in warmd.toml")
+    refuse_load(load_tree!(settings))
+    files = suite_files(suite)
+    tests = filter(file -> any(suffix -> endswith(file, suffix), suite.test_suffixes), files)
+    return run_suite(tests; setup_files = files, suite, settings.gpu_packages, gpu_items = false).passed
+end
+
+"""
 Install and precompile the tree's project, then load what the daemon keeps warm, under the sync lock (a client syncs the
 tree only under it): the tree's package, the packages of the preload environments but the GPU packages, then the startup
 code in `Main`. Revise loaded first, with this package, so it tracks them all; the run's Revise gate needs the tree's
@@ -40,15 +72,7 @@ function load!()::Nothing
     # `Pkg.precompile()` with no names drops every package's error; the errors of named packages throw.
     Pkg.precompile(collect(keys(Pkg.project().dependencies)))
     settings = SETTINGS[] = read_settings(ENV["WARMD_TREE"])
-    # A failure here fails the load: no run can serve without the package.
-    Base.require(Base.PkgId(Base.UUID(TOML.parsefile(joinpath(settings.package, "Project.toml"))["uuid"]), settings.package_name))
-    problems = preload(settings.preload, settings.gpu_packages)
-    try
-        include_string(Main, settings.startup, "warmd.toml startup")
-    catch problem
-        push!(problems, "the startup code failed: $(first(sprint(showerror, problem), 2000))")
-    end
-    settings.suite isa ItemSuite && make_skip_module!()
+    problems = load_tree!(settings)
     # A run on a daemon without a package or an extension would differ from a cold run unseen.
     refuse_load([problems; extension_problems()])
     # The lock kept the tree as the loads read it; the first gate compares each tracked file against these stamps.
