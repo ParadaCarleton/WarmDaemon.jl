@@ -40,3 +40,18 @@ end
     W.set_arguments!(script_module, String[])
     @test isempty(getglobal(script_module, :ARGS)) && isempty(Base.ARGS)
 end
+
+@testset "a run's leftover child processes end with the run" begin
+    before = W.child_pids()
+    polite = run(`sleep 60`; wait = false)
+    @test string(getpid(polite)) in W.child_pids()
+    @test W.end_leftover_children!(before; grace = 5) == 1
+    wait(polite)
+    @test polite.termsignal == Base.SIGTERM
+    stubborn = run(`sh -c 'trap "" TERM; exec sleep 60'`; wait = false)
+    sleep(0.5)  # the shell sets its trap before the signal comes
+    @test W.end_leftover_children!(before; grace = 0.3) == 1
+    wait(stubborn)
+    @test stubborn.termsignal == Base.SIGKILL
+    @test W.end_leftover_children!(before) == 0
+end
