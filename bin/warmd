@@ -537,6 +537,15 @@ def memory_budget() -> int:
     return budget
 
 
+def heap_hint(budget: int) -> int:
+    """Bytes of Julia heap to hint: three quarters of `budget`, less where that leaves under 6 GiB beside the heap.
+
+    Compiled code, the system image and a GPU context took 3.8 GiB beside the heap of a test suite's daemon.
+    A small box keeps half of `budget` for the heap.
+    """
+    return min(budget * 3 // 4, max(budget // 2, budget - 6 * 2**30))
+
+
 PLANNED_RESTART = 3  # the server's exit when a request finds a stale tree, stale types or new warmd code
 
 
@@ -595,7 +604,7 @@ def daemon(name: str) -> int:
     sysimage = [] if problem else [f"--sysimage={image.path}"]
     # Julia's GC reads memory.max but not memory.high, which throttles every thread once passed.
     # Julia marks on half of `-t` by default, which idles cores in allocation-heavy jobs; mark on all of them.
-    heap = memory_budget() * 3 // 4 // 2**20
+    heap = heap_hint(memory_budget()) // 2**20
     code = subprocess.run([*julia, *sysimage, "--startup-file=no", f"--project={project}", "-t", threads, f"--gcthreads={threads}", f"--heap-size-hint={heap}M", "-e", SERVE],
                           env=environment).returncode
     # An exit after the server wrote its status (a stop, a failed revision or load) leaves no fault.
