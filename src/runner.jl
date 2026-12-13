@@ -336,7 +336,7 @@ Measure CPU use and warmth through the end of the shared CPU items.
 Return `nothing` for CPU use when no shared CPU item ran.
 Mark a measured run cold when compile time exceeds both `COLD_COMPILE_SECONDS` and `COLD_COMPILE_SHARE` of measured item time.
 """
-function run_suite(files::AbstractVector{<:AbstractString}; setup_files::AbstractVector{<:AbstractString}, suite::ItemSuite, gpu_packages::AbstractVector{<:AbstractString}, gpu_items::Bool)::@NamedTuple{passed::Bool, cpu_use::Union{Nothing, Float64}, warm::Bool}
+function run_suite(files::AbstractVector{<:AbstractString}; setup_files::AbstractVector{<:AbstractString}, gpu_packages::AbstractVector{<:AbstractString}, gpu_items::Bool)::@NamedTuple{passed::Bool, cpu_use::Union{Nothing, Float64}, warm::Bool}
     # Measure from discovery on: the serial build counts against the CPU-use gate.
     Base.cumulative_compile_timing(true)
     compile_start, wall_start, cpu_start = Base.cumulative_compile_time_ns()[1], time(), process_cpu_seconds()
@@ -419,7 +419,7 @@ Return a failed exit code when either run fails.
 function run_tests(suite::ItemSuite, names::AbstractVector{<:AbstractString}, ::Module)::Int
     (; test_files, setup_files) = suite_files(suite)
     files = isempty(names) ? test_files : joinpath.(SETTINGS[].tree, names)
-    run_once(gpu_items::Bool) = run_suite(files; setup_files, suite, SETTINGS[].gpu_packages, gpu_items)
+    run_once(gpu_items::Bool) = run_suite(files; setup_files, SETTINGS[].gpu_packages, gpu_items)
     return run_with_cpu_floor(run_once, isempty(names) ? suite.cpu_use_floor : nothing)
 end
 
