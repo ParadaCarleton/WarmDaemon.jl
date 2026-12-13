@@ -20,7 +20,7 @@ end
     end
     @test problems == ["extension FailedExt of Test failed to load"]
     @test W.refuse_load(String[]) === nothing
-    @test_throws "the daemon cannot load the tree:\nfirst\nsecond" W.refuse_load(["first", "second"])
+    @test_throws "warmd cannot load the tree:\nfirst\nsecond" W.refuse_load(["first", "second"])
 end
 
 @testset "kill_children ends each child process" begin

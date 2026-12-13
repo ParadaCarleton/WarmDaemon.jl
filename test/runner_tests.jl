@@ -443,6 +443,20 @@ end
         caller = Test.DefaultTestSet("caller")
         failed, _ = Test.@with_testset caller captured(() -> W.run_tree(tree))
         @test !failed
+
+        write(items, passing * """
+            @testitem "leaves an extension failed" begin
+                extension = Base.ExtensionId(Base.PkgId(Base.UUID(1), "StandaloneFailedExt"), Base.PkgId(Test), 1, 0)
+                @lock Base.require_lock push!(Base.EXT_DORMITORY_FAILED, extension)
+                @test true
+            end
+            """)
+        try
+            @test !W.run_tree(tree)
+            @test_throws "extension StandaloneFailedExt of Test failed to load" W.run_tree(tree)
+        finally
+            @lock Base.require_lock filter!(entry -> entry.id.name != "StandaloneFailedExt", Base.EXT_DORMITORY_FAILED)
+        end
     finally
         pop!(LOAD_PATH)
         W.SETTINGS[] = previous
