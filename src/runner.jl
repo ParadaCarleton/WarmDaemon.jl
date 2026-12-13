@@ -72,6 +72,7 @@ setup_name(module_expression::Expr)::Symbol = module_expression.args[end - 1]
 function discover(files::AbstractVector{<:AbstractString})::Tuple{Vector{Item}, Dict{Symbol, Expr}}
     items, setups = Item[], Dict{Symbol, Expr}()
     for file in files, statement in Meta.parseall(read(file, String); filename = file).args
+        Meta.isexpr(statement, (:error, :incomplete)) && error("cannot parse $file:\n$(sprint(showerror, first(statement.args)))")
         Meta.isexpr(statement, :macrocall) || continue
         macro_name, arguments = statement.args[1], filter(!Base.Fix2(isa, LineNumberNode), statement.args[2:end])
         if macro_name === Symbol("@testsetup")

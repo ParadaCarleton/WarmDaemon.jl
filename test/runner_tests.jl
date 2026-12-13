@@ -492,6 +492,8 @@ end
         caller = Test.DefaultTestSet("caller")
         failed = Test.@with_testset caller W.run_tree(tree)
         @test !failed
+        write(items, passing * "@testitem \"unfinished item\" begin\n")
+        @test_throws "cannot parse $items" W.run_tree(tree)
 
         write(items, passing * """
             @testitem "leaves an extension failed" begin
