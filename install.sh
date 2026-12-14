@@ -139,5 +139,24 @@ else
     run "sleep 2; setsid nohup flock -n ~/$state/loop.lock sh -c '$loop_command' > ~/$state/loop.log 2>&1 < /dev/null &"
 fi
 # A daemon keeps the code it started with, and clients keep using it: an install that leaves it running changed nothing.
-[ -z "$serving" ] || run "for _ in \$(seq 50); do kill -0 $serving 2> /dev/null || exit 0; sleep 0.2; done; exit 1" ||
-    refuse "daemon $serving on $box still runs the old warmd; end it and its supervisor, then rerun install"
+if [ -n "$serving" ]; then
+    run "$status_python - '$serving' <<'PY'
+import os
+import sys
+import time
+from pathlib import Path
+
+pid = int(sys.argv[1])
+stat = Path(f'/proc/{pid}/stat')
+deadline = time.monotonic() + 10
+while time.monotonic() < deadline:
+    try:
+        os.kill(pid, 0)
+        if sys.platform == 'linux' and stat.read_bytes().rsplit(b')', 1)[1].split()[0] == b'Z':
+            sys.exit(0)
+    except (FileNotFoundError, ProcessLookupError):
+        sys.exit(0)
+    time.sleep(0.2)
+sys.exit(1)
+PY" || refuse "daemon $serving on $box still runs the old warmd; end it and its supervisor, then rerun install"
+fi
