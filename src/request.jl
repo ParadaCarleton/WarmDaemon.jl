@@ -96,8 +96,8 @@ end
 
 """
 Serve one request from the wrapper that DaemonMode runs in `script_module`; return its exit code. The first request
-loads the tree; a later one applies pending edits, and fails when Revise cannot. A broken device sends `REVISE_MARK`
-and exits for a cold restart.
+loads the tree; a later one applies pending edits, and fails when Revise cannot. A broken device or a changed loaded
+dependency sends `REVISE_MARK` and exits for a cold restart.
 The job runs on a default thread with the client's environment; processes it left running end, and memory goes back to the OS,
 before DaemonMode sends the exit code. A job that leaves an extension failed fails.
 """
@@ -105,6 +105,7 @@ function run_request(script_module::Module, args::Vector{String})::Int
     request = parse_request(args)
     loaded = !isnothing(SETTINGS[])
     restart = loaded ? device_problem(DEVICE_PROBES) : nothing
+    loaded && isnothing(restart) && (restart = dependency_problem(INSTALLED_SOURCES, Revise.manifest_file()))
     if !isnothing(restart)
         print(stdout, REVISE_MARK, "\n", restart, "\n")
         journal("warmd: restarting cold: ", restart)

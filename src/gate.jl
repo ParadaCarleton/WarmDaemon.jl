@@ -43,23 +43,46 @@ end
 """Contents of the tree's Project and Manifest files at the last install."""
 const INSTALLED = String[]
 
+"""The source of each package in the manifest at the last install."""
+const INSTALLED_SOURCES = Dict{Base.PkgId, String}()
+
 environment_files(tree::AbstractString)::Vector{String} =
     joinpath.(tree, TOML.parsefile(joinpath(tree, "warmd.toml"))["hashed"])
 
 """
-Install the environment after a Project or Manifest file of `tree` changed, and queue each loaded package that moved
-for Revise; return whether it installed. Revise's own manifest watcher is asynchronous, so a run would race it.
+Each package of `manifest` with its source: the tree hash of a registry or git package, the path of a path package, and
+an empty string for a standard library.
+"""
+function package_sources(manifest::AbstractString)::Dict{Base.PkgId, String}
+    return Dict(Base.PkgId(Base.UUID(entry["uuid"]), name) => get(entry, "git-tree-sha1", get(entry, "path", ""))
+                for (name, entries) in TOML.parsefile(manifest)["deps"] for entry in entries)
+end
+
+"""Record the environment of `tree` as the installed one."""
+function record_environment!(tree::AbstractString)::Nothing
+    copy!(INSTALLED, read.(environment_files(tree), String))
+    empty!(INSTALLED_SOURCES)
+    merge!(INSTALLED_SOURCES, package_sources(Revise.manifest_file()))
+    return nothing
+end
+
+"""
+Why this process cannot follow `manifest`: it gives a loaded package another source than `installed` does. Revise cannot
+apply every change between two releases, and a failed one leaves the package half updated.
+"""
+function dependency_problem(installed::AbstractDict, manifest::AbstractString)::Union{Nothing, String}
+    moved = sort!([id.name for (id, source) in package_sources(manifest) if get(installed, id, source) != source && Base.root_module_exists(id)])
+    return isempty(moved) ? nothing : "loaded dependencies changed: " * join(moved, ", ")
+end
+
+"""
+Install the environment after a Project or Manifest file of `tree` changed; return whether it installed. Each loaded
+package keeps its source here: `dependency_problem` restarts the process for one that moved.
 """
 function follow_environment!(tree::AbstractString)::Bool
-    files = environment_files(tree)
-    read.(files, String) == INSTALLED && return false
+    read.(environment_files(tree), String) == INSTALLED && return false
     Pkg.instantiate(; workspace = true, io = JOURNAL[])
-    paths = Revise.manifest_paths(Revise.manifest_file())
-    @lock Revise.revise_lock for (id, path) in paths
-        data = get(Revise.pkgdatas, id, nothing)
-        isnothing(data) || samefile(path, Revise.basedir(data)) || Revise.switch_basepath(data, path)
-    end
-    copy!(INSTALLED, read.(files, String))
+    record_environment!(tree)
     return true
 end
 

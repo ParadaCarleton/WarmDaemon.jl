@@ -1363,7 +1363,7 @@ def test_a_live_dependency_edit_uses_the_daemons_project(tmp_path: Path) -> None
 
 
 @JULIA_TESTS
-def test_a_live_daemon_moves_to_a_new_dependency_version_without_restarting(tmp_path: Path) -> None:
+def test_a_live_daemon_restarts_for_a_new_version_of_a_loaded_dependency(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     dependency = {f"Dep{n}/Project.toml": f'name = "Dep"\nuuid = "{DEP_UUID}"\nversion = "{n}.0.0"\n' for n in (1, 2)}
     dependency |= {f"Dep{n}/src/Dep.jl": f"module Dep\nanswer() = {n}\nend\n" for n in (1, 2)}
@@ -1379,7 +1379,7 @@ def test_a_live_daemon_moves_to_a_new_dependency_version_without_restarting(tmp_
         (repo / "Toy" / "Manifest.toml").write_text(manifest.replace("Dep1", "Dep2").replace('"1.0.0"', '"2.0.0"'))
         second = live_client((state, repo), "run", "dep.jl")
         assert second.returncode == 0 and "DEP 2" in second.stdout, second.stdout + second.stderr
-        assert daemon_pid(state) == pid, second.stderr
+        assert daemon_pid(state) != pid and "loaded dependencies changed: Dep" in second.stderr, second.stderr
 
 
 @JULIA_TESTS

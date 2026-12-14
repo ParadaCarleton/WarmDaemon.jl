@@ -73,7 +73,9 @@ Run the commands from a boxrun job directory or a subdirectory of it. `bin/warmd
 - Revise redefines structs, constants and types in the running daemon. Never add a restart for a source edit.
 - A run fails when Revise cannot apply an edit, or when it leaves an extension failed to load.
 - The gate queues each tracked file whose inode, mtime or size changed since the last gate stamped it. It stamps before Revise reads and does not wait for Revise's file watcher.
-- A change to a hashed Project or Manifest file installs in the running daemon, and Revise moves each loaded package.
+- A change to a hashed Project or Manifest file installs in the running daemon.
+- A manifest that gives a loaded dependency another version or source restarts the daemon before the run.
+- Edits to your own source files reload in the running daemon.
 - The daemon restarts after a change to `warmd.toml`.
 - A new installed warmd or system image applies when the daemon next starts.
 - A CUDA context with a sticky error, or with work still pending after 30 s, restarts the daemon cold before the next run (`WarmDaemonCUDAExt`).
