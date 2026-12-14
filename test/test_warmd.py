@@ -846,6 +846,7 @@ def test_install_replaces_the_code_whole(tmp_path: Path) -> None:
 def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: Path) -> None:
     """Check the plist and launchctl calls for a macOS install."""
     code, repo, env = install_fixture(tmp_path, systemd="offline")
+    (code / "bin" / "warmd").write_text('#!/bin/sh\n[ -z "${WARMD_THREADS+x}${PYTHON_CPU_COUNT+x}" ]\n')
     home, calls = Path(env["HOME"]), tmp_path / "launchctl.log"
     bins = Path(env["PATH"].split(":")[0])
     (bins / "uname").write_text("#!/bin/sh\necho Darwin\n")
@@ -876,8 +877,9 @@ def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: 
     program = agent["ProgramArguments"][2]
     assert agent["Label"] == "dev.warmd.toy" and agent["KeepAlive"] is True and agent["ThrottleInterval"] == 20
     assert agent["Nice"] == 19
-    assert "WARMD_THREADS" not in program and "WARMD_SUPERVISED=1" in program and "__" not in program
+    assert "WARMD_SUPERVISED=1" in program and "__" not in program
     assert program.endswith('exec "$HOME/.local/share/warmd/bin/warmd" daemon toy')
+    subprocess.run(agent["ProgramArguments"], env={**env, "WARMD_THREADS": "8", "PYTHON_CPU_COUNT": "8"}, check=True, timeout=30)
     # Background scheduling throttled a busy daemon.
     assert agent.get("ProcessType", "Standard") == "Standard"
     uid = str(os.getuid())
