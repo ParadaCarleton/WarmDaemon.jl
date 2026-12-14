@@ -327,7 +327,16 @@ end
 
 @testset "a GPU-only run takes the GPU items and leaves the others" begin
     path = joinpath(TREE, "gpu_only_run_tests.jl")
-    write(path, "@testitem \"CPU item that fails\" begin\n    @test false\nend\n@testitem \"GPU item\" begin\n    using LinearAlgebra: LinearAlgebra\n    @test true\nend\n")
+    write(path, """
+    @testitem "CPU item that fails" begin
+        import Test as LinearAlgebra
+        @test false
+    end
+    @testitem "GPU item" begin
+        using LinearAlgebra: LinearAlgebra
+        @test true
+    end
+    """)
     gpu_packages = ["LinearAlgebra"]
     outcome, printed = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, gpu_items = true, cpu_items = false))
     @test outcome.passed && isnothing(outcome.cpu_use)
@@ -336,6 +345,16 @@ end
     write(cpu_path, "@testitem \"CPU item\" begin\n    @test true\nend\n")
     @test_throws "takes GPU items only" W.run_suite([cpu_path]; setup_files = [cpu_path], gpu_packages, gpu_items = true, cpu_items = false)
     @test_throws "takes GPU items only" captured(() -> W.run_tests(W.SETTINGS[].suite, ["--gpu-only", basename(cpu_path)], Module(:GpuOnly)))
+end
+
+@testset "GPU classification uses the root package in each import" begin
+    cases = ["using LinearAlgebra: norm" => true, "using Test, LinearAlgebra" => true,
+             "import LinearAlgebra.Submodule as Other" => true, "using Test: LinearAlgebra" => false,
+             "import Test.LinearAlgebra" => false, "using .LinearAlgebra" => false]
+    for (statement, expected) in cases
+        item = W.Item("import", "", Symbol[], Symbol[], false, Meta.parse(statement))
+        @test W.needs_gpu(item, Dict{Symbol, Expr}(), Set([:LinearAlgebra])) == expected
+    end
 end
 
 @testset "the runner accepts views of file names and GPU package names" begin
