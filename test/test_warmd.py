@@ -20,7 +20,7 @@ import time
 import tomllib
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -908,6 +908,35 @@ def test_install_on_a_unit_box_ends_a_loop_of_an_earlier_install(tmp_path: Path)
             os.killpg(int(pid), signal.SIGKILL)
 
 
+def test_install_leaves_a_same_named_loop_in_another_home(tmp_path: Path) -> None:
+    """A matching loop command can belong to another install home."""
+    code, repo, env = install_fixture(tmp_path)
+    other_home = tmp_path / "other-home"
+    other_client = other_home / ".local/share/warmd/bin/warmd"
+    other_client.parent.mkdir(parents=True)
+    other_client.write_text("#!/bin/sh\nexec sleep 600\n")
+    other_client.chmod(0o755)
+    loop = "while :; do WARMD_SUPERVISED=1 ~/.local/share/warmd/bin/warmd daemon toy; sleep 20; done"
+    other = subprocess.Popen(["sh", "-c", loop], env={**env, "HOME": str(other_home)}, start_new_session=True)
+    try:
+        subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+        assert other.poll() is None
+    finally:
+        with suppress(ProcessLookupError):
+            os.killpg(other.pid, signal.SIGKILL)
+        other.wait(timeout=5)
+
+
+def test_install_reports_restart_loop_discovery_errors(tmp_path: Path) -> None:
+    code, repo, env = install_fixture(tmp_path)
+    process_list = tmp_path / "bin" / "ps"
+    process_list.write_text("#!/bin/sh\necho 'cannot list processes' >&2\nexit 2\n")
+    process_list.chmod(0o755)
+    done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 1 and "cannot list processes" in done.stderr
+    assert not (tmp_path / "at_restart").exists()
+
+
 def test_install_copies_the_code_and_tree_before_it_restarts_the_unit(tmp_path: Path) -> None:
     """Regression: install restarted the unit before the tree held a newly hashed file, so the daemon crash-looped."""
     code, repo, env = install_fixture(tmp_path)
@@ -1041,6 +1070,55 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
     finally:
         for pid in subprocess.run(["pgrep", "-f", str(lock)], capture_output=True, text=True).stdout.split():
             os.killpg(int(pid), signal.SIGKILL)
+
+
+def test_install_without_systemd_ends_a_loop_that_lost_its_flock(tmp_path: Path) -> None:
+    """Regression: an orphaned restart loop kept the old daemon, and install reported success."""
+    code, repo, env = install_fixture(tmp_path, systemd="offline")
+    starts, lock = tmp_path / "starts", Path(env["HOME"]) / ".local" / "state" / "warmd" / "toy" / "loop.lock"
+    (code / "bin" / "warmd").write_text(f'#!/bin/sh\necho "$1 $2 $$ $WARMD_SUPERVISED" >> {starts}\nexec sleep 600\n')
+
+    def install_and_wait(count: int) -> None:
+        subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+        for _ in range(50):
+            if starts.is_file() and len(starts.read_text().splitlines()) == count:
+                return
+            time.sleep(0.1)
+        pytest.fail(f"expected {count} daemon starts")
+
+    flock_command = f"^flock -n {re.escape(str(lock))} "
+    orphan_group: int | None = None
+    try:
+        install_and_wait(1)
+        (flock,) = subprocess.run(["pgrep", "-f", flock_command], capture_output=True, text=True, check=True).stdout.split()
+        orphan_group = os.getpgid(int(flock))
+        os.kill(int(flock), signal.SIGKILL)
+        install_and_wait(2)
+        first, second = [int(line.split()[2]) for line in starts.read_text().splitlines()]
+        assert not running(first) and running(second)
+    finally:
+        loops = subprocess.run(["pgrep", "-f", flock_command], capture_output=True, text=True)
+        assert loops.returncode in (0, 1), loops.stderr
+        groups = {int(pid) for pid in loops.stdout.split()}
+        if orphan_group is not None:
+            groups.add(orphan_group)
+        for group in groups:
+            with suppress(ProcessLookupError):
+                os.killpg(group, signal.SIGKILL)
+
+
+@pytest.mark.parametrize(("systemd", "held_lock"), [("running", "daemon.lock"), ("offline", "daemon.lock"), ("offline", "loop.lock")])
+def test_install_starts_no_daemon_while_an_old_one_holds_its_lock(tmp_path: Path, systemd: str, held_lock: str) -> None:
+    """A daemon the installer cannot end keeps serving old code, so install must not report success."""
+    code, repo, env = install_fixture(tmp_path, systemd=systemd)
+    state = Path(env["HOME"]) / ".local" / "state" / "warmd" / "toy"
+    state.mkdir(parents=True)
+    with open(state / held_lock, "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 1 and "still holds" in done.stderr, done.stderr
+    assert not (tmp_path / "at_restart").exists()
+    assert not subprocess.run(["pgrep", "-f", str(state / "loop.lock")], capture_output=True, text=True).stdout
 
 
 # The restart loop that install.sh starts on a box without systemd, with a 1 s pause.
