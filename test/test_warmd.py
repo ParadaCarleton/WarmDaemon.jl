@@ -1128,6 +1128,20 @@ def test_install_fails_when_the_old_daemon_survives_the_restart(tmp_path: Path) 
                 os.killpg(os.getpgid(int(found)), signal.SIGKILL)
 
 
+@pytest.mark.parametrize("status_text", [None, 'pid = "1"\n', "pid = -1\n", "pid = true\n", "pid =\n"])
+def test_install_reports_unreadable_or_invalid_status(tmp_path: Path, status_text: str | None) -> None:
+    code, repo, env = install_fixture(tmp_path)
+    status = Path(env["HOME"]) / ".local/state/warmd/toy/status"
+    status.parent.mkdir(parents=True)
+    if status_text is None:
+        status.mkdir()
+    else:
+        status.write_text(status_text)
+    done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 1 and "could not read the previous daemon status" in done.stderr
+    assert not (tmp_path / "at_restart").exists()
+
+
 # The restart loop that install.sh starts on a box without systemd, with a 1 s pause.
 RESTART_LOOP = ["sh", "-c", f'while :; do WARMD_SUPERVISED=1 "{CLIENT}" daemon toy; sleep 1; done']
 JULIA_TESTS = pytest.mark.skipif(os.environ.get("WARMD_JULIA_TESTS") != "1", reason="starts Julia daemons; set WARMD_JULIA_TESTS=1 inside a boxrun job")

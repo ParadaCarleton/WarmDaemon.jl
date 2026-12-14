@@ -100,11 +100,27 @@ trap '[ -z "${HOLDER_PID:-}" ] || kill "$HOLDER_PID" 2>/dev/null || true' EXIT
 read -r held <&"${HOLDER[0]}" || true
 [ "${held:-}" = held ] || [ "${held:-}" != busy ] || { echo "install: a warmd client holds ~/$state/lock; rerun install after its job" >&2; exit 1; }
 [ "${held:-}" = held ] || { echo "install: the lock holder on $box failed; its error is above" >&2; exit 1; }
+status_python=python3
+$mac_box && status_python="PATH=\"$agent_path\" python3"
+serving=$(run "$status_python - \"\$HOME/$state/status\" <<'PY'
+import sys
+import tomllib
+from pathlib import Path
+
+status = Path(sys.argv[1])
+try:
+    with status.open('rb') as stream:
+        pid = tomllib.load(stream).get('pid')
+except FileNotFoundError:
+    sys.exit(0)
+if type(pid) is not int or pid <= 0:
+    sys.exit(f'{status} needs a positive integer pid')
+print(pid)
+PY") || refuse "could not read the previous daemon status on $box"
 # A fresh copy, swapped in whole: a file deleted here leaves no stale copy in the code hash.
 (cd "$here" && jj file list) | rsync -a --files-from=- "$here/" "$(target $code.new)"
 run "rm -rf ~/$code.old && { [ ! -e ~/$code ] || mv ~/$code ~/$code.old; } && mv ~/$code.new ~/$code && rm -rf ~/$code.old && chmod +x ~/$code/bin/warmd && ln -sf ~/$code/bin/warmd ~/.local/bin/warmd"
 (cd "$repo" && jj file list) | rsync -a --files-from=- "$repo/" "$(target "$state/tree")"
-serving=$(run "sed -n 's/^pid = //p' ~/$state/status 2> /dev/null || true")
 if ! $mac_box; then
     run "$end_loops" || refuse "could not retire earlier warmd loops for $name on $box"
 fi
