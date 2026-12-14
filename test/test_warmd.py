@@ -677,6 +677,27 @@ def test_the_client_reports_the_preamble_and_streams_the_acknowledged_run(state:
     assert preamble.decode() in done.stderr
 
 
+def test_the_client_buffers_preamble_reads(monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    readinto = socket.SocketIO.readinto
+    reads = 0
+
+    def counted_readinto(raw: socket.SocketIO, target: bytearray) -> int | None:
+        nonlocal reads
+        reads += 1
+        return readinto(raw, target)
+
+    monkeypatch.setattr(socket.SocketIO, "readinto", counted_readinto)
+    preamble = b"Warning: a dependency changed while loaded.\n" * 64
+    daemon, client_side = socket.socketpair()
+    with daemon, client_side:
+        daemon.sendall(preamble + warmd.ACK_MARK + b"out\nDaemonMode::end_ok\n")
+        daemon.shutdown(socket.SHUT_WR)
+        assert warmd.stream(client_side) == 0
+    captured = capfd.readouterr()
+    assert (captured.out, captured.err) == ("out\n", preamble.decode())
+    assert reads < 16
+
+
 def test_a_status_without_a_live_server_counts_as_no_daemon(state: Path, tmp_path: Path) -> None:
     """A daemon that crashed leaves its status file; the client waits for a new one."""
     repo = make_repo(tmp_path)

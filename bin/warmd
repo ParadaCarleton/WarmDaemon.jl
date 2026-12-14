@@ -356,7 +356,7 @@ def stream(sock: socket.socket) -> int | str:
     ended before the daemon acknowledged the run, so the run never started. "STALL": no output came for the seconds of the
     last `WARMD-STALL-BOUND` line."""
     sock.settimeout(None)
-    reader = sock.makefile("rb", buffering=0)
+    reader = sock.makefile("rb")
     try:
         line = reader.readline()
         if not line:
@@ -380,7 +380,7 @@ def stream(sock: socket.socket) -> int | str:
     with contextlib.suppress(ConnectionResetError):  # a daemon that died mid-run sends no exit code, reported below
         while True:
             try:
-                chunk = reader.read(65536)
+                chunk = reader.read1(65536)
             except TimeoutError:
                 print(f"WARMD-STALL FAILED: no output for {sock.gettimeout():.0f} s; the run hung", flush=True)
                 return "STALL"
