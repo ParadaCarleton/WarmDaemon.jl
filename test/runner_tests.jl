@@ -13,7 +13,7 @@ end
 """Write `source` to `path`, then run its items with `run_suite`; return the outcome and the output."""
 function run_items(source::String; path::String = joinpath(mktempdir(), "items_tests.jl"), gpu_packages::Vector{String} = String[])
     write(path, source)
-    return captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, gpu_items = true))
+    return captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.AllItems))
 end
 
 """A setup whose `meet(count)` waits up to 30 s until `count` items arrived; `tag` makes a fresh module with a zero count."""
@@ -153,7 +153,7 @@ end
 end
 
 @testset "a warm suite under the CPU-use floor warns and passes" begin
-    run_once(gpu_items::Bool) = (; passed = gpu_items, cpu_use = 0.25, warm = true)
+    run_once(selection::W.ItemSelection) = (; passed = selection === W.AllItems, cpu_use = 0.25, warm = true)
     advised_code, advised_output = captured(() -> W.run_with_cpu_floor(run_once, 0.5))
     @test advised_code == 0
     @test occursin("WARMD-CPU WARNING: use under", advised_output)
@@ -200,14 +200,14 @@ end
 end
 
 @testset "a whole suite that compiles cold twice warns and passes" begin
-    runs = Bool[]
-    function run_cold(gpu_items::Bool)::@NamedTuple{passed::Bool, cpu_use::Float64, warm::Bool}
-        push!(runs, gpu_items)
+    runs = W.ItemSelection[]
+    function run_cold(selection::W.ItemSelection)::@NamedTuple{passed::Bool, cpu_use::Float64, warm::Bool}
+        push!(runs, selection)
         return (; passed = true, cpu_use = 0.1, warm = false)
     end
     code, printed = captured(() -> W.run_with_cpu_floor(run_cold, 0.5))
     @test code == 0
-    @test runs == [true, false]
+    @test runs == [W.AllItems, W.CpuItems]
     @test occursin("WARMD-CPU WARNING: the rerun compiled cold too", printed)
     @test !occursin("WARMD-CPU passed", printed)
 end
@@ -322,7 +322,7 @@ end
 @testset "a run that leaves GPU items out refuses a file of GPU items only" begin
     path = joinpath(mktempdir(), "gpu_only_tests.jl")
     write(path, "@testitem \"on the GPU only\" begin\n    using LinearAlgebra: LinearAlgebra\nend\n")
-    @test_throws "leaves GPU items out" W.run_suite([path]; setup_files = [path], gpu_packages = ["LinearAlgebra"], gpu_items = false)
+    @test_throws "leaves GPU items out" W.run_suite([path]; setup_files = [path], gpu_packages = ["LinearAlgebra"], selection = W.CpuItems)
 end
 
 @testset "a GPU-only run takes the GPU items and leaves the others" begin
@@ -338,12 +338,12 @@ end
     end
     """)
     gpu_packages = ["LinearAlgebra"]
-    outcome, printed = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, gpu_items = true, cpu_items = false))
+    outcome, printed = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.GpuItems))
     @test outcome.passed && isnothing(outcome.cpu_use)
     @test occursin("1 on the GPU", printed)
     cpu_path = joinpath(TREE, "cpu_only_run_tests.jl")
     write(cpu_path, "@testitem \"CPU item\" begin\n    @test true\nend\n")
-    @test_throws "takes GPU items only" W.run_suite([cpu_path]; setup_files = [cpu_path], gpu_packages, gpu_items = true, cpu_items = false)
+    @test_throws "takes GPU items only" W.run_suite([cpu_path]; setup_files = [cpu_path], gpu_packages, selection = W.GpuItems)
     @test_throws "takes GPU items only" captured(() -> W.run_tests(W.SETTINGS[].suite, ["--gpu-only", basename(cpu_path)], Module(:GpuOnly)))
 end
 
@@ -381,7 +381,7 @@ end
     write(path, "@testitem \"CPU item with view inputs\" begin\n    @test true\nend\n")
     files = view([SubString(path, firstindex(path), lastindex(path))], :)
     gpu_packages = view(["LinearAlgebra"], :)
-    outcome, _ = captured(() -> W.run_suite(files; setup_files = files, gpu_packages, gpu_items = true))
+    outcome, _ = captured(() -> W.run_suite(files; setup_files = files, gpu_packages, selection = W.AllItems))
     @test outcome.passed
     names = view([basename(path)], :)
     code, _ = captured(() -> W.run_tests(W.SETTINGS[].suite, names, Module(:ViewInputs)))
