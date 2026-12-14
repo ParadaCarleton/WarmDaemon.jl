@@ -1394,6 +1394,22 @@ def test_a_mac_daemon_refuses_the_fork_channel_and_says_so(state: Path, monkeypa
     assert stopped.value.code == 2 and "Julia channel fork, which has no macOS build" in (state / "toy" / "fault").read_text()
 
 
+def test_a_mac_daemon_reports_an_unknown_cpu_count_to_waiting_clients(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    make_repo(state / "toy" / "tree")
+    monkeypatch.setattr(warmd, "STATE", state)
+    monkeypatch.setattr(warmd.sys, "platform", "darwin")
+    monkeypatch.delattr(warmd.os, "sched_getaffinity", raising=False)
+    monkeypatch.setattr(warmd.os, "cpu_count", lambda: None)
+    monkeypatch.setenv("WARMD_SUPERVISED", "1")
+    monkeypatch.delenv("WARMD_THREADS", raising=False)
+
+    since = time.time()
+    with pytest.raises(SystemExit) as stopped:
+        warmd.daemon("toy")
+    assert stopped.value.code == 2
+    assert "cannot count the CPUs" in warmd.start_fault(warmd.Home(state / "toy"), since)
+
+
 def test_the_darwin_branches_of_the_memory_and_cpu_readings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(warmd.sys, "platform", "darwin")
     monkeypatch.setattr(warmd.subprocess, "run", lambda *_a, **_k: subprocess.CompletedProcess([], 0, "17179869184\n"))

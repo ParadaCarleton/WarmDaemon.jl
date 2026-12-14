@@ -512,13 +512,14 @@ def total_memory() -> int:
     return next(int(line.split()[1]) * 1024 for line in Path("/proc/meminfo").read_text().splitlines() if line.startswith("MemTotal:"))
 
 
-def usable_cpus() -> int:
-    """The CPUs this process may use: its affinity on Linux, all logical CPUs on macOS (which has no affinity)."""
+def usable_cpus() -> int | None:
+    """Count CPUs in the process affinity on Linux or logical CPUs on macOS.
+
+    Return `None` when the system cannot supply a count.
+    """
     if hasattr(os, "sched_getaffinity"):
         return len(os.sched_getaffinity(0))
-    if (count := os.cpu_count()) is None:
-        die("cannot count the CPUs; set WARMD_THREADS", 64)
-    return count
+    return os.cpu_count()
 
 
 def memory_budget() -> int:
@@ -564,7 +565,12 @@ def daemon(name: str) -> int:
         partial.rename(home.fault)
         die(reason, 2)
 
-    threads = os.environ.get("WARMD_THREADS") or str(usable_cpus())
+    threads = os.environ.get("WARMD_THREADS")
+    if not threads:
+        cpu_count = usable_cpus()
+        if cpu_count is None:
+            fail("cannot count the CPUs available to the daemon")
+        threads = str(cpu_count)
     if not re.fullmatch(r"[1-9][0-9]*", threads):
         fail(f"bad thread count {threads!r}")
     # The start reads the tree; a client syncs it only under the sync lock. The first run's load takes the lock again
