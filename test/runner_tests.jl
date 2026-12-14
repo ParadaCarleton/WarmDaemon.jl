@@ -325,6 +325,19 @@ end
     @test_throws "leaves GPU items out" W.run_suite([path]; setup_files = [path], gpu_packages = ["LinearAlgebra"], gpu_items = false)
 end
 
+@testset "a GPU-only run takes the GPU items and leaves the others" begin
+    path = joinpath(TREE, "gpu_only_run_tests.jl")
+    write(path, "@testitem \"CPU item that fails\" begin\n    @test false\nend\n@testitem \"GPU item\" begin\n    using LinearAlgebra: LinearAlgebra\n    @test true\nend\n")
+    gpu_packages = ["LinearAlgebra"]
+    outcome, printed = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, gpu_items = true, cpu_items = false))
+    @test outcome.passed && isnothing(outcome.cpu_use)
+    @test occursin("1 on the GPU", printed)
+    cpu_path = joinpath(TREE, "cpu_only_run_tests.jl")
+    write(cpu_path, "@testitem \"CPU item\" begin\n    @test true\nend\n")
+    @test_throws "takes GPU items only" W.run_suite([cpu_path]; setup_files = [cpu_path], gpu_packages, gpu_items = true, cpu_items = false)
+    @test_throws "takes GPU items only" captured(() -> W.run_tests(W.SETTINGS[].suite, ["--gpu-only", basename(cpu_path)], Module(:GpuOnly)))
+end
+
 @testset "the runner accepts views of file names and GPU package names" begin
     path = joinpath(TREE, "view_inputs_tests.jl")
     write(path, "@testitem \"CPU item with view inputs\" begin\n    @test true\nend\n")

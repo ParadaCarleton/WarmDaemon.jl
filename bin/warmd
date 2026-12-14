@@ -2,7 +2,9 @@
 """warmd: run scripts and test suites in a warm Julia daemon, one daemon per repository.
 
   warmd run SCRIPT [ARGS...]     run SCRIPT in the daemon, from its tree copy; the job directory stays the working directory
-  warmd test [FILES...]          run the repository's suite, or the named test files, in the daemon
+  warmd test [--gpu-only] [FILES...]
+                                 run the repository's suite, or the named test files, in the daemon
+                                 `--gpu-only` runs the GPU items alone
   warmd stop                     end the daemon unless a client runs a job (exit 76); its supervisor restarts it
   warmd daemon NAME              start daemon NAME on every core, unloaded; its systemd unit or shell loop calls this after every exit
                                  with WARMD_SUPERVISED=1; a start without it, or beside a running daemon NAME, fails
@@ -656,7 +658,7 @@ def daemon(name: str) -> int:
     return code
 
 
-USAGE = "usage: warmd run SCRIPT [ARGS...] | warmd test [FILES...] | warmd stop | warmd daemon NAME"
+USAGE = "usage: warmd run SCRIPT [ARGS...] | warmd test [--gpu-only] [FILES...] | warmd stop | warmd daemon NAME"
 
 
 def main(argv: list[str]) -> int:

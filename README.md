@@ -31,6 +31,7 @@ Use `localhost` or an SSH host for `BOX`.
 REPO is a jj workspace whose root holds a `warmd.toml`.
 The script refuses when the checkout's files differ from `main`'s, and it prints the `main` commit it installs.
 The script refuses while a client holds the daemon's lock.
+`warmd test --gpu-only` runs only the items that load a GPU package. Use it on a GPU box after another box passes the rest.
 `warmd run` and `warmd test` exit 69 after 90 s without a running daemon of the requested name.
 On macOS, the daemon runs every logical CPU.
 Set the box's CPU count in boxrun to that number.
