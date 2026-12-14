@@ -361,7 +361,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     compile_start, wall_start, cpu_start = Base.cumulative_compile_time_ns()[1], time(), process_cpu_seconds()
     found, _ = discover(files)
     isempty(found) && error("no @testitem in $(join(files, ", "))")
-    _, setups = discover(setup_files)
+    _, setups = discover(union(setup_files, files))
     gpu_names = Set(Symbol.(gpu_packages))
     gpu_required = IdDict(item => needs_gpu(item, setups, gpu_names) for item in found)
     on_gpu(item::Item)::Bool = gpu_required[item]

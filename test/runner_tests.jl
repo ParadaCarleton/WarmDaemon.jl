@@ -357,6 +357,25 @@ end
     end
 end
 
+@testset "GPU-only selection sees setups in explicitly named files" begin
+    suite_dir = mktempdir(TREE)
+    path = joinpath(mktempdir(TREE), "outside_tests.jl")
+    write(path, """
+    @testsetup module OutsideGpuSetup
+        using LinearAlgebra
+    end
+    @testitem "GPU item with a local setup" setup = [OutsideGpuSetup] begin
+        @test true
+    end
+    """)
+    suite = W.ItemSuite(suite_dir, ["_tests.jl"], ["_testsetup.jl"], nothing)
+    code, printed = with_gpu_packages(["LinearAlgebra"]) do
+        captured(() -> W.run_tests(suite, ["--gpu-only", relpath(path, TREE)], Module(:GpuOnlyOutsideSuite)))
+    end
+    @test code == 0
+    @test occursin("1 on the GPU", printed)
+end
+
 @testset "the runner accepts views of file names and GPU package names" begin
     path = joinpath(TREE, "view_inputs_tests.jl")
     write(path, "@testitem \"CPU item with view inputs\" begin\n    @test true\nend\n")
