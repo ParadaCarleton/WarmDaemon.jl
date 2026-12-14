@@ -356,25 +356,38 @@ def stream(sock: socket.socket) -> int | str:
     ended before the daemon acknowledged the run, so the run never started. "STALL": no output came for the seconds of the
     last `WARMD-STALL-BOUND` line."""
     sock.settimeout(None)
-    reader = sock.makefile("rb", buffering=0)
+    reader = sock.makefile("rb")
     try:
-        first = reader.readline()
+        line = reader.readline()
+        if not line:
+            return "GONE"
+        # Diagnostics can reach the socket before the wrapper writes its mark, even without a newline.
+        while line:
+            mark = next((each for each in (ACK_MARK, REVISE_MARK) if line.endswith(each)), b"")
+            if preamble := line[:len(line) - len(mark)]:
+                print(preamble.decode(errors="replace"), end="", file=sys.stderr, flush=True)
+            if mark:
+                break
+            line = reader.readline()
+        else:
+            return "the daemon answered without warmd's mark; its wrapper or DaemonMode differ from this client"
     except ConnectionResetError:  # a daemon that exits resets the connections it has not read
         return "GONE"
-    if not first:
-        return "GONE"
-    if first != ACK_MARK:
-        rest = reader.read().decode(errors="replace")
-        if first == REVISE_MARK:
-            print(f"warmd: {rest.rstrip()}; restarting the daemon", file=sys.stderr, flush=True)
-            return "REVISE"
-        print(first.decode(errors="replace") + rest, end="", file=sys.stderr)
-        return "the daemon answered without warmd's mark; its wrapper or DaemonMode differ from this client"
+    if mark == REVISE_MARK:
+        reason = bytearray()
+        try:
+            while chunk := reader.read1(65536):
+                reason.extend(chunk)
+        except ConnectionResetError:
+            reason.extend(b"\nconnection reset before the restart reply ended")
+        detail = reason.decode(errors="replace").strip() or "the daemon requested a cold restart"
+        print(f"warmd: {detail}; restarting the daemon", file=sys.stderr, flush=True)
+        return "REVISE"
     held, line = b"", b""
     with contextlib.suppress(ConnectionResetError):  # a daemon that died mid-run sends no exit code, reported below
         while True:
             try:
-                chunk = reader.read(65536)
+                chunk = reader.read1(65536)
             except TimeoutError:
                 print(f"WARMD-STALL FAILED: no output for {sock.gettimeout():.0f} s; the run hung", flush=True)
                 return "STALL"
