@@ -183,7 +183,7 @@ def read_status(home: Home) -> Status | None:
         table = tomllib.loads(home.status.read_text())
     except (FileNotFoundError, tomllib.TOMLDecodeError):
         return None
-    # Older daemons can omit image information.
+    # A daemon of an older warmd writes no image; its code hash differs, so the client restarts it.
     status = Status(**{"image": "", **table})
     try:
         os.kill(status.pid, 0)
@@ -221,20 +221,14 @@ def daemon_alive(home: Home) -> bool:
     return False
 
 
-def daemon_build(home: Home, pid: int) -> str:
-    """Read the Julia build published for the daemon process `pid`."""
-    try:
-        owner, _, build = (home.root / "status.julia-build").read_text().partition("\n")
-    except FileNotFoundError:
-        return ""
-    return build.strip() if owner == str(pid) else ""
+def lacks_image(published: str, identity: str) -> bool:
+    """Whether a daemon that published `published` runs on the default image and could use image `identity`: it started
+    without one (`none`), or its Julia refused another one (`rejected:IDENTITY`)."""
+    return identity != "none" and (published == "none" or published.startswith("rejected:") and published != f"rejected:{identity}")
 
 
 def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> Status:
-    """Wait for a daemon with the requested launch settings.
-
-    Restart a daemon on the default image when the installed image matches its tree and Julia build.
-    """
+    """Wait for a daemon with the requested launch settings; restart one on the default image that could use the tree's."""
     deadline, announced, since = time.monotonic() + WAIT_SECONDS, time.monotonic(), time.time()
     alive_at = time.monotonic()
     while time.monotonic() < deadline:
@@ -242,10 +236,7 @@ def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> S
         if found and found.pid != not_pid:
             if found.hash == want_hash:
                 require_matching_threads(found.threads)
-                if found.image != "none" or not (build := daemon_build(home, found.pid)):
-                    return found
-                image = find_image(home, home.tree)
-                if image.identity == "none" or image.julia != build:
+                if not lacks_image(found.image, find_image(home, home.tree).identity):
                     return found
                 reason = "the daemon runs without this tree's system image"
             else:
@@ -643,7 +634,7 @@ def daemon(name: str) -> int:
                        "JULIA_NUM_PRECOMPILE_TASKS": threads}
     julia = ["julia", f"+{config.julia}"] if config.julia else ["julia"]
     problem = image.problem or ("" if (built := julia_build(julia)) == image.julia else f"the image was built by Julia {image.julia}, and the daemon runs {built}")
-    environment["WARMD_IMAGE"] = "none" if problem else image.identity
+    environment["WARMD_IMAGE"] = f"rejected:{image.identity}" if problem and not image.problem else image.identity
     if problem:
         print(f"warmd daemon {name}: starting without a system image: {problem}", file=sys.stderr, flush=True)
     # Julia's `Base.julia_cmd()` names the image, so precompile workers and children run on it too.

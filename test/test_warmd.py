@@ -99,13 +99,11 @@ def repo_hash(repo: Path) -> str:
     return warmd.config_hash(repo)
 
 
-def write_status(state: Path, tree_hash: str, threads: int, pid: int | None = None, image: str = "none", julia_build: str = "") -> None:
+def write_status(state: Path, tree_hash: str, threads: int, pid: int | None = None, image: str = "none") -> None:
     home = state / "toy"
     home.mkdir(parents=True, exist_ok=True)
     (home / "status").write_text(f'hash = "{tree_hash}"\ncode_hash = "{warmd.code_hash()}"\npid = {pid or os.getpid()}\n'
                                  f'threads = {threads}\nimage = "{image}"\n')
-    if julia_build:
-        (home / "status.julia-build").write_text(f"{pid or os.getpid()}\n{julia_build}\n")
 
 
 def serve(state: Path, threads: int, tree_hash: str, requests: list[list[str]], replies: tuple[bytes, ...] = ()) -> socket.socket:
@@ -297,7 +295,7 @@ def test_the_daemon_starts_on_the_trees_image_when_its_julia_built_it(state: Pat
 def test_the_daemon_starts_without_an_image_of_another_julia_and_says_so_once(state: Path, tmp_path: Path) -> None:
     done, arguments, image = image_start(state, tmp_path, "1.13.5+0000000")
     assert done.returncode == 0 and "--sysimage" not in arguments
-    assert image == "none"
+    assert image == "rejected:" + hashlib.sha1((state / "toy" / "image" / "stamp.toml").read_bytes()).hexdigest()
     assert done.stderr.count("starting without a system image: the image was built by Julia 1.13.4+d10f2f4, and the daemon runs 1.13.5+0000000") == 1
 
 
@@ -471,10 +469,9 @@ def test_the_client_restarts_a_daemon_without_an_image_once_the_trees_files_matc
         while not requests and time.monotonic() < deadline:
             time.sleep(0.05)
         if requests == [["STOP"]]:
-            write_status(state, repo_hash(repo), 6, pid=os.getppid(), image=image, julia_build=BUILD)
+            write_status(state, repo_hash(repo), 6, pid=os.getppid(), image=image)
 
     with serve(state, 6, repo_hash(repo), requests):
-        write_status(state, repo_hash(repo), 6, julia_build=BUILD)
         replacing = threading.Thread(target=publish_replacement, daemon=True)
         replacing.start()
         done = client(state, repo, "test", OMP_NUM_THREADS="6", WARMD_WAIT_SECONDS="10")
@@ -484,31 +481,18 @@ def test_the_client_restarts_a_daemon_without_an_image_once_the_trees_files_matc
     assert len(requests) == 2 and requests[0] == ["STOP"] and requests[1] != ["STOP"]
 
 
-@pytest.mark.parametrize("julia_build", ["1.13.5+0000000", ""])
-def test_the_client_keeps_a_daemon_without_a_compatible_image(state: Path, tmp_path: Path, julia_build: str) -> None:
+@pytest.mark.parametrize(("published", "restarts"), [("none", True), ("rejected:another", True), ("rejected:installed", False), ("older", False)])
+def test_the_client_restarts_only_a_daemon_that_could_use_the_trees_image(state: Path, tmp_path: Path, published: str, restarts: bool) -> None:
+    """A rebuilt image reaches a daemon whose Julia refused the old one, and no refused image restarts a daemon twice."""
     repo = make_repo(tmp_path)
-    install(state, stamp_for(repo))
+    folder = install(state, stamp_for(repo))
+    published = published.replace("installed", hashlib.sha1((folder / "stamp.toml").read_bytes()).hexdigest())
     requests: list[list[str]] = []
     with serve(state, 6, repo_hash(repo), requests):
-        write_status(state, repo_hash(repo), 6, julia_build=julia_build)
+        write_status(state, repo_hash(repo), 6, image=published)
         done = client(state, repo, "test", OMP_NUM_THREADS="6")
-    assert done.returncode == 0, done.stderr
-    assert len(requests) == 1 and requests != [["STOP"]]
-
-
-def test_the_client_requests_a_restart_after_a_compatible_image_replaces_a_rejected_one(state: Path, tmp_path: Path) -> None:
-    julia_build = "1.13.5+0000000"
-    started, _, image = image_start(state, tmp_path, julia_build)
-    assert started.returncode == 0, started.stderr
-    repo = make_repo(tmp_path / "repo")
-    folder = state / "toy" / "image"
-    (folder / "stamp.toml").write_text(stamp_for(repo, julia_build))
-    requests: list[list[str]] = []
-    with serve(state, 6, repo_hash(repo), requests):
-        write_status(state, repo_hash(repo), 6, image=image, julia_build=julia_build)
-        done = client(state, repo, "test", OMP_NUM_THREADS="6")
-    assert done.returncode == 73 and "without this tree's system image" in done.stderr, done.stderr
-    assert requests == [["STOP"]]
+    assert done.returncode == (73 if restarts else 0), done.stderr
+    assert (requests == [["STOP"]]) == restarts
 
 
 def test_a_client_with_the_wrong_cpu_reservation_does_not_request_an_image_restart(state: Path, tmp_path: Path) -> None:
@@ -516,7 +500,6 @@ def test_a_client_with_the_wrong_cpu_reservation_does_not_request_an_image_resta
     install(state, stamp_for(repo))
     requests: list[list[str]] = []
     with serve(state, 6, repo_hash(repo), requests):
-        write_status(state, repo_hash(repo), 6, julia_build=BUILD)
         done = client(state, repo, "test", OMP_NUM_THREADS="2")
     assert done.returncode == 78 and "reserved 2 CPUs" in done.stderr, done.stderr
     assert not requests
@@ -528,7 +511,6 @@ def test_the_client_keeps_serving_when_only_the_image_stamp_remains(state: Path,
     (folder / "sysimage.so").unlink()
     requests: list[list[str]] = []
     with serve(state, 6, repo_hash(repo), requests):
-        write_status(state, repo_hash(repo), 6, julia_build=BUILD)
         done = client(state, repo, "test", OMP_NUM_THREADS="6")
     assert done.returncode == 0, done.stderr
     assert len(requests) == 1 and requests != [["STOP"]]
@@ -539,7 +521,7 @@ def test_the_client_keeps_a_daemon_using_an_older_custom_image(state: Path, tmp_
     install(state, stamp_for(repo))
     requests: list[list[str]] = []
     with serve(state, 6, repo_hash(repo), requests):
-        write_status(state, repo_hash(repo), 6, image="old", julia_build=BUILD)
+        write_status(state, repo_hash(repo), 6, image="old")
         done = client(state, repo, "test", OMP_NUM_THREADS="6")
     assert done.returncode == 0, done.stderr
     assert len(requests) == 1 and requests != [["STOP"]]
