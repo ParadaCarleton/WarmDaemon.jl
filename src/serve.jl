@@ -132,8 +132,14 @@ function load_for_first_run()::Nothing
     return nothing
 end
 
-"""Write the status file the client reads: hashes, pid, threads and the identity of the tree's system image."""
+"""Publish the daemon's Julia build and launch status for the client."""
 function write_status(path::AbstractString)::Nothing
+    build_path = path * ".julia-build"
+    open(build_path * ".partial", "w") do io
+        println(io, getpid())
+        println(io, VERSION, "+", Base.GIT_VERSION_INFO.commit_short)
+    end
+    mv(build_path * ".partial", build_path; force = true)
     status = Dict("hash" => ENV["WARMD_HASH"], "code_hash" => ENV["WARMD_CODE_HASH"], "pid" => getpid(),
                   "threads" => Threads.nthreads(), "image" => ENV["WARMD_IMAGE"])
     open(io -> TOML.print(io, status), path * ".partial", "w")

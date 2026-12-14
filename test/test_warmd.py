@@ -99,11 +99,13 @@ def repo_hash(repo: Path) -> str:
     return warmd.config_hash(repo)
 
 
-def write_status(state: Path, tree_hash: str, threads: int, pid: int | None = None, image: str = "none") -> None:
+def write_status(state: Path, tree_hash: str, threads: int, pid: int | None = None, image: str = "none", julia_build: str = "") -> None:
     home = state / "toy"
     home.mkdir(parents=True, exist_ok=True)
     (home / "status").write_text(f'hash = "{tree_hash}"\ncode_hash = "{warmd.code_hash()}"\npid = {pid or os.getpid()}\n'
                                  f'threads = {threads}\nimage = "{image}"\n')
+    if julia_build:
+        (home / "status.julia-build").write_text(f"{pid or os.getpid()}\n{julia_build}\n")
 
 
 def serve(state: Path, threads: int, tree_hash: str, requests: list[list[str]], replies: tuple[bytes, ...] = ()) -> socket.socket:
@@ -464,9 +466,22 @@ def test_the_client_restarts_a_daemon_without_an_image_once_the_trees_files_matc
     install(state, stamp_for(repo))
     requests: list[list[str]] = []
     with serve(state, 6, repo_hash(repo), requests):
+        write_status(state, repo_hash(repo), 6, julia_build=BUILD)
         done = client(state, repo, "test", OMP_NUM_THREADS="6")
     assert done.returncode == 73 and "without this tree's system image" in done.stderr, done.stderr
     assert requests == [["STOP"]]
+
+
+@pytest.mark.parametrize("julia_build", ["1.13.5+0000000", ""])
+def test_the_client_keeps_a_daemon_without_a_compatible_image(state: Path, tmp_path: Path, julia_build: str) -> None:
+    repo = make_repo(tmp_path)
+    install(state, stamp_for(repo))
+    requests: list[list[str]] = []
+    with serve(state, 6, repo_hash(repo), requests):
+        write_status(state, repo_hash(repo), 6, julia_build=julia_build)
+        done = client(state, repo, "test", OMP_NUM_THREADS="6")
+    assert done.returncode == 0, done.stderr
+    assert len(requests) == 1 and requests != [["STOP"]]
 
 
 @pytest.mark.parametrize("differs", ["code_hash", "image"])

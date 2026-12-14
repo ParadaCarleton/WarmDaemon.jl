@@ -78,7 +78,7 @@ Run the commands from a boxrun job directory or a subdirectory of it. `bin/warmd
 - Edits to your own source files reload in the running daemon.
 - The daemon restarts after a change to `warmd.toml`.
 - A new installed warmd or system image applies when the daemon next starts.
-- A daemon that runs without a system image restarts when the tree's files match the installed image.
+- A daemon on Julia's default image restarts when the installed image matches both the tree and its Julia build.
 - A CUDA context with a sticky error, or with work still pending after 30 s, restarts the daemon cold before the next run (`WarmDaemonCUDAExt`).
 - A daemon can exit before it takes a run, as for a restart. The client then sends the run once more to the next daemon.
 - A cached item or setup builds again when the content of a file it included changes. Revise tracks none of those files.

@@ -40,3 +40,12 @@ end
     end
     @test occursin(r"^\d{4}-\d\d-\d\d \d\d:\d\d:\d\d warmd loaded: 3\n$", String(take!(log)))
 end
+
+@testset "daemon status publishes its Julia build for the same process" begin
+    path = joinpath(mktempdir(), "status")
+    withenv("WARMD_HASH" => "config", "WARMD_CODE_HASH" => "code", "WARMD_IMAGE" => "none") do
+        W.write_status(path)
+    end
+    @test W.TOML.parsefile(path)["pid"] == getpid()
+    @test read(path * ".julia-build", String) == "$(getpid())\n$VERSION+$(Base.GIT_VERSION_INFO.commit_short)\n"
+end
