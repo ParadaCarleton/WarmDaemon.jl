@@ -1053,12 +1053,16 @@ def test_install_without_systemd_ends_a_loop_that_lost_its_flock(tmp_path: Path)
         subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
         for _ in range(50):
             if starts.is_file() and len(starts.read_text().splitlines()) == count:
-                break
+                return
             time.sleep(0.1)
+        pytest.fail(f"expected {count} daemon starts")
 
+    flock_command = f"^flock -n {re.escape(str(lock))} "
+    orphan_group: int | None = None
     try:
         install_and_wait(1)
-        (flock,) = subprocess.run(["pgrep", "-f", f"^flock -n {lock} "], capture_output=True, text=True, check=True).stdout.split()
+        (flock,) = subprocess.run(["pgrep", "-f", flock_command], capture_output=True, text=True, check=True).stdout.split()
+        orphan_group = os.getpgid(int(flock))
         daemon = int(starts.read_text().split()[2])
         (lock.parent / "status").write_text(f"pid = {daemon}\n")
         os.kill(int(flock), signal.SIGKILL)
@@ -1066,9 +1070,14 @@ def test_install_without_systemd_ends_a_loop_that_lost_its_flock(tmp_path: Path)
         first, second = [int(line.split()[2]) for line in starts.read_text().splitlines()]
         assert not running(first) and running(second)
     finally:
-        for found in subprocess.run(["pgrep", "-f", "bin/warmd daemon toy|sleep 600"], capture_output=True, text=True).stdout.split():
+        loops = subprocess.run(["pgrep", "-f", flock_command], capture_output=True, text=True)
+        assert loops.returncode in (0, 1), loops.stderr
+        groups = {int(pid) for pid in loops.stdout.split()}
+        if orphan_group is not None:
+            groups.add(orphan_group)
+        for group in groups:
             with suppress(ProcessLookupError):
-                os.killpg(os.getpgid(int(found)), signal.SIGKILL)
+                os.killpg(group, signal.SIGKILL)
 
 
 def test_install_fails_when_the_old_daemon_survives_the_restart(tmp_path: Path) -> None:
