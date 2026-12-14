@@ -140,7 +140,7 @@ class Home:
 
     def __getattr__(self, name: str) -> Path:
         files = {"tree": "tree", "sock": "sock", "status": "status", "fault": "fault", "lock": "lock", "sync_lock": "sync.lock",
-                 "image": "image"}
+                 "daemon_lock": "daemon.lock", "image": "image"}
         if name not in files:
             raise AttributeError(name)
         return self.root / files[name]
@@ -211,11 +211,13 @@ def send_stop(home: Home) -> None:
 
 def daemon_alive(home: Home) -> bool:
     """Whether a daemon process holds the daemon lock of `home`, from its start to its exit."""
-    with open(home.root / "daemon.lock", "a") as alive:
-        try:
+    try:
+        with home.daemon_lock.open("rb") as alive:
             fcntl.flock(alive, fcntl.LOCK_SH | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return True
+    except FileNotFoundError:
+        return False
+    except BlockingIOError:
+        return True
     return False
 
 
@@ -568,7 +570,7 @@ def daemon(name: str) -> int:
         die(f"daemon {name} starts only under its systemd unit or install.sh's shell loop; `warmd stop` restarts it there", 64)
     home = writable_home(name)
     # Held for the daemon's life: a second start would unlink the first's socket and take its clients.
-    alive = open(home.root / "daemon.lock", "a")
+    alive = home.daemon_lock.open("a")
     # A waiting client takes the lock shared for an instant to see whether a daemon holds it, so try for a second.
     for attempt in range(10):
         try:

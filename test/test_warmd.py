@@ -355,6 +355,16 @@ def test_a_client_of_an_unsupervised_daemon_fails_instead_of_waiting(state: Path
     """Regression: `warmd test` on a box that never installed the daemon waited two hours and held the box."""
     done = client(state, make_repo(tmp_path), "run", SCRIPT, WARMD_WAIT_SECONDS="60", WARMD_SUPERVISOR_SECONDS="3")
     assert done.returncode == 78 and "install.sh BOX REPO" in done.stderr, done.stderr
+    assert not (state / "toy" / "daemon.lock").exists()
+
+
+def test_the_client_can_probe_a_read_only_daemon_lock(state: Path) -> None:
+    home = warmd.Home(state)
+    with home.daemon_lock.open("a") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        home.daemon_lock.chmod(0o400)
+        assert warmd.daemon_alive(home)
+    assert not warmd.daemon_alive(home)
 
 
 def test_a_start_fault_takes_priority_over_the_daemon_absence_timeout(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
