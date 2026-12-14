@@ -343,8 +343,15 @@ end
     @test occursin("1 on the GPU", printed)
     cpu_path = joinpath(TREE, "cpu_only_run_tests.jl")
     write(cpu_path, "@testitem \"CPU item\" begin\n    @test true\nend\n")
-    @test_throws "takes GPU items only" W.run_suite([cpu_path]; setup_files = [cpu_path], gpu_packages, selection = W.GpuItems)
-    @test_throws "takes GPU items only" captured(() -> W.run_tests(W.SETTINGS[].suite, ["--gpu-only", basename(cpu_path)], Module(:GpuOnly)))
+    empty_path = joinpath(TREE, "empty_gpu_selection_tests.jl")
+    write(empty_path, "# No test items.\n")
+    for path in (cpu_path, empty_path)
+        outcome, printed = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.GpuItems))
+        @test !outcome.passed && isnothing(outcome.cpu_use)
+        @test occursin("loads a GPU package", printed)
+        code, printed = captured(() -> W.run_tests(W.SETTINGS[].suite, ["--gpu-only", basename(path)], Module(:GpuOnly)))
+        @test code == 1 && occursin("loads a GPU package", printed)
+    end
 end
 
 @testset "GPU classification uses the root package in each import" begin

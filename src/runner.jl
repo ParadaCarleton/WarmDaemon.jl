@@ -364,16 +364,17 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     Base.cumulative_compile_timing(true)
     compile_start, wall_start, cpu_start = Base.cumulative_compile_time_ns()[1], time(), process_cpu_seconds()
     found, _ = discover(files)
-    isempty(found) && error("no @testitem in $(join(files, ", "))")
+    isempty(found) && selection !== GpuItems && error("no @testitem in $(join(files, ", "))")
     _, setups = discover(union(setup_files, files))
     gpu_names = Set(Symbol.(gpu_packages))
     gpu_required = IdDict(item => needs_gpu(item, setups, gpu_names) for item in found)
     on_gpu(item::Item)::Bool = gpu_required[item]
     items = selection === AllItems ? found : filter(item -> on_gpu(item) == (selection === GpuItems), found)
-    isempty(items) && error(
-        selection === GpuItems ? "no @testitem in $(join(files, ", ")) loads a GPU package, and this run takes GPU items only" :
-            "every @testitem in $(join(files, ", ")) loads a GPU package, and this run leaves GPU items out",
-    )
+    if isempty(items)
+        selection === GpuItems || error("every @testitem in $(join(files, ", ")) loads a GPU package, and this run leaves GPU items out")
+        println("WARMD-SUITE FAILED: no @testitem in $(join(files, ", ")) loads a GPU package")
+        return (; passed = false, cpu_use = nothing, warm = false)
+    end
     sort!(items; by = item -> -get(DURATIONS, item.name, Inf))
     prepared = [prepare(item, setups) for item in items]
     reasons = ["skip = $(each.item.skip)" for each in prepared if each.skipped]
