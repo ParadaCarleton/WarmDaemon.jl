@@ -293,10 +293,9 @@ def test_the_daemon_starts_on_the_trees_image_when_its_julia_built_it(state: Pat
 
 
 def test_the_daemon_starts_without_an_image_of_another_julia_and_says_so_once(state: Path, tmp_path: Path) -> None:
-    """The image keeps its identity, so a client that compares it restarts no daemon."""
     done, arguments, image = image_start(state, tmp_path, "1.13.5+0000000")
     assert done.returncode == 0 and "--sysimage" not in arguments
-    assert image == hashlib.sha1((state / "toy" / "image" / "stamp.toml").read_bytes()).hexdigest()
+    assert image == "rejected:" + hashlib.sha1((state / "toy" / "image" / "stamp.toml").read_bytes()).hexdigest()
     assert done.stderr.count("starting without a system image: the image was built by Julia 1.13.4+d10f2f4, and the daemon runs 1.13.5+0000000") == 1
 
 
@@ -456,6 +455,76 @@ def test_the_client_stops_a_daemon_with_old_launch_settings(state: Path, tmp_pat
         done = client(state, repo, "test", OMP_NUM_THREADS="6")
     assert done.returncode == 73 and "warmd.toml changed" in done.stderr, done.stderr
     assert requests == [["STOP"]]
+
+
+def test_the_client_restarts_a_daemon_without_an_image_once_the_trees_files_match_it(state: Path, tmp_path: Path) -> None:
+    """Regression: a daemon that started on another branch's files served later jobs cold, on Julia's default image."""
+    repo = make_repo(tmp_path)
+    folder = install(state, stamp_for(repo))
+    image = hashlib.sha1((folder / "stamp.toml").read_bytes()).hexdigest()
+    requests: list[list[str]] = []
+
+    def publish_replacement() -> None:
+        deadline = time.monotonic() + 10
+        while not requests and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if requests == [["STOP"]]:
+            write_status(state, repo_hash(repo), 6, pid=os.getppid(), image=image)
+
+    with serve(state, 6, repo_hash(repo), requests):
+        replacing = threading.Thread(target=publish_replacement, daemon=True)
+        replacing.start()
+        done = client(state, repo, "test", OMP_NUM_THREADS="6", WARMD_WAIT_SECONDS="10")
+        replacing.join(timeout=10)
+    assert done.returncode == 0 and done.stdout == "hi\n", done.stderr
+    assert "without this tree's system image" in done.stderr
+    assert len(requests) == 2 and requests[0] == ["STOP"] and requests[1] != ["STOP"]
+
+
+@pytest.mark.parametrize(("published", "restarts"), [("none", True), ("rejected:another", True), ("rejected:installed", False), ("older", False)])
+def test_the_client_restarts_only_a_daemon_that_could_use_the_trees_image(state: Path, tmp_path: Path, published: str, restarts: bool) -> None:
+    """A rebuilt image reaches a daemon whose Julia refused the old one, and no refused image restarts a daemon twice."""
+    repo = make_repo(tmp_path)
+    folder = install(state, stamp_for(repo))
+    published = published.replace("installed", hashlib.sha1((folder / "stamp.toml").read_bytes()).hexdigest())
+    requests: list[list[str]] = []
+    with serve(state, 6, repo_hash(repo), requests):
+        write_status(state, repo_hash(repo), 6, image=published)
+        done = client(state, repo, "test", OMP_NUM_THREADS="6")
+    assert done.returncode == (73 if restarts else 0), done.stderr
+    assert (requests == [["STOP"]]) == restarts
+
+
+def test_a_client_with_the_wrong_cpu_reservation_does_not_request_an_image_restart(state: Path, tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    install(state, stamp_for(repo))
+    requests: list[list[str]] = []
+    with serve(state, 6, repo_hash(repo), requests):
+        done = client(state, repo, "test", OMP_NUM_THREADS="2")
+    assert done.returncode == 78 and "reserved 2 CPUs" in done.stderr, done.stderr
+    assert not requests
+
+
+def test_the_client_keeps_serving_when_only_the_image_stamp_remains(state: Path, tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    folder = install(state, stamp_for(repo))
+    (folder / "sysimage.so").unlink()
+    requests: list[list[str]] = []
+    with serve(state, 6, repo_hash(repo), requests):
+        done = client(state, repo, "test", OMP_NUM_THREADS="6")
+    assert done.returncode == 0, done.stderr
+    assert len(requests) == 1 and requests != [["STOP"]]
+
+
+def test_the_client_keeps_a_daemon_using_an_older_custom_image(state: Path, tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    install(state, stamp_for(repo))
+    requests: list[list[str]] = []
+    with serve(state, 6, repo_hash(repo), requests):
+        write_status(state, repo_hash(repo), 6, image="old")
+        done = client(state, repo, "test", OMP_NUM_THREADS="6")
+    assert done.returncode == 0, done.stderr
+    assert len(requests) == 1 and requests != [["STOP"]]
 
 
 @pytest.mark.parametrize("differs", ["code_hash", "image"])

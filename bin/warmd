@@ -221,22 +221,33 @@ def daemon_alive(home: Home) -> bool:
     return False
 
 
+def lacks_image(published: str, identity: str) -> bool:
+    """Whether a daemon that published `published` runs on the default image and could use image `identity`: it started
+    without one (`none`), or its Julia refused another one (`rejected:IDENTITY`)."""
+    return identity != "none" and (published == "none" or published.startswith("rejected:") and published != f"rejected:{identity}")
+
+
 def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> Status:
-    """Wait for the daemon with the current launch settings."""
+    """Wait for a daemon with the requested launch settings; restart one on the default image that could use the tree's."""
     deadline, announced, since = time.monotonic() + WAIT_SECONDS, time.monotonic(), time.time()
     alive_at = time.monotonic()
     while time.monotonic() < deadline:
         found = read_status(home)
         if found and found.pid != not_pid:
             if found.hash == want_hash:
-                return found
-            print("warmd: warmd.toml changed; restarting the daemon", file=sys.stderr, flush=True)
+                require_matching_threads(found.threads)
+                if not lacks_image(found.image, find_image(home, home.tree).identity):
+                    return found
+                reason = "the daemon runs without this tree's system image"
+            else:
+                reason = "warmd.toml changed"
+            print(f"warmd: {reason}; restarting the daemon", file=sys.stderr, flush=True)
             try:
                 send_stop(home)
             except (FileNotFoundError, ConnectionRefusedError, BrokenPipeError, ConnectionResetError):
                 pass  # the daemon is already leaving
             except OSError as problem:
-                die(f"cannot stop the daemon with old settings: {problem}", 70)
+                die(f"cannot stop the daemon to restart it: {problem}", 70)
             not_pid = found.pid
         if not found and (fault := start_fault(home, since)):
             die(f"the daemon failed to start (its restart repeats this until fixed): {fault}", 79)
@@ -446,7 +457,6 @@ def run(kind: str, script: str, args: list[str]) -> int:
         sync_tree(home.tree, files, root)
         want_hash = config_hash(home.tree)
     found = wait_for_daemon(home, want_hash)
-    require_matching_threads(found.threads)
     retried: set[str] = set()
     while (outcome := send_run(home, found, kind, script, args)) in RETRIED and outcome not in retried:
         retried.add(outcome)
@@ -500,10 +510,13 @@ def find_image(home: Home, tree: Path) -> Image:
             raise ValueError("it needs `julia = \"VERSION+commit\"` and a [files] table of sha256 strings")
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, KeyError, ValueError) as problem:
         return Image("none", None, "", f"malformed image stamp {home.image / 'stamp.toml'}: {problem}")
+    path = home.image / "sysimage.so"
+    if not path.is_file():
+        return Image("none", None, julia, f"the system image file is missing: {path}")
     changed = [name for name, digest in files.items() if not (tree / name).is_file() or hashlib.sha256((tree / name).read_bytes()).hexdigest() != digest]
     if changed:
         return Image("none", None, julia, f"the image was built for another {', '.join(changed)}")
-    return Image(hashlib.sha1(text).hexdigest(), home.image / "sysimage.so", julia, "")
+    return Image(hashlib.sha1(text).hexdigest(), path, julia, "")
 
 
 def julia_build(julia: list[str]) -> str:
@@ -618,10 +631,10 @@ def daemon(name: str) -> int:
         environment = {**os.environ, "WARMD_HASH": config_hash(home.tree), "WARMD_CODE_HASH": code_hash(), "WARMD_CODE": str(CODE),
                        "WARMD_PROJECT": str(project), "WARMD_TREE": str(home.tree), "WARMD_SOCKET": str(home.sock),
                        "WARMD_STATUS": str(home.status), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),
-                       "JULIA_NUM_PRECOMPILE_TASKS": threads, "WARMD_IMAGE": image.identity}
+                       "JULIA_NUM_PRECOMPILE_TASKS": threads}
     julia = ["julia", f"+{config.julia}"] if config.julia else ["julia"]
-    # The image keeps its identity when the Julia build refuses it, so the client, which reads no build, restarts no daemon.
     problem = image.problem or ("" if (built := julia_build(julia)) == image.julia else f"the image was built by Julia {image.julia}, and the daemon runs {built}")
+    environment["WARMD_IMAGE"] = f"rejected:{image.identity}" if problem and not image.problem else image.identity
     if problem:
         print(f"warmd daemon {name}: starting without a system image: {problem}", file=sys.stderr, flush=True)
     # Julia's `Base.julia_cmd()` names the image, so precompile workers and children run on it too.
