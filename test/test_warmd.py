@@ -715,7 +715,7 @@ def test_the_client_honors_a_restart_mark_before_a_reset(monkeypatch: pytest.Mon
         assert warmd.stream(client_side) == "REVISE"
     captured = capfd.readouterr()
     assert captured.out == ""
-    assert "preamble\na dependency changed\n" in captured.err
+    assert "preamble\nwarmd: a dependency changed\n" in captured.err
     assert "connection reset before the restart reply ended" in captured.err
 
 
