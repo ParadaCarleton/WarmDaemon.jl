@@ -222,21 +222,24 @@ def daemon_alive(home: Home) -> bool:
 
 
 def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> Status:
-    """Wait for the daemon with the current launch settings."""
+    """Wait for a daemon with the current launch settings, on the system image when the tree's files name one."""
     deadline, announced, since = time.monotonic() + WAIT_SECONDS, time.monotonic(), time.time()
     alive_at = time.monotonic()
     while time.monotonic() < deadline:
         found = read_status(home)
         if found and found.pid != not_pid:
-            if found.hash == want_hash:
+            # A daemon that started on other files runs without an image until it restarts; its compiles are then cold.
+            unimaged = found.image == "none" and find_image(home, home.tree).identity != "none"
+            if found.hash == want_hash and not unimaged:
                 return found
-            print("warmd: warmd.toml changed; restarting the daemon", file=sys.stderr, flush=True)
+            reason = "the daemon runs without this tree's system image" if found.hash == want_hash else "warmd.toml changed"
+            print(f"warmd: {reason}; restarting the daemon", file=sys.stderr, flush=True)
             try:
                 send_stop(home)
             except (FileNotFoundError, ConnectionRefusedError, BrokenPipeError, ConnectionResetError):
                 pass  # the daemon is already leaving
             except OSError as problem:
-                die(f"cannot stop the daemon with old settings: {problem}", 70)
+                die(f"cannot stop the daemon to restart it: {problem}", 70)
             not_pid = found.pid
         if not found and (fault := start_fault(home, since)):
             die(f"the daemon failed to start (its restart repeats this until fixed): {fault}", 79)

@@ -458,6 +458,17 @@ def test_the_client_stops_a_daemon_with_old_launch_settings(state: Path, tmp_pat
     assert requests == [["STOP"]]
 
 
+def test_the_client_restarts_a_daemon_without_an_image_once_the_trees_files_match_it(state: Path, tmp_path: Path) -> None:
+    """Regression: a daemon that started on another branch's files served later jobs cold, on Julia's default image."""
+    repo = make_repo(tmp_path)
+    install(state, stamp_for(repo))
+    requests: list[list[str]] = []
+    with serve(state, 6, repo_hash(repo), requests):
+        done = client(state, repo, "test", OMP_NUM_THREADS="6")
+    assert done.returncode == 73 and "without this tree's system image" in done.stderr, done.stderr
+    assert requests == [["STOP"]]
+
+
 @pytest.mark.parametrize("differs", ["code_hash", "image"])
 def test_the_client_uses_a_running_daemon_that_differs(state: Path, tmp_path: Path, differs: str) -> None:
     """Regression: a changed hashed file, installed warmd or system image restarted the daemon cold."""
