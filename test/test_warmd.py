@@ -1406,6 +1406,30 @@ def test_a_live_suite_rebuilds_cached_setups_after_a_redefined_type(live: tuple[
 
 
 @JULIA_TESTS
+def test_a_live_gpu_only_suite_runs_once_without_cpu_items_or_a_cpu_floor(tmp_path: Path) -> None:
+    project = LIVE_FILES["Toy/test/Project.toml"].replace("[deps]\n", '[deps]\nLinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"\n')
+    test_file = "Toy/test/a_tests.jl"
+    files = {**LIVE_FILES, "Toy/test/Project.toml": project, test_file: '''
+@testitem "excluded CPU item" begin
+    @test false
+end
+@testitem "selected GPU item" begin
+    using LinearAlgebra
+    @test true
+end
+'''}
+    config = 'gpu_packages = ["LinearAlgebra"]\n' + LIVE_CONFIG.replace("cpu_use_floor = 0.0", "cpu_use_floor = 1.0")
+    repo = tmp_path / "repo"
+    with own_daemon(repo, files, config) as state:
+        for names in ((), (test_file,)):
+            done = live_client((state, repo), "test", "--gpu-only", *names)
+            assert done.returncode == 0, done.stdout + done.stderr
+            assert "selected GPU item" in done.stdout and "excluded CPU item" not in done.stdout
+            assert done.stdout.count("WARMD-SUITE wall") == 1
+            assert "WARMD-RERUN" not in done.stdout and "WARMD-CPU WARNING" not in done.stdout
+
+
+@JULIA_TESTS
 def test_a_live_run_of_only_skipped_items_fails_and_says_why(live: tuple[Path, Path]) -> None:
     """Regression: GPU items run without their variable all skipped, and the run passed with no test."""
     skipped = live_client(live, "test", "Toy/test/gpu_tests.jl")
