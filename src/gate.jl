@@ -54,8 +54,9 @@ Each package of `manifest` with its source: the tree hash of a registry or git p
 an empty string for a standard library.
 """
 function package_sources(manifest::AbstractString)::Dict{Base.PkgId, String}
-    return Dict(Base.PkgId(Base.UUID(entry["uuid"]), name) => get(entry, "git-tree-sha1", get(entry, "path", ""))
-                for (name, entries) in TOML.parsefile(manifest)["deps"] for entry in entries)
+    listed = get(TOML.parsefile(manifest), "deps", Dict{String, Any}())
+    return Dict{Base.PkgId, String}(Base.PkgId(Base.UUID(entry["uuid"]), name) => get(entry, "git-tree-sha1", get(entry, "path", ""))
+                                    for (name, entries) in listed for entry in entries)
 end
 
 """Record the environment of `tree` as the installed one."""
@@ -67,11 +68,14 @@ function record_environment!(tree::AbstractString)::Nothing
 end
 
 """
-Why this process cannot follow `manifest`: it gives a loaded package another source than `installed` does. Revise cannot
+Why this process cannot follow `manifest`: a loaded package has another source there than in `installed`, or one
+lacks it. Revise cannot
 apply every change between two releases, and a failed one leaves the package half updated.
 """
 function dependency_problem(installed::AbstractDict, manifest::AbstractString)::Union{Nothing, String}
-    moved = sort!([id.name for (id, source) in package_sources(manifest) if get(installed, id, source) != source && Base.root_module_exists(id)])
+    current = package_sources(manifest)
+    moved = sort!([id.name for id in union(keys(installed), keys(current))
+                   if get(installed, id, nothing) != get(current, id, nothing) && Base.root_module_exists(id)])
     return isempty(moved) ? nothing : "loaded dependencies changed: " * join(moved, ", ")
 end
 

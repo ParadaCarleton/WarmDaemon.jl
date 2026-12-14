@@ -105,7 +105,8 @@ function run_request(script_module::Module, args::Vector{String})::Int
     request = parse_request(args)
     loaded = !isnothing(SETTINGS[])
     restart = loaded ? device_problem(DEVICE_PROBES) : nothing
-    loaded && isnothing(restart) && (restart = dependency_problem(INSTALLED_SOURCES, Revise.manifest_file()))
+    # Before the first load too: the start loaded warmd's dependencies.
+    isnothing(restart) && (restart = dependency_problem(INSTALLED_SOURCES, Revise.manifest_file()))
     if !isnothing(restart)
         print(stdout, REVISE_MARK, "\n", restart, "\n")
         journal("warmd: restarting cold: ", restart)
