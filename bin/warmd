@@ -637,10 +637,10 @@ def daemon(name: str) -> int:
         environment = {**os.environ, "WARMD_HASH": config_hash(home.tree), "WARMD_CODE_HASH": code_hash(), "WARMD_CODE": str(CODE),
                        "WARMD_PROJECT": str(project), "WARMD_TREE": str(home.tree), "WARMD_SOCKET": str(home.sock),
                        "WARMD_STATUS": str(home.status), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),
-                       "JULIA_NUM_PRECOMPILE_TASKS": threads, "WARMD_IMAGE": image.identity}
+                       "JULIA_NUM_PRECOMPILE_TASKS": threads}
     julia = ["julia", f"+{config.julia}"] if config.julia else ["julia"]
-    # The image keeps its identity when the Julia build refuses it, so the client, which reads no build, restarts no daemon.
     problem = image.problem or ("" if (built := julia_build(julia)) == image.julia else f"the image was built by Julia {image.julia}, and the daemon runs {built}")
+    environment["WARMD_IMAGE"] = "none" if problem else image.identity
     if problem:
         print(f"warmd daemon {name}: starting without a system image: {problem}", file=sys.stderr, flush=True)
     # Julia's `Base.julia_cmd()` names the image, so precompile workers and children run on it too.

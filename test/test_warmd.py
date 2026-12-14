@@ -295,10 +295,9 @@ def test_the_daemon_starts_on_the_trees_image_when_its_julia_built_it(state: Pat
 
 
 def test_the_daemon_starts_without_an_image_of_another_julia_and_says_so_once(state: Path, tmp_path: Path) -> None:
-    """The image keeps its identity, so a client that compares it restarts no daemon."""
     done, arguments, image = image_start(state, tmp_path, "1.13.5+0000000")
     assert done.returncode == 0 and "--sysimage" not in arguments
-    assert image == hashlib.sha1((state / "toy" / "image" / "stamp.toml").read_bytes()).hexdigest()
+    assert image == "none"
     assert done.stderr.count("starting without a system image: the image was built by Julia 1.13.4+d10f2f4, and the daemon runs 1.13.5+0000000") == 1
 
 
@@ -482,6 +481,21 @@ def test_the_client_keeps_a_daemon_without_a_compatible_image(state: Path, tmp_p
         done = client(state, repo, "test", OMP_NUM_THREADS="6")
     assert done.returncode == 0, done.stderr
     assert len(requests) == 1 and requests != [["STOP"]]
+
+
+def test_the_client_requests_a_restart_after_a_compatible_image_replaces_a_rejected_one(state: Path, tmp_path: Path) -> None:
+    julia_build = "1.13.5+0000000"
+    started, _, image = image_start(state, tmp_path, julia_build)
+    assert started.returncode == 0, started.stderr
+    repo = make_repo(tmp_path / "repo")
+    folder = state / "toy" / "image"
+    (folder / "stamp.toml").write_text(stamp_for(repo, julia_build))
+    requests: list[list[str]] = []
+    with serve(state, 6, repo_hash(repo), requests):
+        write_status(state, repo_hash(repo), 6, image=image, julia_build=julia_build)
+        done = client(state, repo, "test", OMP_NUM_THREADS="6")
+    assert done.returncode == 73 and "without this tree's system image" in done.stderr, done.stderr
+    assert requests == [["STOP"]]
 
 
 def test_a_client_with_the_wrong_cpu_reservation_does_not_request_an_image_restart(state: Path, tmp_path: Path) -> None:
