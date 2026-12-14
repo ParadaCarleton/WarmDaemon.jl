@@ -238,6 +238,7 @@ def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> S
         found = read_status(home)
         if found and found.pid != not_pid:
             if found.hash == want_hash:
+                require_matching_threads(found.threads)
                 if found.image != "none" or not (build := daemon_build(home, found.pid)):
                     return found
                 image = find_image(home, home.tree)
@@ -462,7 +463,6 @@ def run(kind: str, script: str, args: list[str]) -> int:
         sync_tree(home.tree, files, root)
         want_hash = config_hash(home.tree)
     found = wait_for_daemon(home, want_hash)
-    require_matching_threads(found.threads)
     retried: set[str] = set()
     while (outcome := send_run(home, found, kind, script, args)) in RETRIED and outcome not in retried:
         retried.add(outcome)
