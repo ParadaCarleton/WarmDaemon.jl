@@ -41,8 +41,10 @@ agent_path='$HOME/.local/share/mise/shims:$HOME/.local/bin:$HOME/.juliaup/bin:/u
 # Regression: a shell without the user bus read "offline" and started a loop outside the unit's memory cap.
 $unit_box || $mac_box || run 'test ! -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/private"' ||
     refuse "$box runs a systemd user manager this shell cannot reach; install from a shell with the user bus"
-# The loops of earlier installs: this home's lock of this daemon, or the Python `warmd loop` of older ones.
-end_loops="for pid in \$(pgrep -f \"^flock -n \$HOME/$state/loop.lock |bin/warmd loop $name\$\"); do kill -TERM -- -\$pid; done"
+# The loops of earlier installs: this home's lock of this daemon, a shell loop whose `flock` parent is gone, or the
+# Python `warmd loop` of older ones. Each dies with its process group, which holds its daemon.
+loops="^flock -n \$HOME/$state/loop.lock |^sh -c while :; do WARMD_SUPERVISED=1 [^ ]*/bin/warmd daemon $name; |bin/warmd loop $name\$"
+end_loops="for group in \$(ps -o pgid= -p \"\$(pgrep -d, -f \"$loops\")\" 2> /dev/null | sort -u); do kill -TERM -- -\$group; done"
 run "mkdir -p ~/$code.new ~/$state/tree ~/.local/bin ~/.config/systemd/user && touch ~/$state/lock"
 $mac_box && run "mkdir -p ~/Library/LaunchAgents"
 # Hold the client lock until the script exits: a client holds it for its whole job, which a restart would kill.
@@ -67,6 +69,7 @@ read -r held <&"${HOLDER[0]}" || true
 (cd "$here" && jj file list) | rsync -a --files-from=- "$here/" "$(target $code.new)"
 run "rm -rf ~/$code.old && { [ ! -e ~/$code ] || mv ~/$code ~/$code.old; } && mv ~/$code.new ~/$code && rm -rf ~/$code.old && chmod +x ~/$code/bin/warmd && ln -sf ~/$code/bin/warmd ~/.local/bin/warmd"
 (cd "$repo" && jj file list) | rsync -a --files-from=- "$repo/" "$(target "$state/tree")"
+serving=$(run "sed -n 's/^pid = //p' ~/$state/status 2> /dev/null || true")
 if $mac_box; then
     agent=$(<"$here/launchd/warmd.plist")
     agent=${agent//__NAME__/$name}
@@ -82,3 +85,6 @@ else
     # setsid makes flock lead the loop's process group, so one kill ends it, its daemon start and the server.
     run "$end_loops; sleep 2; setsid nohup flock -n ~/$state/loop.lock sh -c 'while :; do WARMD_SUPERVISED=1 ~/$code/bin/warmd daemon $name; sleep 20; done' > ~/$state/loop.log 2>&1 < /dev/null &"
 fi
+# A daemon keeps the code it started with, and clients keep using it: an install that leaves it running changed nothing.
+[ -z "$serving" ] || run "for _ in \$(seq 50); do kill -0 $serving 2> /dev/null || exit 0; sleep 0.2; done; exit 1" ||
+    refuse "daemon $serving on $box still runs the old warmd; end it and its supervisor, then rerun install"

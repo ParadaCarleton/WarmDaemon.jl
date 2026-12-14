@@ -20,7 +20,7 @@ import time
 import tomllib
 import uuid
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -1041,6 +1041,53 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
     finally:
         for pid in subprocess.run(["pgrep", "-f", str(lock)], capture_output=True, text=True).stdout.split():
             os.killpg(int(pid), signal.SIGKILL)
+
+
+def test_install_without_systemd_ends_a_loop_that_lost_its_flock(tmp_path: Path) -> None:
+    """Regression: an orphaned restart loop kept the old daemon, and install reported success."""
+    code, repo, env = install_fixture(tmp_path, systemd="offline")
+    starts, lock = tmp_path / "starts", Path(env["HOME"]) / ".local" / "state" / "warmd" / "toy" / "loop.lock"
+    (code / "bin" / "warmd").write_text(f'#!/bin/sh\necho "$1 $2 $$ $WARMD_SUPERVISED" >> {starts}\nexec sleep 600\n')
+
+    def install_and_wait(count: int) -> None:
+        subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+        for _ in range(50):
+            if starts.is_file() and len(starts.read_text().splitlines()) == count:
+                break
+            time.sleep(0.1)
+
+    try:
+        install_and_wait(1)
+        (flock,) = subprocess.run(["pgrep", "-f", f"^flock -n {lock} "], capture_output=True, text=True, check=True).stdout.split()
+        daemon = int(starts.read_text().split()[2])
+        (lock.parent / "status").write_text(f"pid = {daemon}\n")
+        os.kill(int(flock), signal.SIGKILL)
+        install_and_wait(2)
+        first, second = [int(line.split()[2]) for line in starts.read_text().splitlines()]
+        assert not running(first) and running(second)
+    finally:
+        for found in subprocess.run(["pgrep", "-f", "bin/warmd daemon toy|sleep 600"], capture_output=True, text=True).stdout.split():
+            with suppress(ProcessLookupError):
+                os.killpg(os.getpgid(int(found)), signal.SIGKILL)
+
+
+def test_install_fails_when_the_old_daemon_survives_the_restart(tmp_path: Path) -> None:
+    """A daemon the installer cannot end keeps serving old code, so install must not report success."""
+    code, repo, env = install_fixture(tmp_path, systemd="offline")
+    (code / "bin" / "warmd").write_text("#!/bin/sh\nexec sleep 600\n")
+    status = Path(env["HOME"]) / ".local" / "state" / "warmd" / "toy" / "status"
+    status.parent.mkdir(parents=True)
+    survivor = subprocess.Popen(["sleep", "600"], start_new_session=True)
+    try:
+        status.write_text(f"pid = {survivor.pid}\n")
+        done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=60)
+        assert done.returncode == 1 and f"daemon {survivor.pid} on localhost still runs the old warmd" in done.stderr, done.stderr
+    finally:
+        survivor.kill()
+        survivor.wait()
+        for found in subprocess.run(["pgrep", "-f", str(status.parent / "loop.lock")], capture_output=True, text=True).stdout.split():
+            with suppress(ProcessLookupError):
+                os.killpg(os.getpgid(int(found)), signal.SIGKILL)
 
 
 # The restart loop that install.sh starts on a box without systemd, with a 1 s pause.
