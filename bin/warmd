@@ -231,7 +231,10 @@ def daemon_build(home: Home, pid: int) -> str:
 
 
 def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> Status:
-    """Wait for a daemon with the current launch settings, on the system image when the tree's files name one."""
+    """Wait for a daemon with the requested launch settings.
+
+    Restart a daemon on the default image when the installed image matches its tree and Julia build.
+    """
     deadline, announced, since = time.monotonic() + WAIT_SECONDS, time.monotonic(), time.time()
     alive_at = time.monotonic()
     while time.monotonic() < deadline:

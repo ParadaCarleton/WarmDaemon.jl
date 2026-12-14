@@ -89,7 +89,8 @@ Run the commands from a boxrun job directory or a subdirectory of it. `bin/warmd
 - The stamp names the Julia build (`julia = "1.13.4+d10f2f4"`) and, in its `[files]` table, the sha256 of each tree file the image was built from.
 - The start uses the image only when every named file matches the tree and its Julia is that build. `Base.julia_cmd()` children use it too.
 - Otherwise the start runs on Julia's default image and writes one line to stderr with the reason.
-- A repository installs an image in a boxrun job: rename `sysimage.so`, then `stamp.toml`, into that folder. A daemon on an older image uses it from its next start.
+- Install an image in a boxrun job. Rename `sysimage.so` into the image folder. Then rename `stamp.toml` into the same folder.
+- A daemon already using a custom image keeps it until its next start.
 
 ## One run without a daemon
 
