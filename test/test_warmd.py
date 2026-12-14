@@ -908,6 +908,35 @@ def test_install_on_a_unit_box_ends_a_loop_of_an_earlier_install(tmp_path: Path)
             os.killpg(int(pid), signal.SIGKILL)
 
 
+def test_install_leaves_a_same_named_loop_in_another_home(tmp_path: Path) -> None:
+    """A matching loop command can belong to another install home."""
+    code, repo, env = install_fixture(tmp_path)
+    other_home = tmp_path / "other-home"
+    other_client = other_home / ".local/share/warmd/bin/warmd"
+    other_client.parent.mkdir(parents=True)
+    other_client.write_text("#!/bin/sh\nexec sleep 600\n")
+    other_client.chmod(0o755)
+    loop = "while :; do WARMD_SUPERVISED=1 ~/.local/share/warmd/bin/warmd daemon toy; sleep 20; done"
+    other = subprocess.Popen(["sh", "-c", loop], env={**env, "HOME": str(other_home)}, start_new_session=True)
+    try:
+        subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+        assert other.poll() is None
+    finally:
+        with suppress(ProcessLookupError):
+            os.killpg(other.pid, signal.SIGKILL)
+        other.wait(timeout=5)
+
+
+def test_install_reports_restart_loop_discovery_errors(tmp_path: Path) -> None:
+    code, repo, env = install_fixture(tmp_path)
+    process_list = tmp_path / "bin" / "ps"
+    process_list.write_text("#!/bin/sh\necho 'cannot list processes' >&2\nexit 2\n")
+    process_list.chmod(0o755)
+    done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=30)
+    assert done.returncode == 1 and "cannot list processes" in done.stderr
+    assert not (tmp_path / "at_restart").exists()
+
+
 def test_install_copies_the_code_and_tree_before_it_restarts_the_unit(tmp_path: Path) -> None:
     """Regression: install restarted the unit before the tree held a newly hashed file, so the daemon crash-looped."""
     code, repo, env = install_fixture(tmp_path)
