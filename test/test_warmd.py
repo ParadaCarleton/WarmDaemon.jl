@@ -698,6 +698,27 @@ def test_the_client_buffers_preamble_reads(monkeypatch: pytest.MonkeyPatch, capf
     assert reads < 16
 
 
+def test_the_client_honors_a_restart_mark_before_a_reset(monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    readinto = socket.SocketIO.readinto
+
+    def reset_at_end(raw: socket.SocketIO, target: bytearray) -> int | None:
+        count = readinto(raw, target)
+        if count == 0:
+            raise ConnectionResetError
+        return count
+
+    monkeypatch.setattr(socket.SocketIO, "readinto", reset_at_end)
+    daemon, client_side = socket.socketpair()
+    with daemon, client_side:
+        daemon.sendall(b"preamble\n" + warmd.REVISE_MARK + b"a dependency changed\n")
+        daemon.shutdown(socket.SHUT_WR)
+        assert warmd.stream(client_side) == "REVISE"
+    captured = capfd.readouterr()
+    assert captured.out == ""
+    assert "preamble\na dependency changed\n" in captured.err
+    assert "connection reset before the restart reply ended" in captured.err
+
+
 def test_a_status_without_a_live_server_counts_as_no_daemon(state: Path, tmp_path: Path) -> None:
     """A daemon that crashed leaves its status file; the client waits for a new one."""
     repo = make_repo(tmp_path)

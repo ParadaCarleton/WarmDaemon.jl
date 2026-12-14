@@ -374,7 +374,14 @@ def stream(sock: socket.socket) -> int | str:
     except ConnectionResetError:  # a daemon that exits resets the connections it has not read
         return "GONE"
     if mark == REVISE_MARK:
-        print(f"warmd: {reader.read().decode(errors='replace').rstrip()}; restarting the daemon", file=sys.stderr, flush=True)
+        reason = bytearray()
+        try:
+            while chunk := reader.read1(65536):
+                reason.extend(chunk)
+        except ConnectionResetError:
+            reason.extend(b"\nconnection reset before the restart reply ended")
+        detail = reason.decode(errors="replace").strip() or "the daemon requested a cold restart"
+        print(f"warmd: {detail}; restarting the daemon", file=sys.stderr, flush=True)
         return "REVISE"
     held, line = b"", b""
     with contextlib.suppress(ConnectionResetError):  # a daemon that died mid-run sends no exit code, reported below
