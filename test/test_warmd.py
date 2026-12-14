@@ -462,13 +462,26 @@ def test_the_client_stops_a_daemon_with_old_launch_settings(state: Path, tmp_pat
 def test_the_client_restarts_a_daemon_without_an_image_once_the_trees_files_match_it(state: Path, tmp_path: Path) -> None:
     """Regression: a daemon that started on another branch's files served later jobs cold, on Julia's default image."""
     repo = make_repo(tmp_path)
-    install(state, stamp_for(repo))
+    folder = install(state, stamp_for(repo))
+    image = hashlib.sha1((folder / "stamp.toml").read_bytes()).hexdigest()
     requests: list[list[str]] = []
+
+    def publish_replacement() -> None:
+        deadline = time.monotonic() + 10
+        while not requests and time.monotonic() < deadline:
+            time.sleep(0.05)
+        if requests == [["STOP"]]:
+            write_status(state, repo_hash(repo), 6, pid=os.getppid(), image=image, julia_build=BUILD)
+
     with serve(state, 6, repo_hash(repo), requests):
         write_status(state, repo_hash(repo), 6, julia_build=BUILD)
-        done = client(state, repo, "test", OMP_NUM_THREADS="6")
-    assert done.returncode == 73 and "without this tree's system image" in done.stderr, done.stderr
-    assert requests == [["STOP"]]
+        replacing = threading.Thread(target=publish_replacement, daemon=True)
+        replacing.start()
+        done = client(state, repo, "test", OMP_NUM_THREADS="6", WARMD_WAIT_SECONDS="10")
+        replacing.join(timeout=10)
+    assert done.returncode == 0 and done.stdout == "hi\n", done.stderr
+    assert "without this tree's system image" in done.stderr
+    assert len(requests) == 2 and requests[0] == ["STOP"] and requests[1] != ["STOP"]
 
 
 @pytest.mark.parametrize("julia_build", ["1.13.5+0000000", ""])
