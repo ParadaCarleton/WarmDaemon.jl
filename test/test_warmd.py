@@ -854,13 +854,14 @@ def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: 
         (bins / stub).chmod(0o755)
     (home / ".local" / "bin").mkdir(parents=True)
     (home / ".local" / "bin" / "python3").symlink_to(sys.executable)
-    refused = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=30)
-    assert refused.returncode == 1 and "pass the daemon's thread count as THREADS" in refused.stderr
+    # Regression: a thread count given here and another in the box list made every job exit 78. The daemon counts them.
+    refused = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), "8"], env=env, capture_output=True, text=True, timeout=30)
+    assert refused.returncode == 64 and "usage: install.sh BOX REPO" in refused.stderr
     # The agent's PATH holds no Python 3.11 yet: install refuses before it copies anything.
     (home / ".local" / "bin" / "python3").unlink()
     (home / ".local" / "bin" / "python3").write_text("#!/bin/sh\nexit 1\n")
     (home / ".local" / "bin" / "python3").chmod(0o755)
-    old = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), "8"], env=env, capture_output=True, text=True, timeout=30)
+    old = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=30)
     assert old.returncode == 1 and "no python3 3.11 or later" in old.stderr and not (home / ".local" / "share" / "warmd").exists()
     (home / ".local" / "bin" / "python3").unlink()
     (home / ".local" / "bin" / "python3").symlink_to(sys.executable)
@@ -868,14 +869,14 @@ def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: 
     lock.parent.mkdir(parents=True)
     with open(lock, "w") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
-        busy = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), "8"], env=env, capture_output=True, text=True, timeout=30)
+        busy = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=30)
     assert busy.returncode == 1 and "a warmd client holds" in busy.stderr
-    subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), "8"], check=True, env=env, capture_output=True, timeout=30)
+    subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
     agent = plistlib.loads((home / "Library" / "LaunchAgents" / "dev.warmd.toy.plist").read_bytes())
     program = agent["ProgramArguments"][2]
     assert agent["Label"] == "dev.warmd.toy" and agent["KeepAlive"] is True and agent["ThrottleInterval"] == 20
     assert agent["Nice"] == 19
-    assert "WARMD_THREADS=8" in program and "WARMD_SUPERVISED=1" in program and "__" not in program
+    assert "WARMD_THREADS" not in program and "WARMD_SUPERVISED=1" in program and "__" not in program
     assert program.endswith('exec "$HOME/.local/share/warmd/bin/warmd" daemon toy')
     # Background scheduling throttled a busy daemon.
     assert agent.get("ProcessType", "Standard") == "Standard"

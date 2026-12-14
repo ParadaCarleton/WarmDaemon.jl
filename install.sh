@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# usage: install.sh BOX REPO [THREADS]   (BOX is an ssh host or localhost; REPO is a jj workspace with a warmd.toml;
-# THREADS is the daemon's thread count, which a Mac needs: it has no affinity to read it from)
+# usage: install.sh BOX REPO   (BOX is an ssh host or localhost; REPO is a jj workspace with a warmd.toml)
 # Needs bash 4's coproc on this machine.
 # Install warmd on BOX and restart the daemon of REPO there. Copies the tracked files of this checkout to
 # BOX:~/.local/share/warmd, and those of REPO to the daemon's tree, so the daemon never starts on a tree that lacks a
@@ -9,9 +8,9 @@
 # Refuses while a client holds the daemon's lock.
 # Refuses unless this checkout's files equal main's and main equals GitHub's, and prints the main commit it installs.
 set -euo pipefail
+[ $# -eq 2 ] || { echo "usage: install.sh BOX REPO" >&2; exit 64; }
 box=$1
 repo=$(cd "$2" && pwd)
-threads=${3:-}
 here=$(cd "$(dirname "$0")" && pwd)
 # Regression: a default workspace left on an old commit put that old warmd on every box. A stale local main is the same fault.
 # Each jj call refuses on failure: `set -e` ignores a failed `$(...)` inside `[ ]` or `echo` arguments.
@@ -39,7 +38,6 @@ agent_path='$HOME/.local/share/mise/shims:$HOME/.local/bin:$HOME/.juliaup/bin:/u
 # The agent finds python3 as the daemon's shebang does, by its PATH; the daemon needs tomllib (Python 3.11 or later).
 # Checked before install changes anything.
 ! $mac_box || run "PATH=\"$agent_path\" python3 -c 'import tomllib'" || refuse "$box has no python3 3.11 or later on the agent's PATH (uv python install, then link it in ~/.local/bin)"
-! $mac_box || [[ $threads =~ ^[1-9][0-9]*$ ]] || refuse "$box is a Mac: pass the daemon's thread count as THREADS (install.sh BOX REPO THREADS)"
 # Regression: a shell without the user bus read "offline" and started a loop outside the unit's memory cap.
 $unit_box || $mac_box || run 'test ! -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/private"' ||
     refuse "$box runs a systemd user manager this shell cannot reach; install from a shell with the user bus"
@@ -73,7 +71,6 @@ if $mac_box; then
     agent=$(<"$here/launchd/warmd.plist")
     agent=${agent//__NAME__/$name}
     agent=${agent//__PATH__/$agent_path}
-    agent=${agent//__THREADS__/$threads}
 
     label=dev.warmd.$name
     run "printf '%s\n' '$agent' > ~/Library/LaunchAgents/$label.plist && { launchctl bootout user/\$(id -u)/$label 2> /dev/null; launchctl bootstrap user/\$(id -u) ~/Library/LaunchAgents/$label.plist; }"
