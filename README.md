@@ -74,7 +74,7 @@ Run the commands from a boxrun job directory or a subdirectory of it. `bin/warmd
 - A run fails when Revise cannot apply an edit, or when it leaves an extension failed to load.
 - The gate queues each tracked file whose inode, mtime or size changed since the last gate stamped it. It stamps before Revise reads and does not wait for Revise's file watcher.
 - A change to a hashed Project or Manifest file installs in the running daemon.
-- A manifest that gives a loaded dependency another version or source restarts the daemon before the run.
+- A manifest that moves a loaded dependency to another release or path restarts the daemon before the run.
 - Edits to your own source files reload in the running daemon.
 - The daemon restarts after a change to `warmd.toml`.
 - A new installed warmd or system image applies when the daemon next starts.
