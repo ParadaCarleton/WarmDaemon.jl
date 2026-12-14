@@ -351,10 +351,23 @@ def test_a_failed_daemon_start_fails_the_waiting_client_at_once(state: Path, tmp
     assert time.monotonic() - started < 30
 
 
-def test_a_client_of_an_unsupervised_daemon_fails_instead_of_waiting(state: Path, tmp_path: Path) -> None:
-    """Regression: `warmd test` on a box that never installed the daemon waited two hours and held the box."""
-    done = client(state, make_repo(tmp_path), "run", SCRIPT, WARMD_WAIT_SECONDS="60", WARMD_SUPERVISOR_SECONDS="3")
-    assert done.returncode == 69 and "Check its supervisor or install it with install.sh BOX REPO" in done.stderr, done.stderr
+def test_a_client_without_a_daemon_stops_waiting(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    elapsed = 0
+
+    def advance(seconds: int) -> None:
+        nonlocal elapsed
+        elapsed += seconds
+
+    monkeypatch.setattr(warmd, "time", SimpleNamespace(monotonic=lambda: elapsed, time=time.time, sleep=advance))
+    monkeypatch.setattr(warmd, "STATE", state)
+    monkeypatch.setattr(warmd, "WAIT_SECONDS", 7200)
+    monkeypatch.chdir(make_repo(tmp_path))
+
+    with pytest.raises(SystemExit) as stopped:
+        warmd.main(["run", SCRIPT])
+    assert stopped.value.code == 69
+    assert elapsed == 90
+    assert "Check its supervisor or install it with install.sh BOX REPO" in capsys.readouterr().err
     assert not (state / "toy" / "daemon.lock").exists()
 
 
@@ -379,7 +392,6 @@ def test_a_start_fault_takes_priority_over_the_daemon_absence_timeout(state: Pat
 
     monkeypatch.setattr(warmd, "time", SimpleNamespace(monotonic=lambda: elapsed, time=time.time, sleep=after_start_failure))
     monkeypatch.setattr(warmd, "WAIT_SECONDS", 100)
-    monkeypatch.setattr(warmd, "SUPERVISOR_SECONDS", 90)
     with pytest.raises(SystemExit) as stopped:
         warmd.wait_for_daemon(home, "unused")
     assert stopped.value.code == 79

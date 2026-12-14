@@ -36,8 +36,7 @@ CODE = Path(__file__).resolve().parent.parent
 STATE = Path(os.environ.get("WARMD_STATE", Path.home() / ".local" / "state" / "warmd"))
 CONFIG_FILE, COPIED_LIST = "warmd.toml", ".boxrun-files"
 WAIT_SECONDS = int(os.environ.get("WARMD_WAIT_SECONDS", 7200))
-# A supervisor starts a stopped daemon again after 20 s; a longer gap means none does.
-SUPERVISOR_SECONDS = int(os.environ.get("WARMD_SUPERVISOR_SECONDS", 90))
+DAEMON_ABSENCE_SECONDS = 90
 SKIPPED_ENV = {"JULIA_LOAD_PATH", "JULIA_PROJECT", "JULIA_DEPOT_PATH", "PWD", "OLDPWD", "_", "SHLVL"}
 # Reply marks; src/request.jl defines the same.
 ACK_MARK, REVISE_MARK = b"\x1eWARMD-ACK\n", b"\x1eWARMD-REVISE\n"
@@ -242,8 +241,8 @@ def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> S
             die(f"the daemon failed to start (its restart repeats this until fixed): {fault}", 79)
         if found or daemon_alive(home):
             alive_at = time.monotonic()
-        elif time.monotonic() - alive_at > SUPERVISOR_SECONDS:
-            die(f"no running daemon {home.root.name} observed in {SUPERVISOR_SECONDS} s. "
+        elif time.monotonic() - alive_at >= DAEMON_ABSENCE_SECONDS:
+            die(f"no running daemon {home.root.name} observed in {DAEMON_ABSENCE_SECONDS} s. "
                 "Check its supervisor or install it with install.sh BOX REPO.", 69)
         if time.monotonic() - announced > 60:
             announced = time.monotonic()
