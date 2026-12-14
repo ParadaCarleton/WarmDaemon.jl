@@ -1092,8 +1092,6 @@ def test_install_without_systemd_ends_a_loop_that_lost_its_flock(tmp_path: Path)
         install_and_wait(1)
         (flock,) = subprocess.run(["pgrep", "-f", flock_command], capture_output=True, text=True, check=True).stdout.split()
         orphan_group = os.getpgid(int(flock))
-        daemon = int(starts.read_text().split()[2])
-        (lock.parent / "status").write_text(f"pid = {daemon}\n")
         os.kill(int(flock), signal.SIGKILL)
         install_and_wait(2)
         first, second = [int(line.split()[2]) for line in starts.read_text().splitlines()]
@@ -1109,53 +1107,18 @@ def test_install_without_systemd_ends_a_loop_that_lost_its_flock(tmp_path: Path)
                 os.killpg(group, signal.SIGKILL)
 
 
-def test_install_fails_when_the_old_daemon_survives_the_restart(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("systemd", "held_lock"), [("running", "daemon.lock"), ("offline", "daemon.lock"), ("offline", "loop.lock")])
+def test_install_starts_no_daemon_while_an_old_one_holds_its_lock(tmp_path: Path, systemd: str, held_lock: str) -> None:
     """A daemon the installer cannot end keeps serving old code, so install must not report success."""
-    code, repo, env = install_fixture(tmp_path, systemd="offline")
-    (code / "bin" / "warmd").write_text("#!/bin/sh\nexec sleep 600\n")
-    status = Path(env["HOME"]) / ".local" / "state" / "warmd" / "toy" / "status"
-    status.parent.mkdir(parents=True)
-    survivor = subprocess.Popen(["sleep", "600"], start_new_session=True)
-    try:
-        status.write_text(f"pid = {survivor.pid}\n")
+    code, repo, env = install_fixture(tmp_path, systemd=systemd)
+    state = Path(env["HOME"]) / ".local" / "state" / "warmd" / "toy"
+    state.mkdir(parents=True)
+    with open(state / held_lock, "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
         done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=60)
-        assert done.returncode == 1 and f"daemon {survivor.pid} on localhost still runs the old warmd" in done.stderr, done.stderr
-    finally:
-        survivor.kill()
-        survivor.wait()
-        for found in subprocess.run(["pgrep", "-f", str(status.parent / "loop.lock")], capture_output=True, text=True).stdout.split():
-            with suppress(ProcessLookupError):
-                os.killpg(os.getpgid(int(found)), signal.SIGKILL)
-
-
-@pytest.mark.parametrize("status_text", [None, 'pid = "1"\n', "pid = -1\n", "pid = true\n", "pid =\n"])
-def test_install_reports_unreadable_or_invalid_status(tmp_path: Path, status_text: str | None) -> None:
-    code, repo, env = install_fixture(tmp_path)
-    status = Path(env["HOME"]) / ".local/state/warmd/toy/status"
-    status.parent.mkdir(parents=True)
-    if status_text is None:
-        status.mkdir()
-    else:
-        status.write_text(status_text)
-    done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=30)
-    assert done.returncode == 1 and "could not read the previous daemon status" in done.stderr
+    assert done.returncode == 1 and "still holds" in done.stderr, done.stderr
     assert not (tmp_path / "at_restart").exists()
-
-
-@pytest.mark.skipif(sys.platform != "linux", reason="checks Linux process state")
-def test_install_succeeds_after_the_old_daemon_exited_before_reaping(tmp_path: Path) -> None:
-    code, repo, env = install_fixture(tmp_path)
-    status = Path(env["HOME"]) / ".local/state/warmd/toy/status"
-    status.parent.mkdir(parents=True)
-    exited = subprocess.Popen(["true"])
-    try:
-        os.waitid(os.P_PID, exited.pid, os.WEXITED | os.WNOWAIT)
-        status.write_text(f"pid = {exited.pid}\n")
-        done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=30)
-        assert done.returncode == 0, done.stderr
-        assert (tmp_path / "at_restart").exists()
-    finally:
-        exited.wait()
+    assert not subprocess.run(["pgrep", "-f", str(state / "loop.lock")], capture_output=True, text=True).stdout
 
 
 # The restart loop that install.sh starts on a box without systemd, with a 1 s pause.

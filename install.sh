@@ -100,63 +100,46 @@ trap '[ -z "${HOLDER_PID:-}" ] || kill "$HOLDER_PID" 2>/dev/null || true' EXIT
 read -r held <&"${HOLDER[0]}" || true
 [ "${held:-}" = held ] || [ "${held:-}" != busy ] || { echo "install: a warmd client holds ~/$state/lock; rerun install after its job" >&2; exit 1; }
 [ "${held:-}" = held ] || { echo "install: the lock holder on $box failed; its error is above" >&2; exit 1; }
-status_python=python3
-$mac_box && status_python="PATH=\"$agent_path\" python3"
-serving=$(run "$status_python - \"\$HOME/$state/status\" <<'PY'
-import sys
-import tomllib
-from pathlib import Path
-
-status = Path(sys.argv[1])
-try:
-    with status.open('rb') as stream:
-        pid = tomllib.load(stream).get('pid')
-except FileNotFoundError:
-    sys.exit(0)
-if type(pid) is not int or pid <= 0:
-    sys.exit(f'{status} needs a positive integer pid')
-print(pid)
-PY") || refuse "could not read the previous daemon status on $box"
+# A daemon holds daemon.lock for its life, so a free lock proves that each old daemon has exited, even one that never
+# served. A daemon that survives keeps its old code, and clients keep using it. A restart loop holds loop.lock, and a
+# new loop beside it exits at once.
+free_lock="python3 -c 'import fcntl, os, sys, time
+lock = open(os.path.expanduser(sys.argv[1]), \"a\")
+for _ in range(100):
+    try:
+        sys.exit(fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB))
+    except BlockingIOError:
+        time.sleep(0.1)
+sys.exit(1)'"
+$mac_box && free_lock="PATH=\"$agent_path\" $free_lock"
+wait_free() {  # LOCK: a lock file of this daemon
+    run "$free_lock ~/$state/$1" || refuse "an old daemon or its loop on $box still holds ~/$state/$1; end it, then rerun install"
+}
 # A fresh copy, swapped in whole: a file deleted here leaves no stale copy in the code hash.
 (cd "$here" && jj file list) | rsync -a --files-from=- "$here/" "$(target $code.new)"
 run "rm -rf ~/$code.old && { [ ! -e ~/$code ] || mv ~/$code ~/$code.old; } && mv ~/$code.new ~/$code && rm -rf ~/$code.old && chmod +x ~/$code/bin/warmd && ln -sf ~/$code/bin/warmd ~/.local/bin/warmd"
 (cd "$repo" && jj file list) | rsync -a --files-from=- "$repo/" "$(target "$state/tree")"
-if ! $mac_box; then
-    run "$end_loops" || refuse "could not retire earlier warmd loops for $name on $box"
-fi
 if $mac_box; then
     agent=$(<"$here/launchd/warmd.plist")
     agent=${agent//__NAME__/$name}
     agent=${agent//__PATH__/$agent_path}
 
     label=dev.warmd.$name
-    run "printf '%s\n' '$agent' > ~/Library/LaunchAgents/$label.plist && { launchctl bootout user/\$(id -u)/$label 2> /dev/null; launchctl bootstrap user/\$(id -u) ~/Library/LaunchAgents/$label.plist; }"
-elif $unit_box; then
-    unit=$(cat "$here/systemd/warmd@.service")
-    run "printf '%s\n' '$unit' > ~/.config/systemd/user/warmd@.service && systemctl --user daemon-reload && systemctl --user enable warmd@$name && systemctl --user restart warmd@$name"
+    run "printf '%s\n' '$agent' > ~/Library/LaunchAgents/$label.plist && { launchctl bootout user/\$(id -u)/$label 2> /dev/null; true; }"
+    wait_free daemon.lock
+    run "launchctl bootstrap user/\$(id -u) ~/Library/LaunchAgents/$label.plist"
 else
-    # setsid makes flock lead the loop's process group, so one kill ends it, its daemon start and the server.
-    run "sleep 2; setsid nohup flock -n ~/$state/loop.lock sh -c '$loop_command' > ~/$state/loop.log 2>&1 < /dev/null &"
-fi
-# A daemon keeps the code it started with, and clients keep using it: an install that leaves it running changed nothing.
-if [ -n "$serving" ]; then
-    run "$status_python - '$serving' <<'PY'
-import os
-import sys
-import time
-from pathlib import Path
-
-pid = int(sys.argv[1])
-stat = Path(f'/proc/{pid}/stat')
-deadline = time.monotonic() + 10
-while time.monotonic() < deadline:
-    try:
-        os.kill(pid, 0)
-        if sys.platform == 'linux' and stat.read_bytes().rsplit(b')', 1)[1].split()[0] == b'Z':
-            sys.exit(0)
-    except (FileNotFoundError, ProcessLookupError):
-        sys.exit(0)
-    time.sleep(0.2)
-sys.exit(1)
-PY" || refuse "daemon $serving on $box still runs the old warmd; end it and its supervisor, then rerun install"
+    if $unit_box; then
+        unit=$(cat "$here/systemd/warmd@.service")
+        run "printf '%s\n' '$unit' > ~/.config/systemd/user/warmd@.service && systemctl --user daemon-reload && systemctl --user stop warmd@$name"
+    fi
+    run "$end_loops" || refuse "could not retire earlier warmd loops for $name on $box"
+    wait_free daemon.lock
+    if $unit_box; then
+        run "systemctl --user enable warmd@$name && systemctl --user restart warmd@$name"
+    else
+        wait_free loop.lock
+        # setsid makes flock lead the loop's process group, so one kill ends it, its daemon start and the server.
+        run "setsid nohup flock -n ~/$state/loop.lock sh -c '$loop_command' > ~/$state/loop.log 2>&1 < /dev/null &"
+    fi
 fi
