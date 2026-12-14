@@ -418,6 +418,14 @@ script_codes = [run_script("using Test\n@testset \"$name\" begin\n$body\nend\n")
     @test occursin("WARMD-SUITE FAILED: the run recorded no test", last(script_codes[3]))
 end
 
+@testset "a script suite refuses GPU-only selection before running its script" begin
+    entry = joinpath(mktempdir(), "runtests.jl")
+    marker = joinpath(dirname(entry), "ran")
+    write(entry, "write($(repr(marker)), \"ran\")\n")
+    @test W.run_tests(W.ScriptSuite(entry), ["--gpu-only"], Module(:GpuOnlyScript)) == 64
+    @test !isfile(marker)
+end
+
 @testset "suite files are absolute paths in the tree, so a run in the job directory finds them" begin
     mkpath(joinpath(TREE, "sub"))
     foreach(name -> write(joinpath(TREE, "sub", name), ""), ("x_tests.jl", "s_testsetup.jl", "notes.jl"))

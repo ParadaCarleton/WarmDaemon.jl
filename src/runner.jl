@@ -456,10 +456,15 @@ function run_with_cpu_floor(run_once::Run, floor::Union{Nothing, Real})::Int whe
 end
 
 """
-Run `suite.entry` in `script_module` with the test files `names` as its `ARGS`, inside one outer testset, and return the
-exit code. A run whose testsets record no test fails.
+Run `suite.entry` in `script_module` inside one outer testset.
+Reject GPU-only selection before running the script.
+Return a failed exit code when the testsets record no test.
 """
-function run_tests(suite::ScriptSuite, names::Vector{String}, script_module::Module)::Int
+function run_tests(suite::ScriptSuite, names::AbstractVector{<:AbstractString}, script_module::Module)::Int
+    if GPU_ONLY in names
+        println(stderr, "warmd: --gpu-only requires test.mode = \"testitems\"")
+        return 64
+    end
     Core.eval(Base, :(PROGRAM_FILE = $(suite.entry)))
     results = try
         Test.@testset "$(SETTINGS[].package_name)" begin
