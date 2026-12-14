@@ -224,10 +224,6 @@ def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> S
     deadline, announced, since = time.monotonic() + WAIT_SECONDS, time.monotonic(), time.time()
     alive_at = time.monotonic()
     while time.monotonic() < deadline:
-        if daemon_alive(home):
-            alive_at = time.monotonic()
-        elif time.monotonic() - alive_at > SUPERVISOR_SECONDS:
-            die(f"no daemon {home.root.name} has run here for {SUPERVISOR_SECONDS} s, so nothing supervises it: run warmd's install.sh BOX REPO", 78)
         found = read_status(home)
         if found and found.pid != not_pid:
             if found.hash == want_hash:
@@ -242,6 +238,10 @@ def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> S
             not_pid = found.pid
         if not found and (fault := start_fault(home, since)):
             die(f"the daemon failed to start (its restart repeats this until fixed): {fault}", 79)
+        if found or daemon_alive(home):
+            alive_at = time.monotonic()
+        elif time.monotonic() - alive_at > SUPERVISOR_SECONDS:
+            die(f"no daemon {home.root.name} has run here for {SUPERVISOR_SECONDS} s, so nothing supervises it: run warmd's install.sh BOX REPO", 78)
         if time.monotonic() - announced > 60:
             announced = time.monotonic()
             print("warmd: waiting for the daemon to start", file=sys.stderr, flush=True)

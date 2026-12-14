@@ -22,6 +22,7 @@ import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from hypothesis import given, settings, strategies as st
@@ -354,6 +355,24 @@ def test_a_client_of_an_unsupervised_daemon_fails_instead_of_waiting(state: Path
     """Regression: `warmd test` on a box that never installed the daemon waited two hours and held the box."""
     done = client(state, make_repo(tmp_path), "run", SCRIPT, WARMD_WAIT_SECONDS="60", WARMD_SUPERVISOR_SECONDS="3")
     assert done.returncode == 78 and "install.sh BOX REPO" in done.stderr, done.stderr
+
+
+def test_a_start_fault_takes_priority_over_the_daemon_absence_timeout(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = warmd.Home(state / "toy")
+    home.root.mkdir()
+    elapsed = 0.0
+
+    def after_start_failure(_seconds: float) -> None:
+        nonlocal elapsed
+        elapsed = 91.0
+        home.fault.write_text(f"started {time.time()}\nwarmd daemon: bad thread count\n")
+
+    monkeypatch.setattr(warmd, "time", SimpleNamespace(monotonic=lambda: elapsed, time=time.time, sleep=after_start_failure))
+    monkeypatch.setattr(warmd, "WAIT_SECONDS", 100)
+    monkeypatch.setattr(warmd, "SUPERVISOR_SECONDS", 90)
+    with pytest.raises(SystemExit) as stopped:
+        warmd.wait_for_daemon(home, "unused")
+    assert stopped.value.code == 79
 
 
 def test_a_fault_from_before_the_client_waits_does_not_fail_it(state: Path, tmp_path: Path) -> None:
