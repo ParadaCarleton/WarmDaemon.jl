@@ -189,8 +189,8 @@ end
     loaded = Base.PkgId(W.TOML)
     unloaded = Base.PkgId(Base.UUID(rand(UInt128)), "Absent")
     manifest = tempname()
-    entry(id, line) = "[[deps.$(id.name)]]\n$line\nuuid = \"$(id.uuid)\"\n"
-    write_manifest(pairs...) = write(manifest, "manifest_format = \"2.0\"\n" * join((entry(id, line) for (id, line) in pairs)))
+    entry(id::Base.PkgId, line::String)::String = "[[deps.$(id.name)]]\n$line\nuuid = \"$(id.uuid)\"\n"
+    write_manifest(pairs::Pair{Base.PkgId, String}...)::Int = write(manifest, "manifest_format = \"2.0\"\n" * join((entry(id, line) for (id, line) in pairs)))
     write_manifest(loaded => "git-tree-sha1 = \"a\"", unloaded => "path = \"one\"")
     installed = W.package_sources(manifest)
     @test W.dependency_problem(installed, manifest) === nothing
@@ -199,6 +199,9 @@ end
     write_manifest(loaded => "git-tree-sha1 = \"b\"")
     @test W.dependency_problem(installed, manifest) == "loaded dependencies changed: TOML"
     write_manifest(loaded => "path = \"dev\"")
+    @test W.dependency_problem(installed, manifest) == "loaded dependencies changed: TOML"
+    write_manifest()
+    @test isempty(W.package_sources(manifest))
     @test W.dependency_problem(installed, manifest) == "loaded dependencies changed: TOML"
 end
 

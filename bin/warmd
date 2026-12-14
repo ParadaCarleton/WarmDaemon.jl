@@ -10,7 +10,8 @@
 Call `run`, `test` and `stop` from a boxrun job directory that holds a warmd.toml, or from a subdirectory of it (the job
 directory is the nearest one up that holds `.boxrun-files`; a run keeps the subdirectory as its working directory). The client copies
 the files that `.boxrun-files` lists into the daemon's tree and streams the run's output. A running daemon installs
-changed Project and Manifest files itself, and restarts when a loaded dependency changed. Runs and suites work in the job directory, so a relative output path lands there;
+changed Project and Manifest files itself. It restarts when a loaded dependency changed.
+Runs and suites work in the job directory, so a relative output path lands there;
 scripts and test files load from the daemon's tree. The first run after a start precompiles and loads the tree, then compiles
 what it calls; later runs reuse it. A start runs on the system image in STATE/NAME/image (sysimage.so, stamp.toml) when
 its stamp names the tree's files as they are and the daemon's Julia build; README.md says how a repository installs one.
@@ -520,6 +521,8 @@ open(ENV["WARMD_SYNC_LOCK"], "a") do lock
     ccall(:flock, Cint, (Cint, Cint), reinterpret(Cint, fd(lock)), Cint(2)) == 0 || error("flock failed: $(Libc.strerror())")
     Pkg.activate(ENV["WARMD_PROJECT"]; io = devnull); Pkg.instantiate(; allow_autoprecomp = false, workspace = true)
     @eval using WarmDaemon
+    # warmd's own dependencies are loaded now, from this manifest: the first run compares against it.
+    @eval WarmDaemon.record_environment!(ENV["WARMD_TREE"])
 end
 WarmDaemon.serve()"""
 
