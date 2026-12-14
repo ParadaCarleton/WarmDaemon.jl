@@ -62,6 +62,10 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 
 Run the commands from a boxrun job directory or a subdirectory of it. `bin/warmd` lists the commands and exit codes.
 
+For a `testitems` suite, run `warmd test --gpu-only` to select items with imports from `gpu_packages`.
+The selection checks imports in item bodies and their setups.
+Pass `--gpus 1` to Boxrun for GPU jobs.
+
 ## Restarts
 
 - A start installs the tree's packages, loads warmd and serves. It loads no package of the tree: hq owns every box's CPUs, so the daemon works only while a client waits.

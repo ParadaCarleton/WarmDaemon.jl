@@ -201,10 +201,28 @@ end
 """Every symbol in `node`."""
 symbols_in(node::Any)::Vector{Symbol} = node isa Symbol ? [node] : node isa QuoteNode ? symbols_in(node.value) : node isa Expr ? reduce(vcat, symbols_in.(node.args); init = Symbol[]) : Symbol[]
 
+"""Return the absolute package name in an import path, or `nothing` for a relative path."""
+function import_root(path::Any)::Union{Nothing, Symbol}
+    path isa Symbol && return path === :. ? nothing : path
+    path isa Expr && !isempty(path.args) || return nothing
+    if path.head in (:(:), :as)
+        return import_root(first(path.args))
+    end
+    path.head === :. || return nothing
+    root = first(path.args)
+    return root isa Symbol && root !== :. ? root : nothing
+end
+
 """Check for GPU package imports in the item and its setups."""
 function needs_gpu(item::Item, setups::AbstractDict{Symbol, <:Expr}, gpu_packages::AbstractSet{Symbol})::Bool
     isempty(gpu_packages) && return false
-    loads(node::Any)::Bool = node isa Expr && (node.head in (:using, :import) ? any(in(gpu_packages), symbols_in(node)) : any(loads, node.args))
+    function loads(node::Any)::Bool
+        node isa Expr || return false
+        if node.head in (:using, :import)
+            return any(path -> import_root(path) in gpu_packages, node.args)
+        end
+        return any(loads, node.args)
+    end
     return loads(item.body) || any(name -> loads(get(setups, name, nothing)), item.setups)
 end
 
@@ -325,30 +343,38 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
     return (; ended = ended[], item_seconds)
 end
 
+"""Select all test items, only CPU items, or only GPU items."""
+@enum ItemSelection AllItems CpuItems GpuItems
+
 """
 Build all items in `files` before they run to hold the world age steady during concurrent execution.
 Run shared CPU items in order of longest previous duration first.
 Run shared GPU items in a serial lane on one thread.
 Run alone items in series after the shared items, with CPU items first.
-Set `gpu_items = false` to omit GPU items.
+Use `selection` to run all items, CPU items, or GPU items.
 Fail when all selected items skip and report their skip reasons.
 Print the suite summary and return its pass status, CPU use, and warmth.
 Measure CPU use and warmth through the end of the shared CPU items.
 Return `nothing` for CPU use when no shared CPU item ran.
 Mark a measured run cold when compile time exceeds both `COLD_COMPILE_SECONDS` and `COLD_COMPILE_SHARE` of measured item time.
 """
-function run_suite(files::AbstractVector{<:AbstractString}; setup_files::AbstractVector{<:AbstractString}, gpu_packages::AbstractVector{<:AbstractString}, gpu_items::Bool)::@NamedTuple{passed::Bool, cpu_use::Union{Nothing, Float64}, warm::Bool}
+function run_suite(files::AbstractVector{<:AbstractString}; setup_files::AbstractVector{<:AbstractString},
+                   gpu_packages::AbstractVector{<:AbstractString}, selection::ItemSelection)::@NamedTuple{passed::Bool, cpu_use::Union{Nothing, Float64}, warm::Bool}
     # Measure from discovery on: the serial build counts against the CPU-use gate.
     Base.cumulative_compile_timing(true)
     compile_start, wall_start, cpu_start = Base.cumulative_compile_time_ns()[1], time(), process_cpu_seconds()
     found, _ = discover(files)
-    isempty(found) && error("no @testitem in $(join(files, ", "))")
-    _, setups = discover(setup_files)
+    isempty(found) && selection !== GpuItems && error("no @testitem in $(join(files, ", "))")
+    _, setups = discover(union(setup_files, files))
     gpu_names = Set(Symbol.(gpu_packages))
     gpu_required = IdDict(item => needs_gpu(item, setups, gpu_names) for item in found)
     on_gpu(item::Item)::Bool = gpu_required[item]
-    items = gpu_items ? found : filter(!on_gpu, found)
-    isempty(items) && error("every @testitem in $(join(files, ", ")) loads a GPU package, and this run leaves GPU items out")
+    items = selection === AllItems ? found : filter(item -> on_gpu(item) == (selection === GpuItems), found)
+    if isempty(items)
+        selection === GpuItems || error("every @testitem in $(join(files, ", ")) loads a GPU package, and this run leaves GPU items out")
+        println("WARMD-SUITE FAILED: no @testitem in $(join(files, ", ")) loads a GPU package")
+        return (; passed = false, cpu_use = nothing, warm = false)
+    end
     sort!(items; by = item -> -get(DURATIONS, item.name, Inf))
     prepared = [prepare(item, setups) for item in items]
     reasons = ["skip = $(each.item.skip)" for each in prepared if each.skipped]
@@ -411,28 +437,36 @@ function suite_files(suite::ItemSuite)::NamedTuple
     return (; test_files, setup_files)
 end
 
+"""The `warmd test` option for GPU items."""
+const GPU_ONLY = "--gpu-only"
+
 """
-Run the whole suite or the test files `names` relative to the tree root.
+Run the named test files relative to the tree root, or the whole suite when `args` names no files.
+When `args` contains `GPU_ONLY`, run the GPU items once.
+Skip the CPU-use floor for GPU-only requests.
 Rerun CPU items when a whole suite has a `cpu_use_floor` and its first measurement is cold.
 Warn when the warm measurement falls below the floor or both measurements are cold.
 Return a failed exit code when either run fails.
 """
-function run_tests(suite::ItemSuite, names::AbstractVector{<:AbstractString}, ::Module)::Int
+function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::Module)::Int
+    gpu_only = GPU_ONLY in args
+    names = gpu_only ? filter(!=(GPU_ONLY), args) : args
     (; test_files, setup_files) = suite_files(suite)
     files = isempty(names) ? test_files : joinpath.(SETTINGS[].tree, names)
-    run_once(gpu_items::Bool) = run_suite(files; setup_files, SETTINGS[].gpu_packages, gpu_items)
+    run_once(selection::ItemSelection) = run_suite(files; setup_files, SETTINGS[].gpu_packages, selection)
+    gpu_only && return run_once(GpuItems).passed ? 0 : 1
     return run_with_cpu_floor(run_once, isempty(names) ? suite.cpu_use_floor : nothing)
 end
 
 """Run the suite and report advisory CPU use when `floor` is set. Return the exit code."""
 function run_with_cpu_floor(run_once::Run, floor::Union{Nothing, Real})::Int where {Run}
-    first_run = run_once(true)
+    first_run = run_once(AllItems)
     (isnothing(floor) || isnothing(first_run.cpu_use)) && return first_run.passed ? 0 : 1
     if first_run.warm
         measured_run = first_run
     else
         println("WARMD-RERUN the first run compiled cold; rerunning CPU items to measure warm CPU use")
-        measured_run = run_once(false)
+        measured_run = run_once(CpuItems)
     end
     if isnothing(measured_run.cpu_use)
         return first_run.passed && measured_run.passed ? 0 : 1
@@ -447,10 +481,15 @@ function run_with_cpu_floor(run_once::Run, floor::Union{Nothing, Real})::Int whe
 end
 
 """
-Run `suite.entry` in `script_module` with the test files `names` as its `ARGS`, inside one outer testset, and return the
-exit code. A run whose testsets record no test fails.
+Run `suite.entry` in `script_module` inside one outer testset.
+Reject GPU-only selection before running the script.
+Return a failed exit code when the testsets record no test.
 """
-function run_tests(suite::ScriptSuite, names::Vector{String}, script_module::Module)::Int
+function run_tests(suite::ScriptSuite, names::AbstractVector{<:AbstractString}, script_module::Module)::Int
+    if GPU_ONLY in names
+        println(stderr, "warmd: --gpu-only requires test.mode = \"testitems\"")
+        return 64
+    end
     Core.eval(Base, :(PROGRAM_FILE = $(suite.entry)))
     results = try
         Test.@testset "$(SETTINGS[].package_name)" begin

@@ -13,7 +13,7 @@ end
 """Write `source` to `path`, then run its items with `run_suite`; return the outcome and the output."""
 function run_items(source::String; path::String = joinpath(mktempdir(), "items_tests.jl"), gpu_packages::Vector{String} = String[])
     write(path, source)
-    return captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, gpu_items = true))
+    return captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.AllItems))
 end
 
 """A setup whose `meet(count)` waits up to 30 s until `count` items arrived; `tag` makes a fresh module with a zero count."""
@@ -153,7 +153,7 @@ end
 end
 
 @testset "a warm suite under the CPU-use floor warns and passes" begin
-    run_once(gpu_items::Bool) = (; passed = gpu_items, cpu_use = 0.25, warm = true)
+    run_once(selection::W.ItemSelection) = (; passed = selection === W.AllItems, cpu_use = 0.25, warm = true)
     advised_code, advised_output = captured(() -> W.run_with_cpu_floor(run_once, 0.5))
     @test advised_code == 0
     @test occursin("WARMD-CPU WARNING: use under", advised_output)
@@ -200,14 +200,14 @@ end
 end
 
 @testset "a whole suite that compiles cold twice warns and passes" begin
-    runs = Bool[]
-    function run_cold(gpu_items::Bool)::@NamedTuple{passed::Bool, cpu_use::Float64, warm::Bool}
-        push!(runs, gpu_items)
+    runs = W.ItemSelection[]
+    function run_cold(selection::W.ItemSelection)::@NamedTuple{passed::Bool, cpu_use::Float64, warm::Bool}
+        push!(runs, selection)
         return (; passed = true, cpu_use = 0.1, warm = false)
     end
     code, printed = captured(() -> W.run_with_cpu_floor(run_cold, 0.5))
     @test code == 0
-    @test runs == [true, false]
+    @test runs == [W.AllItems, W.CpuItems]
     @test occursin("WARMD-CPU WARNING: the rerun compiled cold too", printed)
     @test !occursin("WARMD-CPU passed", printed)
 end
@@ -322,7 +322,65 @@ end
 @testset "a run that leaves GPU items out refuses a file of GPU items only" begin
     path = joinpath(mktempdir(), "gpu_only_tests.jl")
     write(path, "@testitem \"on the GPU only\" begin\n    using LinearAlgebra: LinearAlgebra\nend\n")
-    @test_throws "leaves GPU items out" W.run_suite([path]; setup_files = [path], gpu_packages = ["LinearAlgebra"], gpu_items = false)
+    @test_throws "leaves GPU items out" W.run_suite([path]; setup_files = [path], gpu_packages = ["LinearAlgebra"], selection = W.CpuItems)
+end
+
+@testset "a GPU-only run takes the GPU items and leaves the others" begin
+    path = joinpath(TREE, "gpu_only_run_tests.jl")
+    write(path, """
+    @testitem "CPU item that fails" begin
+        import Test as LinearAlgebra
+        @test false
+    end
+    @testitem "GPU item" begin
+        using LinearAlgebra: LinearAlgebra
+        @test true
+    end
+    """)
+    gpu_packages = ["LinearAlgebra"]
+    outcome, printed = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.GpuItems))
+    @test outcome.passed && isnothing(outcome.cpu_use)
+    @test occursin("1 on the GPU", printed)
+    cpu_path = joinpath(TREE, "cpu_only_run_tests.jl")
+    write(cpu_path, "@testitem \"CPU item\" begin\n    @test true\nend\n")
+    empty_path = joinpath(TREE, "empty_gpu_selection_tests.jl")
+    write(empty_path, "# No test items.\n")
+    for path in (cpu_path, empty_path)
+        outcome, printed = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.GpuItems))
+        @test !outcome.passed && isnothing(outcome.cpu_use)
+        @test occursin("loads a GPU package", printed)
+        code, printed = captured(() -> W.run_tests(W.SETTINGS[].suite, ["--gpu-only", basename(path)], Module(:GpuOnly)))
+        @test code == 1 && occursin("loads a GPU package", printed)
+    end
+end
+
+@testset "GPU classification uses the root package in each import" begin
+    cases = ["using LinearAlgebra: norm" => true, "using Test, LinearAlgebra" => true,
+             "import LinearAlgebra.Submodule as Other" => true, "using Test: LinearAlgebra" => false,
+             "import Test.LinearAlgebra" => false, "using .LinearAlgebra" => false]
+    for (statement, expected) in cases
+        item = W.Item("import", "", Symbol[], Symbol[], false, Meta.parse(statement))
+        @test W.needs_gpu(item, Dict{Symbol, Expr}(), Set([:LinearAlgebra])) == expected
+    end
+end
+
+@testset "GPU-only selection sees setups in explicitly named files" begin
+    suite_dir = mktempdir(TREE)
+    path = joinpath(mktempdir(TREE), "outside_tests.jl")
+    write(path, """
+    @testsetup module OutsideGpuSetup
+        using LinearAlgebra
+    end
+    @testitem "GPU item with a local setup" setup = [OutsideGpuSetup] begin
+        @test true
+    end
+    """)
+    suite = W.ItemSuite(suite_dir, ["_tests.jl"], ["_testsetup.jl"], nothing)
+    code, printed = with_gpu_packages(["LinearAlgebra"]) do
+        captured(() -> W.run_tests(suite, ["--gpu-only", relpath(path, TREE)], Module(:GpuOnlyOutsideSuite)))
+    end
+    @test code == 0
+    @test occursin("1 on the GPU", printed)
 end
 
 @testset "the runner accepts views of file names and GPU package names" begin
@@ -330,7 +388,7 @@ end
     write(path, "@testitem \"CPU item with view inputs\" begin\n    @test true\nend\n")
     files = view([SubString(path, firstindex(path), lastindex(path))], :)
     gpu_packages = view(["LinearAlgebra"], :)
-    outcome, _ = captured(() -> W.run_suite(files; setup_files = files, gpu_packages, gpu_items = true))
+    outcome, _ = captured(() -> W.run_suite(files; setup_files = files, gpu_packages, selection = W.AllItems))
     @test outcome.passed
     names = view([basename(path)], :)
     code, _ = captured(() -> W.run_tests(W.SETTINGS[].suite, names, Module(:ViewInputs)))
@@ -403,6 +461,14 @@ script_codes = [run_script("using Test\n@testset \"$name\" begin\n$body\nend\n")
 @testset "a script suite exits by its tests" begin
     @test first.(script_codes) == [0, 1, 1]
     @test occursin("WARMD-SUITE FAILED: the run recorded no test", last(script_codes[3]))
+end
+
+@testset "a script suite refuses GPU-only selection before running its script" begin
+    entry = joinpath(mktempdir(), "runtests.jl")
+    marker = joinpath(dirname(entry), "ran")
+    write(entry, "write($(repr(marker)), \"ran\")\n")
+    @test W.run_tests(W.ScriptSuite(entry), ["--gpu-only"], Module(:GpuOnlyScript)) == 64
+    @test !isfile(marker)
 end
 
 @testset "suite files are absolute paths in the tree, so a run in the job directory finds them" begin
