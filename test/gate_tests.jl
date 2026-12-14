@@ -185,6 +185,23 @@ end
     @test W.apply_edits(tree) === nothing
 end
 
+@testset "only a loaded package with a new source asks for a restart" begin
+    loaded = Base.PkgId(W.TOML)
+    unloaded = Base.PkgId(Base.UUID(rand(UInt128)), "Absent")
+    manifest = tempname()
+    entry(id, line) = "[[deps.$(id.name)]]\n$line\nuuid = \"$(id.uuid)\"\n"
+    write_manifest(pairs...) = write(manifest, "manifest_format = \"2.0\"\n" * join((entry(id, line) for (id, line) in pairs)))
+    write_manifest(loaded => "git-tree-sha1 = \"a\"", unloaded => "path = \"one\"")
+    installed = W.package_sources(manifest)
+    @test W.dependency_problem(installed, manifest) === nothing
+    write_manifest(loaded => "git-tree-sha1 = \"a\"", unloaded => "path = \"two\"")
+    @test W.dependency_problem(installed, manifest) === nothing
+    write_manifest(loaded => "git-tree-sha1 = \"b\"")
+    @test W.dependency_problem(installed, manifest) == "loaded dependencies changed: TOML"
+    write_manifest(loaded => "path = \"dev\"")
+    @test W.dependency_problem(installed, manifest) == "loaded dependencies changed: TOML"
+end
+
 @testset "a device probe reports its problem" begin
     # Regression: a daemon whose CUDA context held a sticky error (code 999) failed the next job at its first CUDA call.
     @test W.device_problem(Function[() -> nothing, () -> "context broken"]) == "context broken"
