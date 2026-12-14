@@ -554,7 +554,9 @@ def test_the_client_retries_once_after_a_failed_revision_then_gives_up(state: Pa
     """A daemon exits after REVISE; the client waits for the next one and gives up after its second REVISE."""
     repo = make_repo(tmp_path)
     requests: list[list[str]] = []
-    server = serve(state, 6, repo_hash(repo), requests, replies=(b"\x1eWARMD-REVISE\nfirst\n",) * 2)
+    warned = b"\xe2\x94\x8c Warning: Revise Dep changed from version 1.0.0 to 2.0.0 while loaded.\n"
+    replies = (b"\x1eWARMD-REVISE\nfirst\n", warned + b"\x1eWARMD-REVISE\nsecond\n")
+    server = serve(state, 6, repo_hash(repo), requests, replies=replies)
 
     def restarted() -> None:
         """The next daemon: a new status once the first request arrived."""
@@ -654,6 +656,7 @@ def test_the_client_sends_no_run_again_to_a_live_daemon_or_after_the_run_started
     (b"\x1eWARMD-ACK\nno newline DaemonMode::end_ok\n", 0, "no newline "),
     (b"\x1eWARMD-ACK\nDaemonMode::end_ok\nmore\nDaemonMode::end_ok\n", 0, "DaemonMode::end_ok\nmore\n"),
     (b"\x1eWARMD-ACK\npartial", 70, "partial"),
+    (b"Warning: Revise Dep changed while loaded.\n\x1eWARMD-ACK\nout\nDaemonMode::end_ok\n", 0, "out\n"),
     (b"ERROR: no such file\nDaemonMode::end_er\n", 70, ""),
 ])
 def test_the_client_reads_the_exit_code_from_the_end_of_the_reply(state: Path, tmp_path: Path, reply: bytes, code: int, stdout: str) -> None:

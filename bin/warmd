@@ -358,18 +358,20 @@ def stream(sock: socket.socket) -> int | str:
     sock.settimeout(None)
     reader = sock.makefile("rb", buffering=0)
     try:
-        first = reader.readline()
+        line = reader.readline()
+        if not line:
+            return "GONE"
+        # DaemonMode can revise the daemon on this connection before the wrapper runs, so Revise may warn before the mark.
+        while line not in (ACK_MARK, REVISE_MARK):
+            print(line.decode(errors="replace"), end="", file=sys.stderr, flush=True)
+            line = reader.readline()
+            if not line:
+                return "the daemon answered without warmd's mark; its wrapper or DaemonMode differ from this client"
     except ConnectionResetError:  # a daemon that exits resets the connections it has not read
         return "GONE"
-    if not first:
-        return "GONE"
-    if first != ACK_MARK:
-        rest = reader.read().decode(errors="replace")
-        if first == REVISE_MARK:
-            print(f"warmd: {rest.rstrip()}; restarting the daemon", file=sys.stderr, flush=True)
-            return "REVISE"
-        print(first.decode(errors="replace") + rest, end="", file=sys.stderr)
-        return "the daemon answered without warmd's mark; its wrapper or DaemonMode differ from this client"
+    if line == REVISE_MARK:
+        print(f"warmd: {reader.read().decode(errors='replace').rstrip()}; restarting the daemon", file=sys.stderr, flush=True)
+        return "REVISE"
     held, line = b"", b""
     with contextlib.suppress(ConnectionResetError):  # a daemon that died mid-run sends no exit code, reported below
         while True:
