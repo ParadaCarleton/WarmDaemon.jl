@@ -437,12 +437,13 @@ function suite_files(suite::ItemSuite)::NamedTuple
     return (; test_files, setup_files)
 end
 
-"""The `warmd test` argument that leaves out the items no GPU package marks."""
+"""The `warmd test` option for GPU items."""
 const GPU_ONLY = "--gpu-only"
 
 """
-Run the whole suite or the test files of `args`, paths relative to the tree root.
-With `GPU_ONLY` among `args`, run the GPU items alone, once, and measure no CPU use.
+Run the named test files relative to the tree root, or the whole suite when `args` names no files.
+When `args` contains `GPU_ONLY`, run the GPU items once.
+Skip the CPU-use floor for GPU-only requests.
 Rerun CPU items when a whole suite has a `cpu_use_floor` and its first measurement is cold.
 Warn when the warm measurement falls below the floor or both measurements are cold.
 Return a failed exit code when either run fails.
