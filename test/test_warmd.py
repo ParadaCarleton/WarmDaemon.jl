@@ -656,7 +656,6 @@ def test_the_client_sends_no_run_again_to_a_live_daemon_or_after_the_run_started
     (b"\x1eWARMD-ACK\nno newline DaemonMode::end_ok\n", 0, "no newline "),
     (b"\x1eWARMD-ACK\nDaemonMode::end_ok\nmore\nDaemonMode::end_ok\n", 0, "DaemonMode::end_ok\nmore\n"),
     (b"\x1eWARMD-ACK\npartial", 70, "partial"),
-    (b"Warning: Revise Dep changed while loaded.\n\x1eWARMD-ACK\nout\nDaemonMode::end_ok\n", 0, "out\n"),
     (b"ERROR: no such file\nDaemonMode::end_er\n", 70, ""),
 ])
 def test_the_client_reads_the_exit_code_from_the_end_of_the_reply(state: Path, tmp_path: Path, reply: bytes, code: int, stdout: str) -> None:
@@ -665,6 +664,17 @@ def test_the_client_reads_the_exit_code_from_the_end_of_the_reply(state: Path, t
     done = client(state, repo, "run", SCRIPT, OMP_NUM_THREADS="6")
     server.close()
     assert (done.returncode, done.stdout) == (code, stdout), done.stderr
+
+
+@pytest.mark.parametrize("separator", [b"\n", b""])
+def test_the_client_reports_the_preamble_and_streams_the_acknowledged_run(state: Path, tmp_path: Path, separator: bytes) -> None:
+    repo = make_repo(tmp_path)
+    preamble = "┌ Warning: a dependency changed while loaded.".encode() + separator
+    reply = preamble + warmd.ACK_MARK + b"out\nDaemonMode::end_ok\n"
+    with serve(state, 6, repo_hash(repo), [], replies=(reply,)):
+        done = client(state, repo, "run", SCRIPT, OMP_NUM_THREADS="6")
+    assert (done.returncode, done.stdout) == (0, "out\n"), done.stderr
+    assert preamble.decode() in done.stderr
 
 
 def test_a_status_without_a_live_server_counts_as_no_daemon(state: Path, tmp_path: Path) -> None:
@@ -1545,7 +1555,9 @@ def test_a_live_daemon_restarts_for_a_new_version_of_a_loaded_dependency(tmp_pat
     files = {**LIVE_FILES, **dependency, "Toy/Project.toml": LIVE_FILES["Toy/Project.toml"] + f'\n[deps]\nDep = "{DEP_UUID}"\n',
              "Toy/Manifest.toml": manifest, "Toy/src/Toy.jl": LIVE_FILES["Toy/src/Toy.jl"].replace("module Toy\n", "module Toy\nusing Dep\n"),
              "dep.jl": 'using Toy\nprintln("DEP ", Toy.Dep.answer())\n'}
-    config = LIVE_CONFIG.replace('project = "test"', 'project = "."').replace('"Toy/Project.toml"', '"Toy/Project.toml", "Toy/Manifest.toml"')
+    startup = (r'startup = "push!(Main.WarmDaemon.DEVICE_PROBES, '
+               r'() -> (print(stderr, \"checking device...\"); flush(stderr); nothing))"' + "\n")
+    config = startup + LIVE_CONFIG.replace('project = "test"', 'project = "."').replace('"Toy/Project.toml"', '"Toy/Project.toml", "Toy/Manifest.toml"')
     with own_daemon(repo, files, config) as state:
         first = live_client((state, repo), "run", "dep.jl")
         assert first.returncode == 0 and "DEP 1" in first.stdout, first.stdout + first.stderr
@@ -1554,6 +1566,7 @@ def test_a_live_daemon_restarts_for_a_new_version_of_a_loaded_dependency(tmp_pat
         second = live_client((state, repo), "run", "dep.jl")
         assert second.returncode == 0 and "DEP 2" in second.stdout, second.stdout + second.stderr
         assert daemon_pid(state) != pid and "loaded dependencies changed: Dep" in second.stderr, second.stderr
+        assert "checking device..." in second.stderr and "checking device..." not in second.stdout
 
 
 @JULIA_TESTS

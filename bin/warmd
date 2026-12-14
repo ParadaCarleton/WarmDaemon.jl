@@ -361,15 +361,19 @@ def stream(sock: socket.socket) -> int | str:
         line = reader.readline()
         if not line:
             return "GONE"
-        # DaemonMode can revise the daemon on this connection before the wrapper runs, so Revise may warn before the mark.
-        while line not in (ACK_MARK, REVISE_MARK):
-            print(line.decode(errors="replace"), end="", file=sys.stderr, flush=True)
+        # Diagnostics can reach the socket before the wrapper writes its mark, even without a newline.
+        while line:
+            mark = next((each for each in (ACK_MARK, REVISE_MARK) if line.endswith(each)), b"")
+            if preamble := line[:len(line) - len(mark)]:
+                print(preamble.decode(errors="replace"), end="", file=sys.stderr, flush=True)
+            if mark:
+                break
             line = reader.readline()
-            if not line:
-                return "the daemon answered without warmd's mark; its wrapper or DaemonMode differ from this client"
+        else:
+            return "the daemon answered without warmd's mark; its wrapper or DaemonMode differ from this client"
     except ConnectionResetError:  # a daemon that exits resets the connections it has not read
         return "GONE"
-    if line == REVISE_MARK:
+    if mark == REVISE_MARK:
         print(f"warmd: {reader.read().decode(errors='replace').rstrip()}; restarting the daemon", file=sys.stderr, flush=True)
         return "REVISE"
     held, line = b"", b""
