@@ -36,6 +36,8 @@ CODE = Path(__file__).resolve().parent.parent
 STATE = Path(os.environ.get("WARMD_STATE", Path.home() / ".local" / "state" / "warmd"))
 CONFIG_FILE, COPIED_LIST = "warmd.toml", ".boxrun-files"
 WAIT_SECONDS = int(os.environ.get("WARMD_WAIT_SECONDS", 7200))
+# A supervisor starts a stopped daemon again after 20 s; a longer gap means none does.
+SUPERVISOR_SECONDS = int(os.environ.get("WARMD_SUPERVISOR_SECONDS", 90))
 SKIPPED_ENV = {"JULIA_LOAD_PATH", "JULIA_PROJECT", "JULIA_DEPOT_PATH", "PWD", "OLDPWD", "_", "SHLVL"}
 # Reply marks; src/request.jl defines the same.
 ACK_MARK, REVISE_MARK = b"\x1eWARMD-ACK\n", b"\x1eWARMD-REVISE\n"
@@ -207,10 +209,25 @@ def send_stop(home: Home) -> None:
         sock.makefile("rb").readline()
 
 
+def daemon_alive(home: Home) -> bool:
+    """Whether a daemon process holds the daemon lock of `home`, from its start to its exit."""
+    with open(home.root / "daemon.lock", "a") as alive:
+        try:
+            fcntl.flock(alive, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+    return False
+
+
 def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> Status:
     """Wait for the daemon with the current launch settings."""
     deadline, announced, since = time.monotonic() + WAIT_SECONDS, time.monotonic(), time.time()
+    alive_at = time.monotonic()
     while time.monotonic() < deadline:
+        if daemon_alive(home):
+            alive_at = time.monotonic()
+        elif time.monotonic() - alive_at > SUPERVISOR_SECONDS:
+            die(f"no daemon {home.root.name} has run here for {SUPERVISOR_SECONDS} s, so nothing supervises it: run warmd's install.sh BOX REPO", 78)
         found = read_status(home)
         if found and found.pid != not_pid:
             if found.hash == want_hash:
@@ -552,10 +569,15 @@ def daemon(name: str) -> int:
     home = writable_home(name)
     # Held for the daemon's life: a second start would unlink the first's socket and take its clients.
     alive = open(home.root / "daemon.lock", "a")
-    try:
-        fcntl.flock(alive, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        die(f"daemon {name} already runs; `warmd stop` restarts it", 76)
+    # A waiting client takes the lock shared for an instant to see whether a daemon holds it, so try for a second.
+    for attempt in range(10):
+        try:
+            fcntl.flock(alive, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:
+            if attempt == 9:
+                die(f"daemon {name} already runs; `warmd stop` restarts it", 76)
+            time.sleep(0.1)
     for path in (home.fault, home.sock, home.status):
         path.unlink(missing_ok=True)
 
