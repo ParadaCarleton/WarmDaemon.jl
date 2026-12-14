@@ -14,7 +14,7 @@ changed Project and Manifest files itself. Runs and suites work in the job direc
 scripts and test files load from the daemon's tree. The first run after a start precompiles and loads the tree, then compiles
 what it calls; later runs reuse it. A start runs on the system image in STATE/NAME/image (sysimage.so, stamp.toml) when
 its stamp names the tree's files as they are and the daemon's Julia build; README.md says how a repository installs one.
-Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 70 daemon lost; 73 wait timed out; 74 no state directory; 75 the run hung (no output past its stall bound); 76 daemon busy;
+Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 69 no running daemon; 70 daemon lost; 73 wait timed out; 74 no state directory; 75 the run hung (no output past its stall bound); 76 daemon busy;
 77 the daemon needed a cold restart twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start or to load the tree.
 """
 import contextlib
@@ -243,7 +243,8 @@ def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> S
         if found or daemon_alive(home):
             alive_at = time.monotonic()
         elif time.monotonic() - alive_at > SUPERVISOR_SECONDS:
-            die(f"no daemon {home.root.name} has run here for {SUPERVISOR_SECONDS} s, so nothing supervises it: run warmd's install.sh BOX REPO", 78)
+            die(f"no running daemon {home.root.name} observed in {SUPERVISOR_SECONDS} s. "
+                "Check its supervisor or install it with install.sh BOX REPO.", 69)
         if time.monotonic() - announced > 60:
             announced = time.monotonic()
             print("warmd: waiting for the daemon to start", file=sys.stderr, flush=True)

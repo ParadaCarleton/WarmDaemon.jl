@@ -354,7 +354,7 @@ def test_a_failed_daemon_start_fails_the_waiting_client_at_once(state: Path, tmp
 def test_a_client_of_an_unsupervised_daemon_fails_instead_of_waiting(state: Path, tmp_path: Path) -> None:
     """Regression: `warmd test` on a box that never installed the daemon waited two hours and held the box."""
     done = client(state, make_repo(tmp_path), "run", SCRIPT, WARMD_WAIT_SECONDS="60", WARMD_SUPERVISOR_SECONDS="3")
-    assert done.returncode == 78 and "install.sh BOX REPO" in done.stderr, done.stderr
+    assert done.returncode == 69 and "Check its supervisor or install it with install.sh BOX REPO" in done.stderr, done.stderr
     assert not (state / "toy" / "daemon.lock").exists()
 
 
