@@ -516,10 +516,13 @@ def find_image(home: Home, tree: Path) -> Image:
             raise ValueError("it needs `julia = \"VERSION+commit\"` and a [files] table of sha256 strings")
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, KeyError, ValueError) as problem:
         return Image("none", None, "", f"malformed image stamp {home.image / 'stamp.toml'}: {problem}")
+    path = home.image / "sysimage.so"
+    if not path.is_file():
+        return Image("none", None, julia, f"the system image file is missing: {path}")
     changed = [name for name, digest in files.items() if not (tree / name).is_file() or hashlib.sha256((tree / name).read_bytes()).hexdigest() != digest]
     if changed:
         return Image("none", None, julia, f"the image was built for another {', '.join(changed)}")
-    return Image(hashlib.sha1(text).hexdigest(), home.image / "sysimage.so", julia, "")
+    return Image(hashlib.sha1(text).hexdigest(), path, julia, "")
 
 
 def julia_build(julia: list[str]) -> str:

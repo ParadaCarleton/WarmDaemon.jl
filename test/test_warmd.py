@@ -495,6 +495,18 @@ def test_a_client_with_the_wrong_cpu_reservation_does_not_request_an_image_resta
     assert not requests
 
 
+def test_the_client_keeps_serving_when_only_the_image_stamp_remains(state: Path, tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    folder = install(state, stamp_for(repo))
+    (folder / "sysimage.so").unlink()
+    requests: list[list[str]] = []
+    with serve(state, 6, repo_hash(repo), requests):
+        write_status(state, repo_hash(repo), 6, julia_build=BUILD)
+        done = client(state, repo, "test", OMP_NUM_THREADS="6")
+    assert done.returncode == 0, done.stderr
+    assert len(requests) == 1 and requests != [["STOP"]]
+
+
 @pytest.mark.parametrize("differs", ["code_hash", "image"])
 def test_the_client_uses_a_running_daemon_that_differs(state: Path, tmp_path: Path, differs: str) -> None:
     """Regression: a changed hashed file, installed warmd or system image restarted the daemon cold."""
