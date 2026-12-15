@@ -94,8 +94,10 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - The load fails when the tree's package, a preload package, an extension or the startup code fails. That run exits 79 and names the problem, then the daemon exits.
 - A start that fails before it serves fails the waiting client with exit 79.
 - A client that leaves during a load or a run ends the daemon and its child processes.
-- Revise redefines structs, constants and types in the running daemon. Never add a restart for a source edit.
+- Revise redefines structs, constants and types in the running daemon. A source edit that applies never restarts it.
 - A run fails when Revise cannot apply an edit, or when it leaves an extension failed to load.
+- A revision that fails after it began applying edits leaves definitions half-applied. The next request restarts the daemon cold.
+- A parse error changes no definition. The run fails and the daemon stays.
 - The gate queues each tracked file whose inode, mtime or size changed since the last gate stamped it. It stamps before Revise reads and does not wait for Revise's file watcher.
 - A change to a hashed Project or Manifest file installs in the running daemon.
 - A manifest that moves a loaded dependency to another release or path restarts the daemon before the run.

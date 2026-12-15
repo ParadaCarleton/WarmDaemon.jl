@@ -149,9 +149,71 @@ end
     end
     @test startswith(broken, "Revise failed:")
     @test isempty(W.MODULES)
+    @test W.HALF_REVISED[] === nothing  # a parse error changes no definition
     replace_file(source, "module GateBroken\nanswer() = 3\nend\n")
     @test W.apply_edits(tree) === nothing
     @test Base.invokelatest(gate_module.answer) == 3
+end
+
+@testset "a revision that throws while it evaluates code marks the daemon half-revised" begin
+    tree = mktempdir()
+    source, _ = load_gate_package(tree, "GateHalf")
+    good = read(source, String)
+    W.record_stamps!(tree)
+    @lock W.Revise.revise_lock begin
+        try
+            replace_file(source, "module GateHalf\nusing NotADependencyOfGateHalf\nend\n")
+            @test startswith(W.apply_edits(tree), "Revise failed:")
+            @test W.HALF_REVISED[] isa String
+        finally
+            replace_file(source, good)
+            W.HALF_REVISED[] = nothing
+            @test W.apply_edits(tree) === nothing
+        end
+    end
+end
+
+@testset "a lowering error after method deletion marks the daemon half-revised" begin
+    tree = mktempdir()
+    source, gate_module = load_gate_package(tree, "GateLowering")
+    answer = Base.invokelatest(getproperty, gate_module, :answer)
+    W.record_stamps!(tree)
+    @lock W.Revise.revise_lock begin
+        try
+            replace_file(source, "module GateLowering\nanswer() = (1 = 2)\nend\n")
+            broken = W.apply_edits(tree)
+            @test startswith(broken, "Revise failed:")
+            @test occursin("lowering returned an exception", broken)
+            @test_throws MethodError Base.invokelatest(answer)
+            @test W.HALF_REVISED[] isa String
+        finally
+            replace_file(source, "module GateLowering\nanswer() = 2\nend\n")
+            W.HALF_REVISED[] = nothing
+            @test W.apply_edits(tree) === nothing
+        end
+    end
+end
+
+@testset "a deferred error re-evaluating a dependent constant fails the revision" begin
+    tree = mktempdir()
+    original = "module GateDeferred\nconst INPUT = 1\nconst ANSWER = Int(INPUT)\nanswer() = ANSWER\nend\n"
+    source, gate_module = load_gate_package(tree, "GateDeferred", original)
+    W.record_stamps!(tree)
+    @lock W.Revise.revise_lock begin
+        try
+            replace_file(source, replace(original, "INPUT = 1" => "INPUT = \"one\""))
+            broken = W.apply_edits(tree)
+            @test startswith(broken, "Revise failed:")
+            @test occursin("GateDeferred.jl", broken)
+            @test Base.invokelatest(() -> gate_module.INPUT) == "one"
+            @test W.HALF_REVISED[] isa String
+        finally
+            replace_file(source, replace(original, "INPUT = 1" => "INPUT = 2"))
+            W.HALF_REVISED[] = nothing
+            @test W.apply_edits(tree) === nothing
+            @test Base.invokelatest(gate_module.answer) == 2
+        end
+    end
 end
 
 @testset "an inactive Revise cannot approve a request" begin
