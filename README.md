@@ -80,6 +80,11 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 8 * 2^30)
 ```
 
 `src/governor.jl` lists the limits.
+The governor bounds the step by the room below the heap size hint. Add `heap_cap = false` to `Limits` to remove that bound.
+Each job appends its decisions to `governor.log` in the daemon's state directory, for example `~/.local/state/warmd/NAME/governor.log`.
+The log has one line for a change between a zero and a positive step, one for each collection or release, and one every 30 s.
+A line shows the step, the free memory, the room below the hint, the live heap, the swap state and the action.
+A log over 4 MiB shrinks to its last 1 MiB at the next job.
 To disable the governor, add this line to `startup`.
 
 ```julia

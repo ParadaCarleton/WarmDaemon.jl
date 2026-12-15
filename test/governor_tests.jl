@@ -257,3 +257,81 @@ end
         G.LIMITS[] = previous
     end
 end
+
+
+@testset "the heap cap switch decides whether the room below the hint bounds the step" begin
+    @test G.step_room(defaults, 10gib, 7gib) == 3gib
+    @test G.step_room(G.Limits(; heap_cap = false), 10gib, 7gib) == typemax(Int)
+    @test G.step_room(defaults, 0, 7gib) == typemax(Int)
+    @test_throws MethodError G.Limits(; heap_cap = 1)
+end
+
+@testset "the decision log writes a line per change, collection, release and heartbeat" begin
+    reading(; at = 0, step = 2gib, wanted = :none, swapping = false, free = 5gib, room = 3gib, live = 18gib) = (; at, free, room, live, swapping, step, wanted)
+    lines(stream::IOBuffer) = split(String(copy(stream.data[1:stream.size])), '\n'; keepempty = false)
+    stream = IOBuffer()
+    log = G.DecisionLog(stream)
+    G.record!(log, reading(); time = 0)
+    G.record!(log, reading(; at = 5second, step = 3gib); time = 5)  # same class, inside the heartbeat
+    @test length(lines(stream)) == 1 && occursin(" first step=2.0GiB free=5.0GiB room=3.0GiB live=18.0GiB swap=no act=none", lines(stream)[1])
+    G.record!(log, reading(; at = 6second, step = 0, swapping = true); time = 6)
+    G.record!(log, reading(; at = 7second, step = 0, swapping = true); time = 7)
+    G.record!(log, reading(; at = 8second, step = 0, wanted = :collect, room = typemax(Int)); time = 8)
+    G.record!(log, reading(; at = 9second, step = 1gib); time = 9)
+    G.record!(log, reading(; at = 10second, step = 1gib, wanted = :release); time = 10)
+    G.record!(log, reading(; at = 11second, step = 1gib); time = 11)
+    G.record!(log, reading(; at = 11second + round(Int, G.HEARTBEAT * second), step = 1gib); time = 41)
+    kinds = [split(line, ' ')[2] for line in lines(stream)]
+    @test kinds == ["first", "zero", "collect", "step", "release", "beat"]
+    @test occursin("swap=yes", lines(stream)[2]) && occursin("room=none", lines(stream)[3])
+end
+
+@testset "a turn reports its decision" begin
+    mktempdir() do mount
+        foreach(pair -> write(joinpath(mount, pair[1]), pair[2]),
+                ("memory.max" => "1000\n", "memory.current" => "5000\n", "memory.stat" => "inactive_file 0\n"))
+        readings = NamedTuple[]
+        G.turn!(mount, "", _ -> nothing, () -> nothing, G.fresh_memory(), defaults; report = Base.Fix1(push!, readings))
+        (reading,) = readings
+        @test reading.step == 0 && reading.wanted === :release && reading.free < 0 && !reading.swapping
+        @test Set(keys(reading)) == Set((:at, :free, :room, :live, :swapping, :step, :wanted))
+    end
+end
+
+@testset "the log trims to its last megabyte at a job's start and sits beside the status file" begin
+    mktempdir() do directory
+        path = joinpath(directory, "governor.log")
+        write(path, "short\n")
+        G.trim_log(path)
+        @test read(path, String) == "short\n"
+        line = "12:00:00 beat step=1.0GiB free=5.0GiB room=none live=1.0GiB swap=no act=none\n"
+        write(path, repeat(line, G.LOG_LIMIT ÷ ncodeunits(line) + 10))
+        G.trim_log(path)
+        kept = read(path, String)
+        @test filesize(path) <= G.LOG_KEEP && startswith(kept, "12:00:00 beat") && endswith(kept, "\n")
+        withenv("WARMD_STATUS" => joinpath(directory, "status")) do
+            @test G.log_path() == path
+        end
+        withenv("WARMD_STATUS" => nothing) do
+            @test G.log_path() === nothing
+        end
+    end
+end
+
+@testset "a governed job appends its start, decisions and end to governor.log" begin
+    mktempdir() do directory
+        withenv("WARMD_STATUS" => joinpath(directory, "status")) do
+            G.LIMITS[] = G.Limits(; reserve = 0, smallest = 0, largest = 3, heap_cap = false)
+            try
+                @test G.governed(() -> (sleep(4G.INTERVAL); 0)) == 0
+                @test G.governed(() -> (sleep(2G.INTERVAL); 0)) == 0
+            finally
+                G.LIMITS[] = defaults
+            end
+        end
+        lines = readlines(joinpath(directory, "governor.log"))
+        @test count(contains(" job start "), lines) == 2 && count(contains(" job end"), lines) == 2
+        @test all(contains("heap_cap=false"), filter(contains(" job start "), lines))
+        @test any(contains(" first step="), lines)
+    end
+end
