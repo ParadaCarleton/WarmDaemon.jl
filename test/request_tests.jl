@@ -2,10 +2,14 @@ using DaemonMode: DaemonMode
 using Supposition: Data, @check
 
 @testset "a request parses into its kind, environment, script and arguments" begin
-    request = W.parse_request(["run", "2", "A=1", "B=x=y", "s.jl", "a", ""])
-    @test request.kind === :run
-    @test request.environment == Dict("A" => "1", "B" => "x=y")
-    @test (request.script, request.args) == ("s.jl", ["a", ""])
+    fields = ["run", "2", "A=1", "B=x=y", "s.jl", "a", ""]
+    for args in (fields, view(SubString.(fields), :))
+        request = W.parse_request(args)
+        @test request.kind === :run
+        @test request.environment == Dict("A" => "1", "B" => "x=y")
+        @test request.script == "s.jl"
+        @test request.args == ["a", ""]
+    end
     @test W.parse_request(["test", "0", "", "a_tests.jl"]).args == ["a_tests.jl"]
     @test_throws "unknown request kind" W.parse_request(["exec", "0", "s.jl"])
     @test_throws "lacks '='" W.parse_request(["run", "1", "A", "s.jl"])
