@@ -1730,3 +1730,16 @@ def test_a_run_without_a_stall_bound_waits() -> None:
     daemon, client_side = socket.socketpair()
     threading.Thread(target=stalled_reply, args=(daemon, [b"out\n"], 1.5, True), daemon=True).start()
     assert warmd.stream(client_side) == 0
+
+
+@JULIA_TESTS
+def test_a_live_daemon_governs_its_collector_within_the_trees_limits(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    script = ('governor = Main.WarmDaemon.Governor\n'
+              'println("GOVERNOR ", !istaskdone(governor.TASK[]), " ", governor.LIMITS[].largest)\n')
+    files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/")}, "governor.jl": script}
+    config = 'startup = "WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 3)"\n' + LIVE_CONFIG
+    with own_daemon(repo, files, config) as state:
+        done = live_client((state, repo), "run", "governor.jl")
+        log = (state / "loop.log").read_text()[-4000:]
+    assert done.returncode == 0 and "GOVERNOR true 3" in done.stdout, done.stdout + done.stderr + log

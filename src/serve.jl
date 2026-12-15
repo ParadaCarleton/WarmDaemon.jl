@@ -94,7 +94,7 @@ end
 """
 Install and precompile the tree's project, then load what the daemon keeps warm, under the sync lock (a client syncs the
 tree only under it): the tree's package, the packages of the preload environments but the GPU packages, then the startup
-code in `Main`. Revise loaded first, with this package, so it tracks them all; the run's Revise gate needs the tree's
+code in `Main`, then start the collector governor. Revise loaded first, with this package, so it tracks them all; the run's Revise gate needs the tree's
 package tracked. A GPU package loads at the first run that needs it, and the daemon keeps it.
 """
 function load!()::Nothing
@@ -106,6 +106,7 @@ function load!()::Nothing
     Pkg.precompile(collect(keys(Pkg.project().dependencies)))
     settings = SETTINGS[] = read_settings(ENV["WARMD_TREE"])
     load_tree!(settings)
+    Governor.start!()  # after the startup code, which may change its limits
     # The lock kept the tree as the loads read it; the first gate compares each tracked file against these stamps.
     record_stamps!(settings.tree)
     close(lock)

@@ -60,6 +60,12 @@ function release_gpu_memory()::Nothing
     return nothing
 end
 
+"""Give glibc's free lists back to the OS."""
+function trim_heap()::Nothing
+    Sys.islinux() && ccall(:malloc_trim, Cint, (Csize_t,), 0)
+    return nothing
+end
+
 """
 Give the heap a run left back to the OS: a full collection, CUDA.jl's pool, then glibc's free lists. One daemon idled at
 10.4 GiB with 1.1 GiB live; a collection alone kept 10.3 GiB, the trim left 7.0 GiB, and the next run was as fast.
@@ -67,7 +73,7 @@ Give the heap a run left back to the OS: a full collection, CUDA.jl's pool, then
 function release_memory()::Nothing
     GC.gc(true)
     release_gpu_memory()
-    Sys.islinux() && ccall(:malloc_trim, Cint, (Csize_t,), 0)
+    trim_heap()
     return nothing
 end
 

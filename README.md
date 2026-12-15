@@ -66,6 +66,19 @@ For a `testitems` suite, run `warmd test --gpu-only` to select items with import
 The selection checks imports in item bodies and their setups.
 Pass `--gpus 1` to Boxrun for GPU jobs.
 
+## Collector
+
+A daemon sets Julia's heap target increment from the free memory, on Linux and macOS.
+This lowers total collection time when the box has free memory.
+The step is 0 while the box swaps, and it stops at the daemon's heap size hint.
+Change the limits in `startup` when a repository needs other values:
+
+```julia
+WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 8 * 2^30)
+```
+
+`src/governor.jl` lists the limits.
+
 ## Restarts
 
 - A start installs the tree's packages, loads warmd and serves. It loads no package of the tree: hq owns every box's CPUs, so the daemon works only while a client waits.

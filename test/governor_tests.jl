@@ -1,0 +1,170 @@
+using Test
+using WarmDaemon: WarmDaemon as W
+
+const G = W.Governor
+const gib = G.GIB
+const second = 10^9
+const defaults = G.Limits()
+
+@testset "the collector step follows free memory, or is Julia's default" begin
+    """Find the step without heap or swap constraints."""
+    step(free::Integer)::Int = G.bounded_step(free, typemax(Int), false, defaults)
+    @test step(-gib) == 0
+    @test step(2gib) == 0
+    @test step(4gib - 2) == 0  # a step under 1 GiB
+    @test step(4gib) == gib
+    @test step(7gib) == 5gib ÷ 2
+    @test step(10gib) == 4gib
+    @test step(100gib) == 4gib
+    @test step(big(4gib)) == gib
+    @test step(typemin(Int)) == 0
+end
+
+@testset "a repository's limits replace the defaults" begin
+    @test G.bounded_step(20gib, typemax(Int), false, G.Limits(; largest = 8gib)) == 8gib
+    @test G.bounded_step(20gib, typemax(Int), false, G.Limits(; largest = 0)) == 0
+    @test G.bounded_step(4gib, typemax(Int), false, G.Limits(; reserve = 0, smallest = 0)) == 2gib
+    @test !G.release_due(0, nothing, 0, G.Limits(; pressure = 0))
+    @test_throws MethodError G.Limits(; largets = 8gib)
+    @test G.LIMITS[] == defaults
+end
+
+@testset "a reading releases under pressure and collects when a past step no longer fits" begin
+    readings(memory, pairs...) = map(pairs) do (free, at)
+        reading = G.decide(free, typemax(Int), false, memory, at * second, defaults)
+        memory = reading.memory
+        (reading.step, reading.wanted)
+    end
+    start = G.fresh_memory()
+    # A 4 GiB step, then a fall through 1.5 GiB: the 4 GiB target may still stand at 3 GiB free.
+    @test readings(start, (10gib, 0), (5gib, 1), (3gib, 2), (3gib, 3)) ==
+          ((4gib, :none), (3gib ÷ 2, :none), (0, :collect), (0, :none))
+    @test readings(start, (4gib, 0), (4gib - 1, 1)) == ((gib, :none), (0, :none))  # the 1 GiB step still fits
+    # Release once per gap, also under a limit set below the usage; collect after a recovery inside the gap.
+    @test readings(start, (gib - 1, 20), (gib - 1, 21), (-gib, 22), (10gib, 23), (3gib, 24), (-gib, 31)) ==
+          ((0, :release), (0, :none), (0, :none), (4gib, :none), (0, :collect), (0, :release))
+    @test !G.release_due(gib, nothing, 0, defaults)
+    past_step = (; released = nothing, largest = 4gib)
+    at_hint = G.decide(10gib, 0, false, past_step, 0, defaults)
+    @test (at_hint.step, at_hint.wanted, at_hint.memory.largest) == (0, :collect, 0)
+    @test G.decide(10gib, 0, false, at_hint.memory, second, defaults).wanted === :none
+    below_hint = G.decide(10gib, 2gib, false, past_step, 0, defaults)
+    @test (below_hint.step, below_hint.wanted, below_hint.memory.largest) == (2gib, :collect, 2gib)
+    near_hint = G.decide(10gib, 3gib, false, past_step, 0, defaults)  # 1 GiB past the room: no collection
+    @test (near_hint.step, near_hint.wanted, near_hint.memory.largest) == (3gib, :none, 4gib)
+    during_swap = G.decide(10gib, typemax(Int), true, past_step, 0, defaults)
+    @test (during_swap.step, during_swap.wanted) == (0, :collect)
+end
+
+@testset "the step stops at the heap hint and while the box swaps" begin
+    """Find the step with ample free memory."""
+    step(room::Integer, swapping::Bool)::Int = G.bounded_step(10gib, room, swapping, defaults)
+    @test step(typemax(Int), false) == 4gib
+    @test step(2gib, false) == 2gib
+    @test step(gib - 1, false) == 0
+    @test step(-gib, false) == 0
+    @test step(typemax(Int), true) == 0
+    @test G.heap_room(0, 5gib) == typemax(Int)
+    @test G.heap_room(UInt64(19gib), Int64(17gib)) == 2gib
+    @test G.heap_room(UInt64(19gib), Int64(21gib)) == -2gib
+    @test G.swapped_pages("pswpin 7\npswpout 42\n") == 42
+    @test_throws ErrorException G.swapped_pages("pswpin 7\n")
+    """Whether each of the (MiB swapped, start second, end second) `samples` reads as swapping."""
+    function swapping(samples::Tuple...)::Tuple
+        memory = G.fresh_memory()
+        return map(samples) do (swapped, started, finished)
+            reading = G.swap_reading(memory, swapped * 2^20, started * second, finished * second)
+            memory = (; memory..., reading.swapped, reading.read_at, reading.swapped_at)
+            reading.swapping
+        end
+    end
+    """A sample read in no time."""
+    at(swapped::Integer, time::Integer)::Tuple = (swapped, time, time)
+    # A burst counts and holds for `SWAP_HOLD`; `SWAP_RATE` or slower does not, however late the reading.
+    @test swapping(at(1, 0), at(17, 1), at(40, 2), at(40, 11), at(40, 12), at(60, 13), at(80, 30), at(144, 34)) ==
+          (false, false, true, true, false, true, false, false)
+    # A pause inside a read, then a quick next one: each spans from the last read's start, so idle swap-outs stay slow.
+    @test swapping(at(0, 0), (80, 1, 5), at(84, 6)) == (false, false, false)
+end
+
+@testset "the host's memory reads within the machine's" begin
+    host = G.host_memory()
+    @test 0 < host.available <= Sys.total_physical_memory()
+    @test host.swapped >= 0
+    if Sys.isapple()
+        statistics = G.mac_statistics()
+        # Each page count lies within the machine's pages; a shifted struct field would not.
+        pages = Sys.total_physical_memory() ÷ ccall(:getpagesize, Cint, ())
+        @test all(count -> 0 < count < pages, (statistics.free_count, statistics.wire_count, statistics.external_page_count))
+        # `Sys.free_memory` counts unused pages alone, so the file cache must lift the reading above it.
+        @test host.available > Sys.free_memory()
+    end
+end
+
+@testset "the governor's forced collection replaces a stale target" begin
+    # A process of its own: the test sets the collector's options.
+    script = """
+    using WarmDaemon: Governor as G
+    pauses() = (before = Base.gc_num().pause;
+        foreach(_ -> Base.donotdelete(Memory{UInt8}(undef, 8 * 2^20)), 1:1536);
+        Base.gc_num().pause - before)
+    G.store_increment!(64 * G.GIB)
+    GC.gc(true)  # installs a target 64 GiB past the heap
+    G.store_increment!(0)
+    G.collect_for_target()
+    print(pauses())
+    """
+    command = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $script`
+    @test parse(Int, readchomp(command)) > 0
+end
+
+@testset "free memory is the tightest limit among a cgroup and its ancestors" begin
+    """Write one level of a cgroup fixture."""
+    function level!(dir::AbstractString; high::Union{AbstractString, Integer} = "max",
+        max::Union{AbstractString, Integer} = "max", current::Integer = 0, inactive::Integer = 0)::Nothing
+        mkpath(dir)
+        for (filename, contents) in (("memory.high", high), ("memory.max", max), ("memory.current", current))
+            write(joinpath(dir, filename), string(contents, '\n'))
+        end
+        write(joinpath(dir, "memory.stat"), "anon 5\ninactive_file $inactive\n")
+        return nothing
+    end
+    mktempdir() do mount
+        leaf = joinpath(mount, "slice", "unit")
+        level!(joinpath(mount, "slice"); high = 1000, current = 700, inactive = 100)
+        level!(leaf; current = 500)  # no limit of its own
+        @test G.free_bytes(SubString(mount), SubString("/slice/unit"), Int32(10_000)) == 400
+        @test G.free_bytes(mount, "/slice/unit", 300) == 300  # the machine holds less
+        level!(leaf; high = 900, max = 600, current = 500)
+        @test G.free_bytes(mount, "/slice/unit", 10_000) == 100
+        level!(leaf; high = 200, current = 500)  # a squeeze: the limit sits under the usage
+        @test G.free_bytes(mount, "/slice/unit", 10_000) == -300
+        @test G.free_bytes(mount, "", 10_000) == 10_000  # no cgroup v2
+    end
+    @test G.cgroup_path("0::/a/b\n") == "/a/b"
+    @test G.cgroup_path("12:memory:/a\n") == ""
+end
+
+@testset "a failed governor removes its collector override" begin
+    mktempdir() do mount
+        write(joinpath(mount, "memory.max"), "1000\n")
+        write(joinpath(mount, "memory.current"), "1\n")
+        write(joinpath(mount, "memory.stat"), "anon 5\n")
+        writes = [defaults.largest]
+        @test_throws ErrorException G.govern(mount, "", Base.Fix1(push!, writes), () -> nothing, defaults)
+        @test writes == [defaults.largest, 0]
+    end
+end
+
+@testset "a turn under pressure stores the default step and releases" begin
+    mktempdir() do mount
+        foreach(pair -> write(joinpath(mount, pair[1]), pair[2]),
+                ("memory.max" => "1000\n", "memory.current" => "5000\n", "memory.stat" => "inactive_file 0\n"))
+        writes, releases = Int[], Ref(0)
+        release() = releases[] += 1
+        first_turn = G.turn!(mount, "", Base.Fix1(push!, writes), release, G.fresh_memory(), defaults)
+        G.turn!(mount, "", Base.Fix1(push!, writes), release, first_turn, defaults)
+        @test writes == [0, 0]
+        @test releases[] == 1  # the second turn falls within the gap
+    end
+end

@@ -1,7 +1,7 @@
 """
 A warm Julia daemon per repository. It keeps packages loaded and compiled, applies edits with Revise, and runs
 scripts and test suites that the `warmd` client sends over a Unix socket. DaemonMode hosts the socket, the
-per-request module, the output and the exit code; this package adds the Revise gate, the test runner and memory release.
+per-request module, the output and the exit code; this package adds the Revise gate, the test runner, memory release and the collector governor.
 """
 module WarmDaemon
 
@@ -17,6 +17,7 @@ public serve, process_cpu_seconds, run_tree
 
 include("settings.jl")
 include("system.jl")
+include("governor.jl")
 include("runner.jl")
 include("gate.jl")
 include("request.jl")
