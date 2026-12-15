@@ -37,9 +37,13 @@ end
 @testset "a repository can switch the governor off" begin
     off = G.Limits(; largest = 0, pressure = 0)
     memory = G.fresh_memory()
-    for (free, swapping) in ((100gib, false), (10gib, false), (0, false), (-gib, false), (100gib, true))
-        reading = G.decide(free, typemax(Int), swapping, memory, 100 * second, off)
-        @test (reading.step, reading.wanted) == (0, :none)
+    samples = ((free = 100gib, swapping = false), (free = 10gib, swapping = false),
+               (free = 0, swapping = false), (free = -gib, swapping = false),
+               (free = 100gib, swapping = true))
+    for sample in samples
+        reading = G.decide(sample.free, typemax(Int), sample.swapping, memory, 100 * second, off)
+        @test reading.step == 0
+        @test reading.wanted === :none
         memory = reading.memory
     end
 end
