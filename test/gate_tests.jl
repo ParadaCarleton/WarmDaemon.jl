@@ -173,6 +173,27 @@ end
     end
 end
 
+@testset "a lowering error after method deletion marks the daemon half-revised" begin
+    tree = mktempdir()
+    source, gate_module = load_gate_package(tree, "GateLowering")
+    answer = Base.invokelatest(getproperty, gate_module, :answer)
+    W.record_stamps!(tree)
+    @lock W.Revise.revise_lock begin
+        try
+            replace_file(source, "module GateLowering\nanswer() = (1 = 2)\nend\n")
+            broken = W.apply_edits(tree)
+            @test startswith(broken, "Revise failed:")
+            @test occursin("lowering returned an exception", broken)
+            @test_throws MethodError Base.invokelatest(answer)
+            @test W.HALF_REVISED[] isa String
+        finally
+            replace_file(source, "module GateLowering\nanswer() = 2\nend\n")
+            W.HALF_REVISED[] = nothing
+            @test W.apply_edits(tree) === nothing
+        end
+    end
+end
+
 @testset "an inactive Revise cannot approve a request" begin
     tree = mktempdir()
     source, _ = load_gate_package(tree, "GateInactive")

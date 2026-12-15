@@ -130,13 +130,26 @@ function retried_extension_problems()::Vector{String}
     return sort!(union((failed.problem for failed in values(UNPROVEN)), extension_problems()))
 end
 
-"""Why the next request must restart the daemon cold: a revision threw while it evaluated code, so definitions stand half-applied."""
+"""Reason to restart before the next request after a failed revision may have changed definitions."""
 const HALF_REVISED = Ref{Union{Nothing, String}}(nothing)
+
+"""Apply queued revisions. Require a restart if a failed pass may have changed definitions."""
+function revise_pending!()::Nothing
+    world = Base.get_world_counter()
+    try
+        Revise.revise(; throw = true)
+    catch problem
+        if problem isa Revise.ReviseEvalException || Base.get_world_counter() != world
+            HALF_REVISED[] = "a revision failed after it began applying edits"
+        end
+        rethrow()
+    end
+    return nothing
+end
 
 """
 Install a changed environment and apply every pending edit of `tree`; return why the run must fail, or `nothing`. Cached
 test setups hold values of the old code, so they build again after a change. Revise's log records go to the journal.
-A `ReviseEvalException` (an `import` or definition that failed to evaluate), not a parse error, sets `HALF_REVISED`.
 """
 function apply_edits(tree::AbstractString)::Union{Nothing, String}
     Revise.active[] || return "Revise is inactive. Enable it before running warmd."
@@ -144,7 +157,7 @@ function apply_edits(tree::AbstractString)::Union{Nothing, String}
         try
             changed = stamp_and_queue!(tree) > 0
             changed |= follow_environment!(tree)
-            Revise.revise(; throw = true)
+            revise_pending!()
             changed && forget_setups!()
             deferred = @lock Revise.revise_lock [joinpath(Revise.basedir(data), file)
                 for (data, file) in Revise.revision_queue if haskey(Revise.missing_file_times, (data, file))]
@@ -153,7 +166,6 @@ function apply_edits(tree::AbstractString)::Union{Nothing, String}
             isempty(failed) ? nothing : join(failed, "\n")
         catch problem
             forget_setups!()
-            problem isa Revise.ReviseEvalException && (HALF_REVISED[] = "a revision threw while it evaluated code")
             "Revise failed:\n" * sprint(showerror, problem, catch_backtrace())
         end
     end
