@@ -211,14 +211,22 @@ end
 
 @testset "a turn under pressure stores the default step and releases" begin
     mktempdir() do mount
-        foreach(pair -> write(joinpath(mount, pair[1]), pair[2]),
-                ("memory.max" => "1000\n", "memory.current" => "5000\n", "memory.stat" => "inactive_file 0\n"))
+        write(joinpath(mount, "memory.max"), "1000\n")
+        write(joinpath(mount, "memory.current"), "5000\n")
+        write(joinpath(mount, "memory.stat"), "inactive_file 0\n")
         writes, releases = Int[], Ref(0)
+        readings = NamedTuple[]
+        report = Base.Fix1(push!, readings)
         release() = releases[] += 1
-        first_turn = G.turn!(mount, "", Base.Fix1(push!, writes), release, G.fresh_memory(), defaults)
-        G.turn!(mount, "", Base.Fix1(push!, writes), release, first_turn, defaults)
+        first_turn = G.turn!(mount, "", Base.Fix1(push!, writes), release, G.fresh_memory(), defaults; report)
+        G.turn!(mount, "", Base.Fix1(push!, writes), release, first_turn, defaults; report)
         @test writes == [0, 0]
         @test releases[] == 1  # the second turn falls within the gap
+        @test length(readings) == 2
+        reading = first(readings)
+        @test reading.step == 0 && reading.wanted === :release && reading.free < 0 && !reading.swapping
+        @test Set(keys(reading)) == Set((:at, :free, :room, :live, :swapping, :step, :wanted))
+        @test last(readings).wanted === :none
     end
 end
 
@@ -255,5 +263,82 @@ end
         @test G.governed(() -> 7, unexpected_governor) == 7
     finally
         G.LIMITS[] = previous
+    end
+end
+
+
+@testset "the heap cap switch decides whether the room below the hint bounds the step" begin
+    uncapped = G.Limits(; heap_cap = false)
+    memory = (; released = nothing, largest = 4gib)
+    capped = G.decide(10gib, 0, false, memory, 0, defaults)
+    @test capped.step == 0 && capped.wanted === :collect
+    reading = G.decide(10gib, 0, false, memory, 0, uncapped)
+    @test reading.step == 4gib && reading.wanted === :none
+    @test_throws MethodError G.Limits(; heap_cap = 1)
+end
+
+@testset "the decision log writes a line per change, collection, release and heartbeat" begin
+    """Make a governor reading for the log."""
+    function reading(; at::Integer = 0, step::Integer = 2gib, wanted::Symbol = :none,
+                     swapping::Bool = false, room::Integer = 3gib)::NamedTuple
+        return (; at, free = 5gib, room, live = 18gib, swapping, step, wanted)
+    end
+    stream = IOBuffer()
+    log = G.DecisionLog(stream, "governor.log")
+    G.record!(log, reading(); time = 0)
+    G.record!(log, reading(; at = 5second, step = 3gib); time = 5)  # same class, inside the heartbeat
+    initial_line = only(readlines(seekstart(copy(stream))))
+    @test occursin(" first step=2.0GiB free=5.0GiB room=3.0GiB live=18.0GiB swap=no act=none", initial_line)
+    G.record!(log, reading(; at = 6second, step = 0, swapping = true); time = 6)
+    G.record!(log, reading(; at = 7second, step = 0, swapping = true); time = 7)
+    G.record!(log, reading(; at = 8second, step = 0, wanted = :collect, room = typemax(Int)); time = 8)
+    G.record!(log, reading(; at = 9second, step = 1gib); time = 9)
+    G.record!(log, reading(; at = 10second, step = 1gib, wanted = :release); time = 10)
+    G.record!(log, reading(; at = 11second, step = 1gib); time = 11)
+    G.record!(log, reading(; at = 11second + round(Int, G.HEARTBEAT * second), step = 1gib); time = 41)
+    entries = readlines(seekstart(stream))
+    kinds = [split(line, ' ')[2] for line in entries]
+    @test kinds == ["first", "zero", "collect", "step", "release", "beat"]
+    @test occursin("swap=yes", entries[2]) && occursin("room=none", entries[3])
+end
+
+@testset "the log trims to its last megabyte at a job's start" begin
+    mktempdir() do directory
+        path = joinpath(directory, "governor.log")
+        write(path, "short\n")
+        G.trim_log(path)
+        @test read(path, String) == "short\n"
+        line = "12:00:00 beat step=1.0GiB free=5.0GiB room=none live=1.0GiB swap=no act=none\n"
+        write(path, repeat(line, G.LOG_LIMIT ÷ ncodeunits(line) + 10))
+        G.trim_log(path)
+        kept = read(path, String)
+        @test filesize(path) <= G.LOG_KEEP && startswith(kept, "12:00:00 beat") && endswith(kept, "\n")
+        exact_tail = repeat("end\n", G.LOG_KEEP ÷ 4)
+        original = repeat("old\n", G.LOG_LIMIT ÷ 4) * exact_tail
+        write(path, original)
+        open(path) do reader
+            G.trim_log(path)
+            @test read(reader, String) == original
+            @test read(path, String) == exact_tail
+        end
+    end
+end
+
+@testset "a governed job appends its start, decisions and end to governor.log" begin
+    mktempdir() do directory
+        previous_path = G.LOG_PATH[]
+        G.LOG_PATH[] = joinpath(directory, "governor.log")
+        G.LIMITS[] = G.Limits(; reserve = 0, smallest = 0, largest = 3, heap_cap = false)
+        try
+            @test G.governed(() -> (sleep(4G.INTERVAL); 0)) == 0
+            @test G.governed(() -> (sleep(2G.INTERVAL); 0)) == 0
+        finally
+            G.LIMITS[] = defaults
+            G.LOG_PATH[] = previous_path
+        end
+        lines = readlines(joinpath(directory, "governor.log"))
+        @test count(contains(" job start "), lines) == 2 && count(contains(" job end"), lines) == 2
+        @test all(contains("heap_cap=false"), filter(contains(" job start "), lines))
+        @test any(contains(" first step="), lines)
     end
 end

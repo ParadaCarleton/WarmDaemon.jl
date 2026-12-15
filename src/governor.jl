@@ -1,10 +1,11 @@
 """
 The governor sets Julia's `--heap-target-increment` from the headroom under the tightest cgroup limit.
 A nonzero increment sets the next collection target relative to the heap left after a collection.
-Each reading caps the increment at the room below the heap hint.
+Each reading caps the increment at the room below the heap hint, unless `heap_cap` is false.
 The governor uses a zero increment during detected swap bursts.
 An automatic collection restores Julia's adaptive sizing after the increment changes to zero.
 The governor runs while a job runs: between jobs another program holds the box's CPUs.
+Each job appends its decisions to `governor.log` beside the daemon's status file.
 """
 module Governor
 
@@ -22,10 +23,11 @@ const SWAP_RATE = 16 * 2^20  # bytes swapped out per second that count as swappi
     smallest::Int = GIB  # a smaller step collects more often than Julia's default
     largest::Int = 4GIB
     pressure::Int = GIB  # with less free memory, release memory
+    heap_cap::Bool = true  # false: the room below the heap size hint does not bound the step
 
-    function Limits(reserve::Integer, smallest::Integer, largest::Integer, pressure::Integer)
+    function Limits(reserve::Integer, smallest::Integer, largest::Integer, pressure::Integer, heap_cap::Bool)
         min(reserve, smallest, largest, pressure) >= 0 || throw(ArgumentError("governor limits must be nonnegative"))
-        return new(reserve, smallest, largest, pressure)
+        return new(reserve, smallest, largest, pressure, heap_cap)
     end
 end
 
@@ -196,18 +198,22 @@ the collector's target. Collect when it no longer fits: past the free memory, pa
 discard a target that exceeds that room.
 """
 function decide(free::Integer, room::Integer, swapping::Bool, memory::NamedTuple, now::Integer, limits::Limits)::NamedTuple
-    step = bounded_step(free, room, swapping, limits)
+    bound = limits.heap_cap ? room : typemax(Int)
+    step = bounded_step(free, bound, swapping, limits)
     largest = max(memory.largest, step)
     release_due(free, memory.released, now, limits) && return (; step, wanted = :release, memory = (released = now, largest = step))
-    past_hint = largest - limits.smallest > room || (iszero(step) && largest > room)
+    past_hint = largest - limits.smallest > bound || (iszero(step) && largest > bound)
     excess = !iszero(largest) && (swapping || largest > free || past_hint)
     excess && return (; step, wanted = :collect, memory = (; memory.released, largest = step))
     return (; step, wanted = :none, memory = (; memory.released, largest))
 end
 
-"""Read the free memory, store its step and do what `decide` asks; return the next memory."""
+"""Ignore a reading: the default `report` of a turn."""
+discard(::NamedTuple)::Nothing = nothing
+
+"""Read the free memory, store its step and do what `decide` asks, passing each decision to `report`; return the next memory."""
 function turn!(mount::AbstractString, group::AbstractString, set_increment::Setter, release::Release, memory::NamedTuple,
-               limits::Limits)::NamedTuple where {Setter, Release}
+               limits::Limits; report::Report = discard)::NamedTuple where {Setter, Release, Report}
     started = time_ns()
     host = host_memory()
     now = time_ns()
@@ -215,7 +221,8 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     # Without a v2 path, retain libuv's cgroup v1 bound.
     available = Sys.islinux() && isempty(group) ? min(host.available, Int(Sys.free_memory())) : host.available
     free = free_bytes(mount, group, available)
-    room = heap_room(Base.JLOptions().heap_size_hint, ccall(:jl_gc_live_bytes, Int64, ()))
+    live = ccall(:jl_gc_live_bytes, Int64, ())
+    room = heap_room(Base.JLOptions().heap_size_hint, live)
     previous_largest = memory.largest
     (; step, wanted, memory) = decide(free, room, swapping, memory, now, limits)
     set_increment(step)
@@ -223,7 +230,100 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
         collect_for_target()
     end
     wanted === :release && release()
+    report((; at = now, free, room, live = Int(live), swapping, step, wanted))
     return (; memory..., swapped, read_at, swapped_at)
+end
+
+const HEARTBEAT = 30.0  # seconds between log lines while nothing changes
+const LOG_LIMIT = 4 * 2^20  # a longer log keeps its last LOG_KEEP bytes at the next job
+const LOG_KEEP = 2^20
+"""The governor log path set by the daemon before serving requests."""
+const LOG_PATH = Ref{Union{Nothing, String}}(nothing)
+
+"""The log of a job's decisions: one line per change between a zero and a positive step, per collection or release, and per `HEARTBEAT`."""
+mutable struct DecisionLog{Stream <: IO}
+    stream::Stream
+    path::String
+    zero_step::Union{Nothing, Bool}
+    logged_at::Union{Nothing, Int}
+    failed::Bool
+end
+
+"""Start a decision log for `stream` at `path`."""
+DecisionLog(stream::IO, path::AbstractString)::DecisionLog = DecisionLog(stream, path, nothing, nothing, false)
+
+"""Return the result of `action`. Report filesystem errors to the client and return nothing."""
+function try_log_io(action::Action, path::AbstractString) where {Action}
+    try
+        return action()
+    catch problem
+        problem isa Union{SystemError, Base.IOError} || rethrow()
+        println(stderr, "warmd: governor log ", path, ": ", sprint(showerror, problem))
+        return nothing
+    end
+end
+
+"""Write and flush a line. Stop writing to the file for this job after an I/O failure."""
+function append_log!(log::DecisionLog, line::AbstractString)::Nothing
+    log.failed && return nothing
+    written = try_log_io(log.path) do
+        write(log.stream, line, '\n') == ncodeunits(line) + 1 || throw(Base.IOError("short log write", Base.UV_EIO))
+        flush(log.stream)
+        return true
+    end
+    log.failed = written === nothing
+    return nothing
+end
+
+"""`bytes` in GiB with two decimals; `none` for an unbounded room."""
+gib_text(bytes::Integer)::String = bytes >= typemax(Int) ÷ 2 ? "none" : string(round(bytes / GIB; digits = 2), "GiB")
+
+"""The wall-clock `time` (Unix seconds) as `HH:MM:SS`."""
+clock_text(time::Real)::String = Libc.strftime("%H:%M:%S", time)
+
+"""The log line of `reading`, tagged `why`, at the wall-clock `time` (Unix seconds)."""
+function decision_line(time::Real, why::Symbol, reading::NamedTuple)::String
+    return string(clock_text(time), " ", why, " step=", gib_text(reading.step), " free=", gib_text(reading.free),
+                  " room=", gib_text(reading.room), " live=", gib_text(reading.live), " swap=", reading.swapping ? "yes" : "no",
+                  " act=", reading.wanted)
+end
+
+"""Write the line for `reading` when it changes the class of the step, calls for a collection or release, or `HEARTBEAT` passed."""
+function record!(log::DecisionLog, reading::NamedTuple; time::Real = Base.time())::Nothing
+    log.failed && return nothing
+    zero_step = iszero(reading.step)
+    why = if log.zero_step === nothing
+        :first
+    elseif reading.wanted !== :none
+        reading.wanted
+    elseif zero_step != log.zero_step
+        zero_step ? :zero : :step
+    elseif (reading.at - log.logged_at) / 1e9 >= HEARTBEAT
+        :beat
+    else
+        return nothing
+    end
+    append_log!(log, decision_line(time, why, reading))
+    log.zero_step, log.logged_at = zero_step, reading.at
+    return nothing
+end
+
+"""Replace an oversized log with the complete lines in its last `LOG_KEEP` bytes."""
+function trim_log(path::AbstractString)::Nothing
+    metadata = stat(path)
+    metadata.size > LOG_LIMIT || return nothing
+    tail = open(path) do stream
+        seek(stream, metadata.size - LOG_KEEP - 1)
+        read(stream, UInt8) == UInt8('\n') || readline(stream)
+        return read(stream, String)
+    end
+    mktemp(dirname(path)) do temporary, stream
+        write(stream, tail) == ncodeunits(tail) || throw(Base.IOError("short log write", Base.UV_EIO))
+        close(stream)
+        chmod(temporary, filemode(metadata) & 0o777)
+        Base.rename(temporary, path)
+    end
+    return nothing
 end
 
 """What a governor knows before its first reading."""
@@ -231,11 +331,11 @@ fresh_memory()::NamedTuple = (released = nothing, largest = 0)
 
 """Take a turn each time `timer` fires, until it closes; restore Julia's default target then."""
 function govern(timer::Timer, mount::AbstractString, group::AbstractString, set_increment::Setter, release::Release,
-                limits::Limits)::Nothing where {Setter, Release}
+                limits::Limits; report::Report = discard)::Nothing where {Setter, Release, Report}
     memory = fresh_memory()
     try
         while isopen(timer)
-            memory = turn!(mount, group, set_increment, release, memory, limits)
+            memory = turn!(mount, group, set_increment, release, memory, limits; report)
             try
                 wait(timer)
             catch problem
@@ -252,7 +352,32 @@ end
 function govern_host(timer::Timer, limits::Limits)::Nothing
     store_increment!(0)
     mount, group = "/sys/fs/cgroup", isfile("/proc/self/cgroup") ? cgroup_path(read("/proc/self/cgroup", String)) : ""
-    return govern(timer, mount, group, store_increment!, release_host_memory, limits)
+    path = LOG_PATH[]
+    path === nothing && return govern(timer, mount, group, store_increment!, release_host_memory, limits)
+    stream = try_log_io(path) do
+        if isfile(path)
+            trim_log(path)
+        elseif ispath(path)
+            throw(Base.IOError("expected a regular log file", Base.UV_EINVAL))
+        end
+        return open(path, "a")
+    end
+    stream === nothing && return govern(timer, mount, group, store_increment!, release_host_memory, limits)
+    log = DecisionLog(stream, path)
+    try
+        append_log!(log, string(Libc.strftime("%F %T", time()), " job start reserve=", gib_text(limits.reserve),
+                               " smallest=", gib_text(limits.smallest), " largest=", gib_text(limits.largest),
+                               " pressure=", gib_text(limits.pressure), " heap_cap=", limits.heap_cap,
+                               " hint=", gib_text(Base.JLOptions().heap_size_hint)))
+        govern(timer, mount, group, store_increment!, release_host_memory, limits; report = Base.Fix1(record!, log))
+    finally
+        try
+            append_log!(log, clock_text(time()) * " job end")
+        finally
+            try_log_io(() -> close(stream), path)
+        end
+    end
+    return nothing
 end
 
 """
