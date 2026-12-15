@@ -97,11 +97,13 @@ function set_arguments!(script_module::Module, args::Vector{String})::Nothing
 end
 
 """
-Serve one request from the wrapper that DaemonMode runs in `script_module`; return its exit code. The first request
-loads the tree; a later one applies pending edits, and fails when Revise cannot. A broken device or a changed loaded
-dependency sends `REVISE_MARK` and exits for a cold restart.
-The job runs on a default thread with the client's environment, under the collector governor; processes it left running end, and memory goes back to the OS,
-before DaemonMode sends the exit code. A job that leaves an extension failed fails.
+Serve one request and return its exit code.
+Load the tree for the first request.
+Apply pending edits for later requests and fail when Revise cannot apply them.
+Send `REVISE_MARK` and restart if a device fails or a loaded dependency changes.
+Run the job on a default thread with the client's environment, under the collector governor.
+End leftover child processes and release memory before DaemonMode sends the exit code.
+Fail the request if the job leaves an extension failed.
 """
 function run_request(script_module::Module, args::AbstractVector{<:AbstractString})::Int
     request = parse_request(args)
