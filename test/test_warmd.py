@@ -1740,9 +1740,8 @@ def test_a_live_daemon_governs_its_collector_within_the_trees_limits(tmp_path: P
     files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/")}, "governor.jl": script}
     config = ('startup = "WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; reserve = 0, smallest = 0, largest = 3)"\n'
               + LIVE_CONFIG)
-    item = ('@testitem "a suite keeps the default step" begin\n'
-            '    sleep(2)\n'
-            '    @test Base.JLOptions().heap_target_increment == 0\n'
+    item = ('@testitem "a suite is governed too" begin\n'
+            '    @test timedwait(() -> Base.JLOptions().heap_target_increment == 3, 30) === :ok\n'
             'end\n')
     files["Toy/test/step_tests.jl"] = item
     with own_daemon(repo, files, config) as state:
