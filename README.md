@@ -68,10 +68,11 @@ Pass `--gpus 1` to Boxrun for GPU jobs.
 
 ## Collector
 
-A daemon sets Julia's heap target increment from the free memory, on Linux and macOS.
-This lowers total collection time when the box has free memory.
-The step is 0 while the box swaps, and it stops at the daemon's heap size hint.
-Change the limits in `startup` when a repository needs other values:
+The daemon adjusts Julia's heap target increment based on available memory on Linux and macOS.
+This lets the heap grow further between collections when memory is available.
+The governor uses Julia's default target during detected swap bursts.
+Each reading caps the increment at the room below the heap size hint.
+To set different limits, add this line to `startup`.
 
 ```julia
 WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 8 * 2^30)

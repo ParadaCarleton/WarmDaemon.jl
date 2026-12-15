@@ -92,10 +92,13 @@ function run_tree(tree::AbstractString)::Bool
 end
 
 """
-Install and precompile the tree's project, then load what the daemon keeps warm, under the sync lock (a client syncs the
-tree only under it): the tree's package, the packages of the preload environments but the GPU packages, then the startup
-code in `Main`, then start the collector governor. Revise loaded first, with this package, so it tracks them all; the run's Revise gate needs the tree's
-package tracked. A GPU package loads at the first run that needs it, and the daemon keeps it.
+Hold the sync lock while preparing the tree.
+Install and precompile its project.
+Load its package and the CPU packages in the preload environments.
+Run the startup code in `Main`.
+Start the collector governor.
+Revise already tracks packages loaded here.
+The daemon loads and keeps each GPU package at its first use.
 """
 function load!()::Nothing
     lock = open(ENV["WARMD_SYNC_LOCK"], "a")

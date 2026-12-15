@@ -1,12 +1,9 @@
 """
-The collector governor of a daemon. It sets Julia's `--heap-target-increment` from the memory that is free under the
-daemon's tightest cgroup limit: each collection then sets the next one that many bytes of heap growth later. 0 is Julia's
-default sizing, which respects the heap hint. A nonzero step overrides the hint, so the step stops at the hint.
-Swapped-out pages read as free memory, so the step is 0 while the box swaps out. Only an automatic collection sizes the
-next target anew (`collect_for_target`).
-
-A repository changes the limits with one line of its `warmd.toml` `startup`:
-`WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 8 * 2^30)`.
+The governor sets Julia's `--heap-target-increment` from the headroom under the tightest cgroup limit.
+A nonzero increment sets the next collection target relative to the heap left after a collection.
+Each reading caps the increment at the room below the heap hint.
+The governor uses a zero increment during detected swap bursts.
+An automatic collection restores Julia's adaptive sizing after the increment changes to zero.
 """
 module Governor
 
