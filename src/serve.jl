@@ -96,7 +96,6 @@ Hold the sync lock while preparing the tree.
 Install and precompile its project.
 Load its package and the CPU packages in the preload environments.
 Run the startup code in `Main`.
-Start the collector governor.
 Revise already tracks packages loaded here.
 The daemon loads and keeps each GPU package at its first use.
 """
@@ -109,7 +108,6 @@ function load!()::Nothing
     Pkg.precompile(collect(keys(Pkg.project().dependencies)))
     settings = SETTINGS[] = read_settings(ENV["WARMD_TREE"])
     load_tree!(settings)
-    Governor.start!()  # after the startup code, which may change its limits
     # The lock kept the tree as the loads read it; the first gate compares each tracked file against these stamps.
     record_stamps!(settings.tree)
     close(lock)

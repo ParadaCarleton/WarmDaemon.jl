@@ -98,7 +98,7 @@ end
 Serve one request from the wrapper that DaemonMode runs in `script_module`; return its exit code. The first request
 loads the tree; a later one applies pending edits, and fails when Revise cannot. A broken device or a changed loaded
 dependency sends `REVISE_MARK` and exits for a cold restart.
-The job runs on a default thread with the client's environment; processes it left running end, and memory goes back to the OS,
+The job runs on a default thread with the client's environment, under the collector governor; processes it left running end, and memory goes back to the OS,
 before DaemonMode sends the exit code. A job that leaves an extension failed fails.
 """
 function run_request(script_module::Module, args::Vector{String})::Int
@@ -133,7 +133,9 @@ function run_request(script_module::Module, args::Vector{String})::Int
     code = try
         merge!(ENV, request.environment)
         set_arguments!(script_module, request.args)
-        job_exit_code(Threads.@spawn :default perform(request, script_module))
+        Governor.governed(Governor.govern_host) do
+            job_exit_code(Threads.@spawn :default perform(request, script_module))
+        end
     finally
         busy[] = false
         ended = end_leftover_children!(children_before)

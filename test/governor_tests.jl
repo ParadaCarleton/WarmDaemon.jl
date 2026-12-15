@@ -187,7 +187,9 @@ end
         write(joinpath(mount, "memory.current"), "1\n")
         write(joinpath(mount, "memory.stat"), "anon 5\n")
         writes = [defaults.largest]
-        @test_throws ErrorException G.govern(mount, "", Base.Fix1(push!, writes), () -> nothing, defaults)
+        timer = Timer(G.INTERVAL; interval = G.INTERVAL)
+        @test_throws ErrorException G.govern(timer, mount, "", Base.Fix1(push!, writes), () -> nothing, defaults)
+        close(timer)
         @test writes == [defaults.largest, 0]
     end
 end
@@ -203,4 +205,29 @@ end
         @test writes == [0, 0]
         @test releases[] == 1  # the second turn falls within the gap
     end
+end
+
+@testset "the collector step is governed while a job runs, and only then" begin
+    step() = Base.JLOptions().heap_target_increment
+    """Run `job` under the governor of this host."""
+    on_host(job) = G.governed(job, G.govern_host)
+    G.LIMITS[] = G.Limits(; reserve = 0, smallest = 0, largest = 3)
+    try
+        # A swap burst holds the step at 0 for `SWAP_HOLD`, so the job waits past it.
+        @test on_host(() -> timedwait(() -> step() == 3, 30) === :ok ? 0 : 2) == 0
+        @test step() == 0
+        sleep(3G.INTERVAL)
+        @test step() == 0
+        @test_throws ErrorException on_host(() -> error("the job failed"))
+        @test step() == 0
+    finally
+        G.LIMITS[] = defaults
+    end
+end
+
+@testset "a failed governor fails a passing job and keeps a failing job's own result" begin
+    broken(timer::Timer) = error("the governor failed")
+    @test G.governed(() -> 0, broken) == 1
+    @test G.governed(() -> 7, broken) == 7
+    @test_throws ArgumentError G.governed(() -> throw(ArgumentError("the job failed")), broken)
 end

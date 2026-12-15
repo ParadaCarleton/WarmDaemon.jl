@@ -4,6 +4,7 @@ A nonzero increment sets the next collection target relative to the heap left af
 Each reading caps the increment at the room below the heap hint.
 The governor uses a zero increment during detected swap bursts.
 An automatic collection restores Julia's adaptive sizing after the increment changes to zero.
+The governor runs while a job runs: between jobs another program holds the box's CPUs.
 """
 module Governor
 
@@ -28,11 +29,8 @@ const SWAP_RATE = 16 * 2^20  # bytes swapped out per second that count as swappi
     end
 end
 
-"""The limits that `start!` gives the daemon's governor."""
+"""The limits that each job's governor reads."""
 const LIMITS = Ref(Limits())
-
-"""The task that `start!` started."""
-const TASK = Ref{Task}()
 
 """
 Limit the collector step to half the free memory above the reserve, the remaining heap room, and the largest step.
@@ -228,14 +226,18 @@ end
 """What a governor knows before its first reading."""
 fresh_memory()::NamedTuple = (released = nothing, largest = 0)
 
-"""Take turns until an error or interrupt; restore Julia's default target then."""
-function govern(mount::AbstractString, group::AbstractString, set_increment::Setter, release::Release,
+"""Take a turn each time `timer` fires, until it closes; restore Julia's default target then."""
+function govern(timer::Timer, mount::AbstractString, group::AbstractString, set_increment::Setter, release::Release,
                 limits::Limits)::Nothing where {Setter, Release}
     memory = fresh_memory()
     try
-        while true
+        while isopen(timer)
             memory = turn!(mount, group, set_increment, release, memory, limits)
-            sleep(INTERVAL)
+            try
+                wait(timer)
+            catch problem
+                problem isa EOFError || rethrow()  # `wait` throws it for a closed timer
+            end
         end
     finally
         set_increment(0)
@@ -243,11 +245,40 @@ function govern(mount::AbstractString, group::AbstractString, set_increment::Set
     end
 end
 
-"""Govern on the interactive thread. A Julia without the option throws here."""
-function start!()::Task
+"""Govern this process's collector from the host's memory until `timer` closes. A Julia without the option throws."""
+function govern_host(timer::Timer)::Nothing
     store_increment!(0)
     mount, group = "/sys/fs/cgroup", isfile("/proc/self/cgroup") ? cgroup_path(read("/proc/self/cgroup", String)) : ""
-    return TASK[] = errormonitor(Threads.@spawn :interactive govern(mount, group, store_increment!, release_host_memory, LIMITS[]))
+    return govern(timer, mount, group, store_increment!, release_host_memory, LIMITS[])
+end
+
+"""
+Return the exit code of `job`, with `governor` running beside it on the interactive thread until the job ends.
+A failed governor turns exit code 0 into 1; a failure of the job's own keeps its code or its exception.
+"""
+function governed(job::Job, governor::Governing)::Int where {Job, Governing}
+    timer = Timer(INTERVAL; interval = INTERVAL)
+    task = errormonitor(Threads.@spawn :interactive governor(timer))
+    code, failed = 0, false
+    try
+        code = job()::Int
+    finally
+        close(timer)
+        failed = !succeeded(task)
+        failed && println(stderr, "warmd: the run fails: the collector governor failed")
+    end
+    return failed && iszero(code) ? 1 : code
+end
+
+"""Wait for `task`; return whether it ended without an exception."""
+function succeeded(task::Task)::Bool
+    try
+        wait(task)
+    catch problem
+        problem isa TaskFailedException || rethrow()
+        return false
+    end
+    return true
 end
 
 end
