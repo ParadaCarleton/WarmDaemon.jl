@@ -1,0 +1,285 @@
+"""
+The governor sets Julia's `--heap-target-increment` from the headroom under the tightest cgroup limit.
+A nonzero increment sets the next collection target relative to the heap left after a collection.
+Each reading caps the increment at the room below the heap hint.
+The governor uses a zero increment during detected swap bursts.
+An automatic collection restores Julia's adaptive sizing after the increment changes to zero.
+The governor runs while a `warmd run` script runs: between jobs another program holds the box's CPUs.
+In one matched comparison a larger step raised a test suite's peak memory, with no gain in wall time.
+"""
+module Governor
+
+using ..WarmDaemon: trim_heap
+
+const GIB = 2^30
+const INTERVAL = 0.25  # seconds between readings
+const RELEASE_GAP = 10.0  # seconds between releases, each a full collection
+const SWAP_HOLD = 10.0  # seconds a swap-out keeps the step at 0: the kernel swaps in bursts
+const SWAP_RATE = 16 * 2^20  # bytes swapped out per second that count as swapping; an idle desktop trickles about 1 MiB
+
+"""The byte limits of a governor."""
+@kwdef struct Limits
+    reserve::Int = 2GIB  # free memory left alone
+    smallest::Int = GIB  # a smaller step collects more often than Julia's default
+    largest::Int = 4GIB
+    pressure::Int = GIB  # with less free memory, release memory
+
+    function Limits(reserve::Integer, smallest::Integer, largest::Integer, pressure::Integer)
+        min(reserve, smallest, largest, pressure) >= 0 || throw(ArgumentError("governor limits must be nonnegative"))
+        return new(reserve, smallest, largest, pressure)
+    end
+end
+
+"""The limits that each job's governor reads."""
+const LIMITS = Ref(Limits())
+
+"""
+Limit the collector step to half the free memory above the reserve, the remaining heap room, and the largest step.
+Return zero during swap activity or when the result is below the smallest step.
+"""
+function bounded_step(free::Integer, room::Integer, swapping::Bool, limits::Limits)::Int
+    (swapping || free <= limits.reserve) && return 0
+    step = min((free - limits.reserve) ÷ 2, room, limits.largest)
+    return step < limits.smallest ? 0 : step
+end
+
+"""
+Bytes between `live` heap bytes and the heap-size `hint`; without a hint (0), no bound. Give the bytes live after the last
+collection: the step counts from the heap the next one leaves, without today's garbage.
+"""
+heap_room(hint::Integer, live::Integer)::Int = iszero(hint) ? typemax(Int) : Int(hint) - Int(live)
+
+"""The pages swapped out since boot, from the text of Linux's `/proc/vmstat`."""
+function swapped_pages(text::AbstractString)::Int
+    found = match(r"^pswpout (\d+)$"m, text)
+    found === nothing && error("/proc/vmstat has no pswpout")
+    return parse(Int, found[1]::AbstractString)
+end
+
+"""`vm_statistics64` of macOS's `<mach/vm_statistics.h>`; every count is in pages."""
+struct VmStatistics64
+    free_count::UInt32
+    active_count::UInt32
+    inactive_count::UInt32
+    wire_count::UInt32
+    zero_fill_count::UInt64
+    reactivations::UInt64
+    pageins::UInt64
+    pageouts::UInt64
+    faults::UInt64
+    cow_faults::UInt64
+    lookups::UInt64
+    hits::UInt64
+    purges::UInt64
+    purgeable_count::UInt32
+    speculative_count::UInt32
+    decompressions::UInt64
+    compressions::UInt64
+    swapins::UInt64
+    swapouts::UInt64
+    compressor_page_count::UInt32
+    throttled_count::UInt32
+    external_page_count::UInt32  # file-backed
+    internal_page_count::UInt32
+    total_uncompressed_pages_in_compressor::UInt64
+end
+
+"""The send right to the macOS host port; each `mach_host_self` call adds a reference, so a process takes one."""
+const MACH_HOST = OncePerProcess{Cuint}(() -> ccall(:mach_host_self, Cuint, ()))
+
+"""The macOS kernel's page counts."""
+function mac_statistics()::VmStatistics64
+    statistics, count = Ref{VmStatistics64}(), Ref{Cuint}(sizeof(VmStatistics64) ÷ sizeof(Cint))
+    # 4 is HOST_VM_INFO64.
+    status = ccall(:host_statistics64, Cint, (Cuint, Cint, Ref{VmStatistics64}, Ref{Cuint}), MACH_HOST(), 4, statistics, count)
+    status == 0 || error("host_statistics64 failed with kern_return_t $status")
+    return statistics[]
+end
+
+"""Count available and swapped bytes. XNU includes speculative pages in both its free and file-backed counts."""
+function mac_memory(statistics::Statistics, page::Integer)::@NamedTuple{available::Int, swapped::Int} where {Statistics}
+    available = (Int(statistics.free_count) + Int(statistics.external_page_count) +
+                 Int(statistics.purgeable_count) - Int(statistics.speculative_count)) * page
+    return (; available, swapped = Int(statistics.swapouts) * page)
+end
+
+"""Estimate bytes available without swapping. Read bytes swapped out since boot."""
+function host_memory()::@NamedTuple{available::Int, swapped::Int}
+    page = Int(ccall(:getpagesize, Cint, ()))
+    Sys.isapple() && return mac_memory(mac_statistics(), page)
+    Sys.islinux() || error("the governor reads the memory of Linux and macOS")
+    return (available = Int(Sys.free_physical_memory()), swapped = swapped_pages(read("/proc/vmstat", String)) * page)
+end
+
+"""
+Whether bytes left for swap faster than `SWAP_RATE` within `SWAP_HOLD`, and what the next reading needs. `swapped` was
+read between `started` and `finished`. The rate spans from the last read's start to this one's end, so a pause never
+inflates it.
+"""
+function swap_reading(memory::NamedTuple, swapped::Integer, started::Integer, finished::Integer)::NamedTuple
+    before, read_at = get(memory, :swapped, nothing), get(memory, :read_at, nothing)
+    burst = before !== nothing && read_at !== nothing && swapped - before > SWAP_RATE * (finished - read_at) / 1e9
+    swapped_at = burst ? finished : get(memory, :swapped_at, nothing)
+    swapping = swapped_at !== nothing && (finished - swapped_at) / 1e9 < SWAP_HOLD
+    return (; swapping, swapped, read_at = started, swapped_at)
+end
+
+"""The byte limit in the cgroup file `path`; `typemax(Int)` for `max` or a level without the memory controller."""
+function read_limit(path::AbstractString)::Int
+    isfile(path) || return typemax(Int)
+    text = strip(read(path, String))
+    return text == "max" ? typemax(Int) : parse(Int, text)
+end
+
+"""The bytes charged to `dir`, less inactive file cache that can be reclaimed without writeback."""
+function working_set(dir::AbstractString)::Int
+    stats = read(joinpath(dir, "memory.stat"), String)
+    inactive = match(r"^inactive_file (\d+)$"m, stats)
+    inactive === nothing && error("$dir/memory.stat has no inactive_file")
+    cache = parse(Int, inactive[1]::AbstractString)
+    current = parse(Int, read(joinpath(dir, "memory.current"), String))
+    # The kernel files are separate snapshots. Ignore cache credit if the cache exceeds the charge.
+    cache > current && return current
+    # Charge dirty pages conservatively because memory.stat does not separate active and inactive dirty pages.
+    writeback = sum(found -> parse(Int, found[1]::AbstractString), eachmatch(r"^file_(?:dirty|writeback) (\d+)$"m, stats); init = 0)
+    return current - max(0, cache - writeback)
+end
+
+"""The least of `available` and the bytes left under each limit of cgroup `group` and its ancestors below `mount`."""
+function free_bytes(mount::AbstractString, group::AbstractString, available::Integer)::Int
+    free, parts = Int(available), split(group, '/'; keepempty = false)
+    for depth in length(parts):-1:0
+        dir = joinpath(mount, parts[1:depth]...)
+        limit = min(read_limit(joinpath(dir, "memory.high")), read_limit(joinpath(dir, "memory.max")))
+        limit == typemax(Int) || (free = min(free, limit - working_set(dir)))
+    end
+    return free
+end
+
+"""The cgroup v2 path in the text of `/proc/self/cgroup`, or `""` without one."""
+function cgroup_path(text::AbstractString)::String
+    found = match(r"^0::(.*)$"m, text)
+    return found === nothing ? "" : String(found[1]::AbstractString)
+end
+
+"""Store `bytes` as the collector step; a Julia without the option throws."""
+function store_increment!(bytes::Integer)::Nothing
+    field = Base.fieldindex(Base.JLOptions, :heap_target_increment)
+    unsafe_store!(Ptr{UInt64}(cglobal(:jl_options) + fieldoffset(Base.JLOptions, field)), UInt64(bytes))
+    return nothing
+end
+
+"""Give free heap memory back to the system: a full collection, then glibc's free lists. GPU pools hold no host memory."""
+function release_host_memory()::Nothing
+    GC.gc(true)
+    trim_heap()
+    return nothing
+end
+
+"""Collect in automatic mode to recompute the heap target."""
+function collect_for_target()::Nothing
+    ccall(:jl_gc_collect, Cvoid, (Cint,), GC.GC_AUTO)
+    return nothing
+end
+
+"""Whether `free` bytes at `now` call for a release, the last one having run at `released`; both are `time_ns` readings."""
+function release_due(free::Integer, released::Union{Nothing, Integer}, now::Integer, limits::Limits)::Bool
+    return free < limits.pressure && (released === nothing || (now - released) / 1e9 > RELEASE_GAP)
+end
+
+"""
+Choose a step and action, then record the next reading's memory. `largest` is the largest step that may stand behind
+the collector's target. Collect when it no longer fits: past the free memory, past the heap room by the smallest step
+(so a growing heap does not collect at every reading), or while the box swaps. When heap room forces the step to zero,
+discard a target that exceeds that room.
+"""
+function decide(free::Integer, room::Integer, swapping::Bool, memory::NamedTuple, now::Integer, limits::Limits)::NamedTuple
+    step = bounded_step(free, room, swapping, limits)
+    largest = max(memory.largest, step)
+    release_due(free, memory.released, now, limits) && return (; step, wanted = :release, memory = (released = now, largest = step))
+    past_hint = largest - limits.smallest > room || (iszero(step) && largest > room)
+    excess = !iszero(largest) && (swapping || largest > free || past_hint)
+    excess && return (; step, wanted = :collect, memory = (; memory.released, largest = step))
+    return (; step, wanted = :none, memory = (; memory.released, largest))
+end
+
+"""Read the free memory, store its step and do what `decide` asks; return the next memory."""
+function turn!(mount::AbstractString, group::AbstractString, set_increment::Setter, release::Release, memory::NamedTuple,
+               limits::Limits)::NamedTuple where {Setter, Release}
+    started = time_ns()
+    host = host_memory()
+    now = time_ns()
+    (; swapping, swapped, read_at, swapped_at) = swap_reading(memory, host.swapped, started, now)
+    # Without a v2 path, retain libuv's cgroup v1 bound.
+    available = Sys.islinux() && isempty(group) ? min(host.available, Int(Sys.free_memory())) : host.available
+    free = free_bytes(mount, group, available)
+    room = heap_room(Base.JLOptions().heap_size_hint, ccall(:jl_gc_live_bytes, Int64, ()))
+    previous_largest = memory.largest
+    (; step, wanted, memory) = decide(free, room, swapping, memory, now, limits)
+    set_increment(step)
+    if wanted === :collect || (wanted === :release && previous_largest > step)
+        collect_for_target()
+    end
+    wanted === :release && release()
+    return (; memory..., swapped, read_at, swapped_at)
+end
+
+"""What a governor knows before its first reading."""
+fresh_memory()::NamedTuple = (released = nothing, largest = 0)
+
+"""Take a turn each time `timer` fires, until it closes; restore Julia's default target then."""
+function govern(timer::Timer, mount::AbstractString, group::AbstractString, set_increment::Setter, release::Release,
+                limits::Limits)::Nothing where {Setter, Release}
+    memory = fresh_memory()
+    try
+        while isopen(timer)
+            memory = turn!(mount, group, set_increment, release, memory, limits)
+            try
+                wait(timer)
+            catch problem
+                problem isa EOFError || rethrow()  # `wait` throws it for a closed timer
+            end
+        end
+    finally
+        set_increment(0)
+        collect_for_target()
+    end
+end
+
+"""Govern this process's collector from the host's memory until `timer` closes. A Julia without the option throws."""
+function govern_host(timer::Timer)::Nothing
+    store_increment!(0)
+    mount, group = "/sys/fs/cgroup", isfile("/proc/self/cgroup") ? cgroup_path(read("/proc/self/cgroup", String)) : ""
+    return govern(timer, mount, group, store_increment!, release_host_memory, LIMITS[])
+end
+
+"""
+Return the exit code of `job`, with `governor` running beside it on the interactive thread until the job ends.
+A failed governor turns exit code 0 into 1; a failure of the job's own keeps its code or its exception.
+"""
+function governed(job::Job, governor::Governing)::Int where {Job, Governing}
+    timer = Timer(INTERVAL; interval = INTERVAL)
+    task = errormonitor(Threads.@spawn :interactive governor(timer))
+    code, failed = 0, false
+    try
+        code = job()::Int
+    finally
+        close(timer)
+        failed = !succeeded(task)
+        failed && println(stderr, "warmd: the run fails: the collector governor failed")
+    end
+    return failed && iszero(code) ? 1 : code
+end
+
+"""Wait for `task`; return whether it ended without an exception."""
+function succeeded(task::Task)::Bool
+    try
+        wait(task)
+    catch problem
+        problem isa TaskFailedException || rethrow()
+        return false
+    end
+    return true
+end
+
+end
