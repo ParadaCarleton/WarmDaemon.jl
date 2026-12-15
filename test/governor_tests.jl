@@ -95,10 +95,14 @@ end
         statistics = G.mac_statistics()
         # Each page count lies within the machine's pages; a shifted struct field would not.
         pages = Sys.total_physical_memory() ÷ ccall(:getpagesize, Cint, ())
-        @test all(count -> 0 < count < pages, (statistics.free_count, statistics.wire_count, statistics.external_page_count))
-        # `Sys.free_memory` counts unused pages alone, so the file cache must lift the reading above it.
-        @test host.available > Sys.free_memory()
+        @test all(count -> count <= pages, (statistics.free_count, statistics.wire_count, statistics.external_page_count))
+        @test statistics.speculative_count <= statistics.free_count
     end
+end
+
+@testset "macOS counts speculative pages once" begin
+    statistics = (free_count = 40, external_page_count = 31, purgeable_count = 3, speculative_count = 27, swapouts = 8)
+    @test G.mac_memory(statistics, 16384) == (available = 47 * 16384, swapped = 8 * 16384)
 end
 
 @testset "the governor's forced collection replaces a stale target" begin

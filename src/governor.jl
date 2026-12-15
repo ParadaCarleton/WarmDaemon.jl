@@ -95,17 +95,17 @@ function mac_statistics()::VmStatistics64
     return statistics[]
 end
 
-"""
-The bytes an allocation can take without swapping, and the bytes swapped out since boot. `Sys.free_memory` counts
-only unused pages on macOS, so there the file-backed and purgeable pages count too, as Linux counts its file cache.
-"""
+"""Count available and swapped bytes. XNU includes speculative pages in both its free and file-backed counts."""
+function mac_memory(statistics::Statistics, page::Integer)::@NamedTuple{available::Int, swapped::Int} where {Statistics}
+    available = (Int(statistics.free_count) + Int(statistics.external_page_count) +
+                 Int(statistics.purgeable_count) - Int(statistics.speculative_count)) * page
+    return (; available, swapped = Int(statistics.swapouts) * page)
+end
+
+"""Estimate bytes available without swapping. Read bytes swapped out since boot."""
 function host_memory()::@NamedTuple{available::Int, swapped::Int}
     page = Int(ccall(:getpagesize, Cint, ()))
-    if Sys.isapple()
-        statistics = mac_statistics()
-        reclaimable = Int(statistics.external_page_count) + Int(statistics.purgeable_count)
-        return (available = (Int(statistics.free_count) + reclaimable) * page, swapped = Int(statistics.swapouts) * page)
-    end
+    Sys.isapple() && return mac_memory(mac_statistics(), page)
     Sys.islinux() || error("the governor reads the memory of Linux and macOS")
     return (available = Int(Sys.free_memory()), swapped = swapped_pages(read("/proc/vmstat", String)) * page)
 end
