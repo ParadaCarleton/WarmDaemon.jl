@@ -34,19 +34,27 @@ end
 end
 
 @testset "a reading releases under pressure and collects when a past step no longer fits" begin
-    readings(memory, pairs...) = map(pairs) do (free, at)
-        reading = G.decide(free, typemax(Int), false, memory, at * second, defaults)
-        memory = reading.memory
-        (reading.step, reading.wanted)
+    """Make a free-memory sample in bytes at `at` seconds."""
+    sample(free::Integer, at::Integer)::NamedTuple = (; free, at)
+    """Record the action and step for each free-memory sample."""
+    function readings(memory::NamedTuple, samples::NamedTuple...)::Tuple
+        return map(samples) do sample
+            reading = G.decide(sample.free, typemax(Int), false, memory, sample.at * second, defaults)
+            memory = reading.memory
+            (; reading.step, reading.wanted)
+        end
     end
+    """The expected step and action."""
+    outcome(step::Integer, wanted::Symbol)::NamedTuple = (; step, wanted)
     start = G.fresh_memory()
-    # A 4 GiB step, then a fall through 1.5 GiB: the 4 GiB target may still stand at 3 GiB free.
-    @test readings(start, (10gib, 0), (5gib, 1), (3gib, 2), (3gib, 3)) ==
-          ((4gib, :none), (3gib ÷ 2, :none), (0, :collect), (0, :none))
-    @test readings(start, (4gib, 0), (4gib - 1, 1)) == ((gib, :none), (0, :none))  # the 1 GiB step still fits
+    @test readings(start, sample(10gib, 0), sample(5gib, 1), sample(3gib, 2), sample(3gib, 3)) ==
+          (outcome(4gib, :none), outcome(3gib ÷ 2, :none), outcome(0, :collect), outcome(0, :none))
+    @test readings(start, sample(4gib, 0), sample(4gib - 1, 1)) == (outcome(gib, :none), outcome(0, :none))
     # Release once per gap, also under a limit set below the usage; collect after a recovery inside the gap.
-    @test readings(start, (gib - 1, 20), (gib - 1, 21), (-gib, 22), (10gib, 23), (3gib, 24), (-gib, 31)) ==
-          ((0, :release), (0, :none), (0, :none), (4gib, :none), (0, :collect), (0, :release))
+    @test readings(start, sample(gib - 1, 20), sample(gib - 1, 21), sample(-gib, 22),
+                   sample(10gib, 23), sample(3gib, 24), sample(-gib, 31)) ==
+          (outcome(0, :release), outcome(0, :none), outcome(0, :none),
+           outcome(4gib, :none), outcome(0, :collect), outcome(0, :release))
     @test !G.release_due(gib, nothing, 0, defaults)
     past_step = (; released = nothing, largest = 4gib)
     at_hint = G.decide(10gib, 0, false, past_step, 0, defaults)
@@ -77,22 +85,22 @@ end
     @test G.heap_room(UInt64(19gib), Int64(21gib)) == -2gib
     @test G.swapped_pages("pswpin 7\npswpout 42\n") == 42
     @test_throws ErrorException G.swapped_pages("pswpin 7\n")
-    """Whether each of the (MiB swapped, start second, end second) `samples` reads as swapping."""
-    function swapping(samples::Tuple...)::Tuple
+    """Check whether each sample reads as swapping."""
+    function swapping(samples::NamedTuple...)::Tuple
         memory = G.fresh_memory()
-        return map(samples) do (swapped, started, finished)
-            reading = G.swap_reading(memory, swapped * 2^20, started * second, finished * second)
+        return map(samples) do sample
+            reading = G.swap_reading(memory, sample.swapped * 2^20, sample.started * second, sample.finished * second)
             memory = (; memory..., reading.swapped, reading.read_at, reading.swapped_at)
             reading.swapping
         end
     end
-    """A sample read in no time."""
-    at(swapped::Integer, time::Integer)::Tuple = (swapped, time, time)
+    """Make a sample with MiB swapped and times in seconds."""
+    at(swapped::Integer, started::Integer, finished::Integer = started)::NamedTuple = (; swapped, started, finished)
     # A burst counts and holds for `SWAP_HOLD`; `SWAP_RATE` or slower does not, however late the reading.
     @test swapping(at(1, 0), at(17, 1), at(40, 2), at(40, 11), at(40, 12), at(60, 13), at(80, 30), at(144, 34)) ==
           (false, false, true, true, false, true, false, false)
     # A pause inside a read, then a quick next one: each spans from the last read's start, so idle swap-outs stay slow.
-    @test swapping(at(0, 0), (80, 1, 5), at(84, 6)) == (false, false, false)
+    @test swapping(at(0, 0), at(80, 1, 5), at(84, 6)) == (false, false, false)
 end
 
 @testset "the host's memory reads within the machine's" begin
