@@ -1735,11 +1735,12 @@ def test_a_run_without_a_stall_bound_waits() -> None:
 @JULIA_TESTS
 def test_a_live_daemon_governs_its_collector_within_the_trees_limits(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
-    script = ('governor = Main.WarmDaemon.Governor\n'
-              'println("GOVERNOR ", !istaskdone(governor.TASK[]), " ", governor.LIMITS[].largest)\n')
+    script = ('observed = timedwait(() -> Base.JLOptions().heap_target_increment == 3, 10)\n'
+              'println("GOVERNOR ", observed)\n')
     files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/")}, "governor.jl": script}
-    config = 'startup = "WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 3)"\n' + LIVE_CONFIG
+    config = ('startup = "WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; reserve = 0, smallest = 0, largest = 3)"\n'
+              + LIVE_CONFIG)
     with own_daemon(repo, files, config) as state:
         done = live_client((state, repo), "run", "governor.jl")
         log = (state / "loop.log").read_text()[-4000:]
-    assert done.returncode == 0 and "GOVERNOR true 3" in done.stdout, done.stdout + done.stderr + log
+    assert done.returncode == 0 and "GOVERNOR ok" in done.stdout, done.stdout + done.stderr + log
