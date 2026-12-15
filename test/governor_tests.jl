@@ -52,6 +52,10 @@ end
     at_hint = G.decide(10gib, 0, false, past_step, 0, defaults)
     @test (at_hint.step, at_hint.wanted, at_hint.memory.largest) == (0, :collect, 0)
     @test G.decide(10gib, 0, false, at_hint.memory, second, defaults).wanted === :none
+    smallest_step = G.decide(4gib, gib, false, start, 0, defaults)
+    @test smallest_step.step == gib
+    at_hint = G.decide(10gib, 0, false, smallest_step.memory, second, defaults)
+    @test (at_hint.step, at_hint.wanted, at_hint.memory.largest) == (0, :collect, 0)
     below_hint = G.decide(10gib, 2gib, false, past_step, 0, defaults)
     @test (below_hint.step, below_hint.wanted, below_hint.memory.largest) == (2gib, :collect, 2gib)
     near_hint = G.decide(10gib, 3gib, false, past_step, 0, defaults)  # 1 GiB past the room: no collection

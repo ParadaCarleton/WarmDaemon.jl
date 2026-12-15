@@ -187,13 +187,15 @@ end
 """
 Choose a step and action, then record the next reading's memory. `largest` is the largest step that may stand behind
 the collector's target. Collect when it no longer fits: past the free memory, past the heap room by the smallest step
-(so a growing heap does not collect at every reading), or while the box swaps.
+(so a growing heap does not collect at every reading), or while the box swaps. When heap room forces the step to zero,
+discard a target that exceeds that room.
 """
 function decide(free::Integer, room::Integer, swapping::Bool, memory::NamedTuple, now::Integer, limits::Limits)::NamedTuple
     step = bounded_step(free, room, swapping, limits)
     largest = max(memory.largest, step)
     release_due(free, memory.released, now, limits) && return (; step, wanted = :release, memory = (released = now, largest = step))
-    excess = !iszero(largest) && (swapping || largest > free || largest - limits.smallest > room)
+    past_hint = largest - limits.smallest > room || (iszero(step) && largest > room)
+    excess = !iszero(largest) && (swapping || largest > free || past_hint)
     excess && return (; step, wanted = :collect, memory = (; memory.released, largest = step))
     return (; step, wanted = :none, memory = (; memory.released, largest))
 end
