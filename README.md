@@ -69,7 +69,8 @@ Pass `--gpus 1` to Boxrun for GPU jobs.
 ## Collector
 
 The daemon adjusts Julia's heap target increment based on available memory on Linux and macOS.
-It does this while a job runs.
+It does this while a `warmd run` script runs.
+A `warmd test` run keeps Julia's default: a larger step raised one suite's peak from 19 to 24 GiB.
 This lets the heap grow further between collections when memory is available.
 The governor uses Julia's default target during detected swap bursts.
 Each reading caps the increment at the room below the heap size hint.

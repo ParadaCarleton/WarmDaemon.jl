@@ -4,7 +4,8 @@ A nonzero increment sets the next collection target relative to the heap left af
 Each reading caps the increment at the room below the heap hint.
 The governor uses a zero increment during detected swap bursts.
 An automatic collection restores Julia's adaptive sizing after the increment changes to zero.
-The governor runs while a job runs: between jobs another program holds the box's CPUs.
+The governor runs while a `warmd run` script runs: between jobs another program holds the box's CPUs.
+In one matched comparison a larger step raised a test suite's peak memory, with no gain in wall time.
 """
 module Governor
 
