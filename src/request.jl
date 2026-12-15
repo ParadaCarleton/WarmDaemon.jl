@@ -137,7 +137,7 @@ function run_request(script_module::Module, args::AbstractVector{<:AbstractStrin
     code = try
         merge!(ENV, request.environment)
         set_arguments!(script_module, request.args)
-        Governor.governed(Governor.govern_host) do
+        Governor.governed() do
             job_exit_code(Threads.@spawn :default perform(request, script_module))
         end
     finally

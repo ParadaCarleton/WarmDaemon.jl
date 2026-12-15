@@ -80,6 +80,11 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 8 * 2^30)
 ```
 
 `src/governor.jl` lists the limits.
+To disable the governor, add this line to `startup`.
+
+```julia
+WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressure = 0)
+```
 
 ## Restarts
 

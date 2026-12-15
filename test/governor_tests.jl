@@ -25,12 +25,27 @@ end
     @test G.bounded_step(20gib, typemax(Int), false, G.Limits(; largest = 0)) == 0
     @test G.bounded_step(4gib, typemax(Int), false, G.Limits(; reserve = 0, smallest = 0)) == 2gib
     @test !G.release_due(0, nothing, 0, G.Limits(; pressure = 0))
+    @test G.release_due(-gib, nothing, 0, G.Limits(; pressure = 0))
     @test_throws MethodError G.Limits(; largets = 8gib)
     @test_throws ArgumentError G.Limits(; reserve = -1)
     @test_throws ArgumentError G.Limits(; smallest = -1)
     @test_throws ArgumentError G.Limits(; largest = -1)
     @test_throws ArgumentError G.Limits(; pressure = -1)
     @test G.LIMITS[] == defaults
+end
+
+@testset "a repository can switch the governor off" begin
+    off = G.Limits(; largest = 0, pressure = 0)
+    memory = G.fresh_memory()
+    samples = ((free = 100gib, swapping = false), (free = 10gib, swapping = false),
+               (free = 0, swapping = false), (free = -gib, swapping = false),
+               (free = 100gib, swapping = true))
+    for sample in samples
+        reading = G.decide(sample.free, typemax(Int), sample.swapping, memory, 100 * second, off)
+        @test reading.step == 0
+        @test reading.wanted === :none
+        memory = reading.memory
+    end
 end
 
 @testset "a reading releases under pressure and collects when a past step no longer fits" begin
@@ -209,16 +224,14 @@ end
 
 @testset "the collector step is governed while a job runs, and only then" begin
     step() = Base.JLOptions().heap_target_increment
-    """Run `job` under the governor of this host."""
-    on_host(job) = G.governed(job, G.govern_host)
     G.LIMITS[] = G.Limits(; reserve = 0, smallest = 0, largest = 3)
     try
         # A swap burst holds the step at 0 for `SWAP_HOLD`, so the job waits past it.
-        @test on_host(() -> timedwait(() -> step() == 3, 30) === :ok ? 0 : 2) == 0
+        @test G.governed(() -> timedwait(() -> step() == 3, 30) === :ok ? 0 : 2) == 0
         @test step() == 0
         sleep(3G.INTERVAL)
         @test step() == 0
-        @test_throws ErrorException on_host(() -> error("the job failed"))
+        @test_throws ErrorException G.governed(() -> error("the job failed"))
         @test step() == 0
     finally
         G.LIMITS[] = defaults
@@ -226,8 +239,21 @@ end
 end
 
 @testset "a failed governor fails a passing job and keeps a failing job's own result" begin
-    broken(timer::Timer) = error("the governor failed")
+    broken(::Timer, ::G.Limits) = error("the governor failed")
     @test G.governed(() -> 0, broken) == 1
     @test G.governed(() -> 7, broken) == 7
     @test_throws ArgumentError G.governed(() -> throw(ArgumentError("the job failed")), broken)
+end
+
+@testset "an opted-out job starts no governor" begin
+    """Fail if the job starts the governor."""
+    unexpected_governor(::Timer, ::G.Limits)::Union{} = error("the governor started")
+    previous = G.LIMITS[]
+    G.LIMITS[] = G.Limits(; largest = 0, pressure = 0)
+    try
+        @test G.governed(() -> 0, unexpected_governor) == 0
+        @test G.governed(() -> 7, unexpected_governor) == 7
+    finally
+        G.LIMITS[] = previous
+    end
 end
