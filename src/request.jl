@@ -15,14 +15,16 @@ end
 The request in the wrapper's `ARGS`: the kind (`run` or `test`), the count of environment entries, the
 `KEY=VALUE` entries, the script (empty for `test`), then the script's arguments.
 """
-function parse_request(args::Vector{String})::Request
-    kind = Symbol(args[1])
-    kind in (:run, :test) || error("warmd: unknown request kind $(repr(args[1]))")
-    count = parse(Int, args[2])
-    entries = args[3:(2 + count)]
+function parse_request(args::AbstractVector{<:AbstractString})::Request
+    start = firstindex(args)
+    kind = Symbol(args[start])
+    kind in (:run, :test) || error("warmd: unknown request kind $(repr(args[start]))")
+    count = parse(Int, args[start + 1])
+    script = start + 2 + count
+    entries = args[(start + 2):(script - 1)]
     all(contains('='), entries) || error("warmd: an environment entry lacks '='")
     environment = Dict(String(key) => String(value) for (key, value) in (split(entry, '='; limit = 2) for entry in entries))
-    return Request(kind, environment, args[3 + count], args[(4 + count):end])
+    return Request(kind, environment, args[script], args[(script + 1):end])
 end
 
 """
@@ -101,7 +103,7 @@ dependency sends `REVISE_MARK` and exits for a cold restart.
 The job runs on a default thread with the client's environment, under the collector governor; processes it left running end, and memory goes back to the OS,
 before DaemonMode sends the exit code. A job that leaves an extension failed fails.
 """
-function run_request(script_module::Module, args::Vector{String})::Int
+function run_request(script_module::Module, args::AbstractVector{<:AbstractString})::Int
     request = parse_request(args)
     loaded = !isnothing(SETTINGS[])
     restart = loaded ? device_problem(DEVICE_PROBES) : nothing
