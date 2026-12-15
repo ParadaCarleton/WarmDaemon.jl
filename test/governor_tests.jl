@@ -33,6 +33,16 @@ end
     @test G.LIMITS[] == defaults
 end
 
+@testset "a repository can switch the governor off" begin
+    off = G.Limits(; largest = 0, pressure = 0)
+    memory = G.fresh_memory()
+    for (free, swapping) in ((100gib, false), (10gib, false), (0, false), (-gib, false), (100gib, true))
+        reading = G.decide(free, typemax(Int), swapping, memory, 100 * second, off)
+        @test (reading.step, reading.wanted) == (0, :none)
+        memory = reading.memory
+    end
+end
+
 @testset "a reading releases under pressure and collects when a past step no longer fits" begin
     """Make a free-memory sample in bytes at `at` seconds."""
     sample(free::Integer, at::Integer)::NamedTuple = (; free, at)

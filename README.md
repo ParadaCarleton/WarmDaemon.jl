@@ -80,6 +80,12 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 8 * 2^30)
 ```
 
 `src/governor.jl` lists the limits.
+Every repository gets the governor.
+To switch it off, set the largest step and the pressure limit to 0 in `startup`:
+
+```julia
+WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressure = 0)
+```
 
 ## Restarts
 
