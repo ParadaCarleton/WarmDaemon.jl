@@ -211,14 +211,22 @@ end
 
 @testset "a turn under pressure stores the default step and releases" begin
     mktempdir() do mount
-        foreach(pair -> write(joinpath(mount, pair[1]), pair[2]),
-                ("memory.max" => "1000\n", "memory.current" => "5000\n", "memory.stat" => "inactive_file 0\n"))
+        write(joinpath(mount, "memory.max"), "1000\n")
+        write(joinpath(mount, "memory.current"), "5000\n")
+        write(joinpath(mount, "memory.stat"), "inactive_file 0\n")
         writes, releases = Int[], Ref(0)
+        readings = NamedTuple[]
+        report = Base.Fix1(push!, readings)
         release() = releases[] += 1
-        first_turn = G.turn!(mount, "", Base.Fix1(push!, writes), release, G.fresh_memory(), defaults)
-        G.turn!(mount, "", Base.Fix1(push!, writes), release, first_turn, defaults)
+        first_turn = G.turn!(mount, "", Base.Fix1(push!, writes), release, G.fresh_memory(), defaults; report)
+        G.turn!(mount, "", Base.Fix1(push!, writes), release, first_turn, defaults; report)
         @test writes == [0, 0]
         @test releases[] == 1  # the second turn falls within the gap
+        @test length(readings) == 2
+        reading = first(readings)
+        @test reading.step == 0 && reading.wanted === :release && reading.free < 0 && !reading.swapping
+        @test Set(keys(reading)) == Set((:at, :free, :room, :live, :swapping, :step, :wanted))
+        @test last(readings).wanted === :none
     end
 end
 
@@ -287,18 +295,6 @@ end
     kinds = [split(line, ' ')[2] for line in lines(stream)]
     @test kinds == ["first", "zero", "collect", "step", "release", "beat"]
     @test occursin("swap=yes", lines(stream)[2]) && occursin("room=none", lines(stream)[3])
-end
-
-@testset "a turn reports its decision" begin
-    mktempdir() do mount
-        foreach(pair -> write(joinpath(mount, pair[1]), pair[2]),
-                ("memory.max" => "1000\n", "memory.current" => "5000\n", "memory.stat" => "inactive_file 0\n"))
-        readings = NamedTuple[]
-        G.turn!(mount, "", _ -> nothing, () -> nothing, G.fresh_memory(), defaults; report = Base.Fix1(push!, readings))
-        (reading,) = readings
-        @test reading.step == 0 && reading.wanted === :release && reading.free < 0 && !reading.swapping
-        @test Set(keys(reading)) == Set((:at, :free, :room, :live, :swapping, :step, :wanted))
-    end
 end
 
 @testset "the log trims to its last megabyte at a job's start" begin
