@@ -149,7 +149,9 @@ run, inside the job that asked: hq owns every box's CPUs, so the daemon does no 
 """
 function serve()::Union{}
     socket = ENV["WARMD_SOCKET"]
-    write_status(ENV["WARMD_STATUS"])
+    status = ENV["WARMD_STATUS"]
+    write_status(status)
+    Governor.LOG_PATH[] = joinpath(dirname(status), "governor.log")
     journal("warmd ready, unloaded: hash $(ENV["WARMD_HASH"]) pid $(getpid()) threads $(Threads.nthreads()) socket $socket image $(unsafe_string(Base.JLOptions().image_file))")
     # The gate revises on its own terms, so DaemonMode gets no reviser.
     DaemonMode.serve_sync(socket, false, DaemonMode.noreviser; print_stack = true)

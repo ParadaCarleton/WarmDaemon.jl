@@ -239,6 +239,8 @@ end
 const HEARTBEAT = 30.0  # seconds between log lines while nothing changes
 const LOG_LIMIT = 4 * 2^20  # a longer log keeps its last LOG_KEEP bytes at the next job
 const LOG_KEEP = 2^20
+"""The governor log path set by the daemon before serving requests."""
+const LOG_PATH = Ref{Union{Nothing, String}}(nothing)
 
 """The log of a job's decisions: one line per change between a zero and a positive step, per collection or release, and per `HEARTBEAT`."""
 mutable struct DecisionLog{Stream <: IO}
@@ -290,12 +292,6 @@ function trim_log(path::AbstractString)::Nothing
     return nothing
 end
 
-"""The path of the governor log, beside the daemon's status file; nothing when no status file is set."""
-function log_path()::Union{Nothing, String}
-    status = get(ENV, "WARMD_STATUS", "")
-    return isempty(status) ? nothing : joinpath(dirname(status), "governor.log")
-end
-
 """What a governor knows before its first reading."""
 fresh_memory()::NamedTuple = (released = nothing, largest = 0)
 
@@ -322,7 +318,7 @@ end
 function govern_host(timer::Timer, limits::Limits)::Nothing
     store_increment!(0)
     mount, group = "/sys/fs/cgroup", isfile("/proc/self/cgroup") ? cgroup_path(read("/proc/self/cgroup", String)) : ""
-    path = log_path()
+    path = LOG_PATH[]
     path === nothing && return govern(timer, mount, group, store_increment!, release_host_memory, limits)
     isfile(path) && trim_log(path)
     return open(path, "a") do stream

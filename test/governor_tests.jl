@@ -298,7 +298,7 @@ end
     end
 end
 
-@testset "the log trims to its last megabyte at a job's start and sits beside the status file" begin
+@testset "the log trims to its last megabyte at a job's start" begin
     mktempdir() do directory
         path = joinpath(directory, "governor.log")
         write(path, "short\n")
@@ -309,25 +309,20 @@ end
         G.trim_log(path)
         kept = read(path, String)
         @test filesize(path) <= G.LOG_KEEP && startswith(kept, "12:00:00 beat") && endswith(kept, "\n")
-        withenv("WARMD_STATUS" => joinpath(directory, "status")) do
-            @test G.log_path() == path
-        end
-        withenv("WARMD_STATUS" => nothing) do
-            @test G.log_path() === nothing
-        end
     end
 end
 
 @testset "a governed job appends its start, decisions and end to governor.log" begin
     mktempdir() do directory
-        withenv("WARMD_STATUS" => joinpath(directory, "status")) do
-            G.LIMITS[] = G.Limits(; reserve = 0, smallest = 0, largest = 3, heap_cap = false)
-            try
-                @test G.governed(() -> (sleep(4G.INTERVAL); 0)) == 0
-                @test G.governed(() -> (sleep(2G.INTERVAL); 0)) == 0
-            finally
-                G.LIMITS[] = defaults
-            end
+        previous_path = G.LOG_PATH[]
+        G.LOG_PATH[] = joinpath(directory, "governor.log")
+        G.LIMITS[] = G.Limits(; reserve = 0, smallest = 0, largest = 3, heap_cap = false)
+        try
+            @test G.governed(() -> (sleep(4G.INTERVAL); 0)) == 0
+            @test G.governed(() -> (sleep(2G.INTERVAL); 0)) == 0
+        finally
+            G.LIMITS[] = defaults
+            G.LOG_PATH[] = previous_path
         end
         lines = readlines(joinpath(directory, "governor.log"))
         @test count(contains(" job start "), lines) == 2 && count(contains(" job end"), lines) == 2
