@@ -278,13 +278,17 @@ end
 end
 
 @testset "the decision log writes a line per change, collection, release and heartbeat" begin
-    reading(; at = 0, step = 2gib, wanted = :none, swapping = false, free = 5gib, room = 3gib, live = 18gib) = (; at, free, room, live, swapping, step, wanted)
-    lines(stream::IOBuffer) = split(String(copy(stream.data[1:stream.size])), '\n'; keepempty = false)
+    """Make a governor reading for the log."""
+    function reading(; at::Integer = 0, step::Integer = 2gib, wanted::Symbol = :none,
+                     swapping::Bool = false, room::Integer = 3gib)::NamedTuple
+        return (; at, free = 5gib, room, live = 18gib, swapping, step, wanted)
+    end
     stream = IOBuffer()
     log = G.DecisionLog(stream, "governor.log")
     G.record!(log, reading(); time = 0)
     G.record!(log, reading(; at = 5second, step = 3gib); time = 5)  # same class, inside the heartbeat
-    @test length(lines(stream)) == 1 && occursin(" first step=2.0GiB free=5.0GiB room=3.0GiB live=18.0GiB swap=no act=none", lines(stream)[1])
+    initial_line = only(readlines(seekstart(copy(stream))))
+    @test occursin(" first step=2.0GiB free=5.0GiB room=3.0GiB live=18.0GiB swap=no act=none", initial_line)
     G.record!(log, reading(; at = 6second, step = 0, swapping = true); time = 6)
     G.record!(log, reading(; at = 7second, step = 0, swapping = true); time = 7)
     G.record!(log, reading(; at = 8second, step = 0, wanted = :collect, room = typemax(Int)); time = 8)
@@ -292,9 +296,10 @@ end
     G.record!(log, reading(; at = 10second, step = 1gib, wanted = :release); time = 10)
     G.record!(log, reading(; at = 11second, step = 1gib); time = 11)
     G.record!(log, reading(; at = 11second + round(Int, G.HEARTBEAT * second), step = 1gib); time = 41)
-    kinds = [split(line, ' ')[2] for line in lines(stream)]
+    entries = readlines(seekstart(stream))
+    kinds = [split(line, ' ')[2] for line in entries]
     @test kinds == ["first", "zero", "collect", "step", "release", "beat"]
-    @test occursin("swap=yes", lines(stream)[2]) && occursin("room=none", lines(stream)[3])
+    @test occursin("swap=yes", entries[2]) && occursin("room=none", entries[3])
 end
 
 @testset "the log trims to its last megabyte at a job's start" begin
