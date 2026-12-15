@@ -108,10 +108,10 @@ Fail the request if the job leaves an extension failed.
 function run_request(script_module::Module, args::AbstractVector{<:AbstractString})::Int
     request = parse_request(args)
     loaded = !isnothing(SETTINGS[])
-    restart = loaded ? device_problem(DEVICE_PROBES) : nothing
+    restart = HALF_REVISED[]
+    isnothing(restart) && loaded && (restart = device_problem(DEVICE_PROBES))
     # Before the first load too: the start loaded warmd's dependencies.
     isnothing(restart) && (restart = dependency_problem(INSTALLED_SOURCES, Revise.manifest_file()))
-    isnothing(restart) && (restart = HALF_REVISED[])
     if !isnothing(restart)
         print(stdout, REVISE_MARK, "\n", restart, "\n")
         journal("warmd: restarting cold: ", restart)

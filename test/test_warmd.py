@@ -1650,19 +1650,26 @@ def test_a_live_daemon_fails_a_run_revise_cannot_apply_and_stays(live: tuple[Pat
 
 
 @JULIA_TESTS
-def test_a_live_daemon_restarts_after_a_revision_throws_while_evaluating(live: tuple[Path, Path]) -> None:
-    state, repo = live
+def test_a_live_daemon_restarts_after_a_revision_throws_while_evaluating(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
     source = repo / "Toy" / "src" / "Toy.jl"
-    good = source.read_text()
-    pid = daemon_pid(state)
-    source.write_text(good.replace("module Toy\n", "module Toy\nusing NotADependencyOfToy\n", 1))
-    try:
+    startup = r'startup = "push!(WarmDaemon.DEVICE_PROBES, () -> println(stderr, \"DEVICE PROBE\"))"' + "\n"
+    with own_daemon(repo, LIVE_FILES, startup + LIVE_CONFIG) as state:
+        live = (state, repo)
+        first = live_client(live, "run", "args.jl")
+        assert first.returncode == 0, first.stdout + first.stderr
+        good = source.read_text()
+        pid = daemon_pid(state)
+        source.write_text(good.replace("module Toy\n", "module Toy\nusing NotADependencyOfToy\n", 1))
         broken = live_client(live, "run", "args.jl")
-    finally:
-        source.write_text(good)  # later tests share the daemon
-    assert broken.returncode == 1 and "Revise failed" in broken.stdout + broken.stderr, broken.stdout + broken.stderr
-    fixed = live_client(live, "run", "args.jl")
-    assert fixed.returncode == 0 and daemon_pid(state) != pid, fixed.stdout + fixed.stderr
+        assert broken.returncode == 1 and "Revise failed" in broken.stdout + broken.stderr, broken.stdout + broken.stderr
+        assert "DEVICE PROBE" in broken.stderr
+        assert daemon_pid(state) == pid
+        source.write_text(good)
+        fixed = live_client(live, "run", "args.jl")
+        assert fixed.returncode == 0 and daemon_pid(state) != pid, fixed.stdout + fixed.stderr
+        assert "restarting the daemon" in fixed.stderr
+        assert "DEVICE PROBE" not in fixed.stderr
 
 
 @JULIA_TESTS
