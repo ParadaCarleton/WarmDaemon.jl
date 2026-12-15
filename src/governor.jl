@@ -24,6 +24,11 @@ const SWAP_RATE = 16 * 2^20  # bytes swapped out per second that count as swappi
     smallest::Int = GIB  # a smaller step collects more often than Julia's default
     largest::Int = 4GIB
     pressure::Int = GIB  # with less free memory, release memory
+
+    function Limits(reserve::Integer, smallest::Integer, largest::Integer, pressure::Integer)
+        min(reserve, smallest, largest, pressure) >= 0 || throw(ArgumentError("governor limits must be nonnegative"))
+        return new(reserve, smallest, largest, pressure)
+    end
 end
 
 """The limits that `start!` gives the daemon's governor."""

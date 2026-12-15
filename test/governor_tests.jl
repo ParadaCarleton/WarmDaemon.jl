@@ -26,6 +26,10 @@ end
     @test G.bounded_step(4gib, typemax(Int), false, G.Limits(; reserve = 0, smallest = 0)) == 2gib
     @test !G.release_due(0, nothing, 0, G.Limits(; pressure = 0))
     @test_throws MethodError G.Limits(; largets = 8gib)
+    @test_throws ArgumentError G.Limits(; reserve = -1)
+    @test_throws ArgumentError G.Limits(; smallest = -1)
+    @test_throws ArgumentError G.Limits(; largest = -1)
+    @test_throws ArgumentError G.Limits(; pressure = -1)
     @test G.LIMITS[] == defaults
 end
 
