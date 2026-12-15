@@ -101,6 +101,12 @@ end
         pages = Sys.total_physical_memory() ÷ ccall(:getpagesize, Cint, ())
         @test all(count -> count <= pages, (statistics.free_count, statistics.wire_count, statistics.external_page_count))
         @test statistics.speculative_count <= statistics.free_count
+    elseif Sys.islinux()
+        # On a memory-limited worker, the host sample must not be constrained by the worker's cgroup.
+        before = Sys.free_physical_memory()
+        available = G.host_memory().available
+        after = Sys.free_physical_memory()
+        @test min(before, after) - min(gib, min(before, after)) <= available <= max(before, after) + gib
     end
 end
 
@@ -148,6 +154,11 @@ end
         level!(leaf; high = 200, current = 500)  # a squeeze: the limit sits under the usage
         @test G.free_bytes(mount, "/slice/unit", 10_000) == -300
         @test G.free_bytes(mount, "", 10_000) == 10_000  # no cgroup v2
+        level!(joinpath(mount, "slice"); high = 18gib, current = 18gib, inactive = 7gib)
+        level!(leaf; current = 18gib)
+        free = G.free_bytes(mount, "/slice/unit", 10gib)
+        @test free == 7gib
+        @test G.bounded_step(free, typemax(Int), false, defaults) == 5gib ÷ 2
     end
     @test G.cgroup_path("0::/a/b\n") == "/a/b"
     @test G.cgroup_path("12:memory:/a\n") == ""

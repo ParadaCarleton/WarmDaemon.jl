@@ -112,7 +112,7 @@ function host_memory()::@NamedTuple{available::Int, swapped::Int}
     page = Int(ccall(:getpagesize, Cint, ()))
     Sys.isapple() && return mac_memory(mac_statistics(), page)
     Sys.islinux() || error("the governor reads the memory of Linux and macOS")
-    return (available = Int(Sys.free_memory()), swapped = swapped_pages(read("/proc/vmstat", String)) * page)
+    return (available = Int(Sys.free_physical_memory()), swapped = swapped_pages(read("/proc/vmstat", String)) * page)
 end
 
 """
@@ -205,7 +205,9 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     host = host_memory()
     now = time_ns()
     (; swapping, swapped, read_at, swapped_at) = swap_reading(memory, host.swapped, started, now)
-    free = free_bytes(mount, group, host.available)
+    # Without a v2 path, retain libuv's cgroup v1 bound.
+    available = Sys.islinux() && isempty(group) ? min(host.available, Int(Sys.free_memory())) : host.available
+    free = free_bytes(mount, group, available)
     room = heap_room(Base.JLOptions().heap_size_hint, ccall(:jl_gc_live_bytes, Int64, ()))
     previous_largest = memory.largest
     (; step, wanted, memory) = decide(free, room, swapping, memory, now, limits)
