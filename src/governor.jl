@@ -310,11 +310,21 @@ function record!(log::DecisionLog, reading::NamedTuple; time::Real = Base.time()
     return nothing
 end
 
-"""Keep the last `LOG_KEEP` bytes of the file `path` when it passes `LOG_LIMIT`."""
+"""Replace an oversized log with the complete lines in its last `LOG_KEEP` bytes."""
 function trim_log(path::AbstractString)::Nothing
-    filesize(path) > LOG_LIMIT || return nothing
-    tail = open(io -> (seek(io, filesize(path) - LOG_KEEP); read(io, String)), path)
-    write(path, tail[something(findfirst('\n', tail), 0) + 1:end])
+    metadata = stat(path)
+    metadata.size > LOG_LIMIT || return nothing
+    tail = open(path) do stream
+        seek(stream, metadata.size - LOG_KEEP - 1)
+        read(stream, UInt8) == UInt8('\n') || readline(stream)
+        return read(stream, String)
+    end
+    mktemp(dirname(path)) do temporary, stream
+        write(stream, tail) == ncodeunits(tail) || throw(Base.IOError("short log write", Base.UV_EIO))
+        close(stream)
+        chmod(temporary, filemode(metadata) & 0o777)
+        Base.rename(temporary, path)
+    end
     return nothing
 end
 

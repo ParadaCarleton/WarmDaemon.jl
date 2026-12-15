@@ -309,6 +309,14 @@ end
         G.trim_log(path)
         kept = read(path, String)
         @test filesize(path) <= G.LOG_KEEP && startswith(kept, "12:00:00 beat") && endswith(kept, "\n")
+        exact_tail = repeat("end\n", G.LOG_KEEP ÷ 4)
+        original = repeat("old\n", G.LOG_LIMIT ÷ 4) * exact_tail
+        write(path, original)
+        open(path) do reader
+            G.trim_log(path)
+            @test read(reader, String) == original
+            @test read(path, String) == exact_tail
+        end
     end
 end
 
