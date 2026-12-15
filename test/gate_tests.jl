@@ -158,16 +158,18 @@ end
 @testset "a revision that throws while it evaluates code marks the daemon half-revised" begin
     tree = mktempdir()
     source, _ = load_gate_package(tree, "GateHalf")
+    good = read(source, String)
     W.record_stamps!(tree)
-    try
-        broken = @lock W.Revise.revise_lock begin
+    @lock W.Revise.revise_lock begin
+        try
             replace_file(source, "module GateHalf\nusing NotADependencyOfGateHalf\nend\n")
-            W.apply_edits(tree)
+            @test startswith(W.apply_edits(tree), "Revise failed:")
+            @test W.HALF_REVISED[] isa String
+        finally
+            replace_file(source, good)
+            W.HALF_REVISED[] = nothing
+            @test W.apply_edits(tree) === nothing
         end
-        @test startswith(broken, "Revise failed:")
-        @test W.HALF_REVISED[] isa String
-    finally
-        W.HALF_REVISED[] = nothing
     end
 end
 
