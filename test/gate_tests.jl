@@ -194,6 +194,28 @@ end
     end
 end
 
+@testset "a deferred error re-evaluating a dependent constant fails the revision" begin
+    tree = mktempdir()
+    original = "module GateDeferred\nconst INPUT = 1\nconst ANSWER = Int(INPUT)\nanswer() = ANSWER\nend\n"
+    source, gate_module = load_gate_package(tree, "GateDeferred", original)
+    W.record_stamps!(tree)
+    @lock W.Revise.revise_lock begin
+        try
+            replace_file(source, replace(original, "INPUT = 1" => "INPUT = \"one\""))
+            broken = W.apply_edits(tree)
+            @test startswith(broken, "Revise failed:")
+            @test occursin("GateDeferred.jl", broken)
+            @test Base.invokelatest(() -> gate_module.INPUT) == "one"
+            @test W.HALF_REVISED[] isa String
+        finally
+            replace_file(source, replace(original, "INPUT = 1" => "INPUT = 2"))
+            W.HALF_REVISED[] = nothing
+            @test W.apply_edits(tree) === nothing
+            @test Base.invokelatest(gate_module.answer) == 2
+        end
+    end
+end
+
 @testset "an inactive Revise cannot approve a request" begin
     tree = mktempdir()
     source, _ = load_gate_package(tree, "GateInactive")

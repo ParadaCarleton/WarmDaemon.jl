@@ -133,8 +133,11 @@ end
 """Reason to restart before the next request after a failed revision may have changed definitions."""
 const HALF_REVISED = Ref{Union{Nothing, String}}(nothing)
 
-"""Apply queued revisions. Require a restart if a failed pass may have changed definitions."""
-function revise_pending!()::Nothing
+"""Apply queued revisions. Report deferred errors and mark a failed pass that may have changed definitions."""
+function revise_pending!()::Union{Nothing, String}
+    previous_errors = @lock Revise.revise_lock begin
+        isempty(Revise.queue_errors) ? nothing : copy(Revise.queue_errors)
+    end
     world = Base.get_world_counter()
     try
         Revise.revise(; throw = true)
@@ -144,7 +147,14 @@ function revise_pending!()::Nothing
         end
         rethrow()
     end
-    return nothing
+    failures = @lock Revise.revise_lock if !isempty(Revise.queue_errors)
+        [(; file = joinpath(Revise.basedir(data), file), problem = first(details))
+         for ((data, file), details) in Revise.queue_errors
+         if isnothing(previous_errors) || get(previous_errors, (data, file), nothing) !== details]
+    end
+    (isnothing(failures) || isempty(failures)) && return nothing
+    HALF_REVISED[] = "a revision failed after it began applying edits"
+    return "Revise failed:\n" * join(sort!(["$(failure.file): $(sprint(showerror, failure.problem))" for failure in failures]), "\n")
 end
 
 """
@@ -157,8 +167,9 @@ function apply_edits(tree::AbstractString)::Union{Nothing, String}
         try
             changed = stamp_and_queue!(tree) > 0
             changed |= follow_environment!(tree)
-            revise_pending!()
-            changed && forget_setups!()
+            problem = revise_pending!()
+            (changed || !isnothing(problem)) && forget_setups!()
+            isnothing(problem) || return problem
             deferred = @lock Revise.revise_lock [joinpath(Revise.basedir(data), file)
                 for (data, file) in Revise.revision_queue if haskey(Revise.missing_file_times, (data, file))]
             isempty(deferred) || return "Revise deferred missing source files:\n" * join(sort!(deferred), "\n")
