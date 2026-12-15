@@ -32,6 +32,9 @@ end
 """The limits that each job's governor reads."""
 const LIMITS = Ref(Limits())
 
+"""Check whether the limits disable both the increment and pressure-based release."""
+disabled(limits::Limits)::Bool = iszero(limits.largest) && iszero(limits.pressure)
+
 """
 Limit the collector step to half the free memory above the reserve, the remaining heap room, and the largest step.
 Return zero during swap activity or when the result is below the smallest step.
@@ -183,7 +186,7 @@ end
 
 """Whether `free` bytes at `now` call for a release, the last one having run at `released`; both are `time_ns` readings."""
 function release_due(free::Integer, released::Union{Nothing, Integer}, now::Integer, limits::Limits)::Bool
-    return free < limits.pressure && (released === nothing || (now - released) / 1e9 > RELEASE_GAP)
+    return !disabled(limits) && free < limits.pressure && (released === nothing || (now - released) / 1e9 > RELEASE_GAP)
 end
 
 """
