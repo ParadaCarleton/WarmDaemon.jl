@@ -270,7 +270,7 @@ end
     reading(; at = 0, step = 2gib, wanted = :none, swapping = false, free = 5gib, room = 3gib, live = 18gib) = (; at, free, room, live, swapping, step, wanted)
     lines(stream::IOBuffer) = split(String(copy(stream.data[1:stream.size])), '\n'; keepempty = false)
     stream = IOBuffer()
-    log = G.DecisionLog(stream)
+    log = G.DecisionLog(stream, "governor.log")
     G.record!(log, reading(); time = 0)
     G.record!(log, reading(; at = 5second, step = 3gib); time = 5)  # same class, inside the heartbeat
     @test length(lines(stream)) == 1 && occursin(" first step=2.0GiB free=5.0GiB room=3.0GiB live=18.0GiB swap=no act=none", lines(stream)[1])

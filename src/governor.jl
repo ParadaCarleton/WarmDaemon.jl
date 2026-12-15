@@ -227,12 +227,12 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     room = step_room(limits, Base.JLOptions().heap_size_hint, live)
     previous_largest = memory.largest
     (; step, wanted, memory) = decide(free, room, swapping, memory, now, limits)
-    report((; at = now, free, room, live = Int(live), swapping, step, wanted))
     set_increment(step)
     if wanted === :collect || (wanted === :release && previous_largest > step)
         collect_for_target()
     end
     wanted === :release && release()
+    report((; at = now, free, room, live = Int(live), swapping, step, wanted))
     return (; memory..., swapped, read_at, swapped_at)
 end
 
@@ -245,11 +245,37 @@ const LOG_PATH = Ref{Union{Nothing, String}}(nothing)
 """The log of a job's decisions: one line per change between a zero and a positive step, per collection or release, and per `HEARTBEAT`."""
 mutable struct DecisionLog{Stream <: IO}
     stream::Stream
+    path::String
     zero_step::Union{Nothing, Bool}
     logged_at::Union{Nothing, Int}
+    failed::Bool
 end
 
-DecisionLog(stream::IO) = DecisionLog(stream, nothing, nothing)
+"""Start a decision log for `stream` at `path`."""
+DecisionLog(stream::IO, path::AbstractString)::DecisionLog = DecisionLog(stream, path, nothing, nothing, false)
+
+"""Return the result of `action`. Report filesystem errors to the client and return nothing."""
+function try_log_io(action::Action, path::AbstractString) where {Action}
+    try
+        return action()
+    catch problem
+        problem isa Union{SystemError, Base.IOError} || rethrow()
+        println(stderr, "warmd: governor log ", path, ": ", sprint(showerror, problem))
+        return nothing
+    end
+end
+
+"""Write and flush a line. Stop writing to the file for this job after an I/O failure."""
+function append_log!(log::DecisionLog, line::AbstractString)::Nothing
+    log.failed && return nothing
+    written = try_log_io(log.path) do
+        write(log.stream, line, '\n') == ncodeunits(line) + 1 || throw(Base.IOError("short log write", Base.UV_EIO))
+        flush(log.stream)
+        return true
+    end
+    log.failed = written === nothing
+    return nothing
+end
 
 """`bytes` in GiB with two decimals; `none` for an unbounded room."""
 gib_text(bytes::Integer)::String = bytes >= typemax(Int) ÷ 2 ? "none" : string(round(bytes / GIB; digits = 2), "GiB")
@@ -266,6 +292,7 @@ end
 
 """Write the line for `reading` when it changes the class of the step, calls for a collection or release, or `HEARTBEAT` passed."""
 function record!(log::DecisionLog, reading::NamedTuple; time::Real = Base.time())::Nothing
+    log.failed && return nothing
     zero_step = iszero(reading.step)
     why = if log.zero_step === nothing
         :first
@@ -278,8 +305,7 @@ function record!(log::DecisionLog, reading::NamedTuple; time::Real = Base.time()
     else
         return nothing
     end
-    println(log.stream, decision_line(time, why, reading))
-    flush(log.stream)
+    append_log!(log, decision_line(time, why, reading))
     log.zero_step, log.logged_at = zero_step, reading.at
     return nothing
 end
@@ -320,16 +346,30 @@ function govern_host(timer::Timer, limits::Limits)::Nothing
     mount, group = "/sys/fs/cgroup", isfile("/proc/self/cgroup") ? cgroup_path(read("/proc/self/cgroup", String)) : ""
     path = LOG_PATH[]
     path === nothing && return govern(timer, mount, group, store_increment!, release_host_memory, limits)
-    isfile(path) && trim_log(path)
-    return open(path, "a") do stream
-        println(stream, Libc.strftime("%Y-%m-%d %H:%M:%S", time()), " job start reserve=", gib_text(limits.reserve), " smallest=", gib_text(limits.smallest),
-                " largest=", gib_text(limits.largest), " pressure=", gib_text(limits.pressure), " heap_cap=", limits.heap_cap, " hint=", gib_text(Base.JLOptions().heap_size_hint))
+    stream = try_log_io(path) do
+        if isfile(path)
+            trim_log(path)
+        elseif ispath(path)
+            throw(Base.IOError("expected a regular log file", Base.UV_EINVAL))
+        end
+        return open(path, "a")
+    end
+    stream === nothing && return govern(timer, mount, group, store_increment!, release_host_memory, limits)
+    log = DecisionLog(stream, path)
+    try
+        append_log!(log, string(Libc.strftime("%F %T", time()), " job start reserve=", gib_text(limits.reserve),
+                               " smallest=", gib_text(limits.smallest), " largest=", gib_text(limits.largest),
+                               " pressure=", gib_text(limits.pressure), " heap_cap=", limits.heap_cap,
+                               " hint=", gib_text(Base.JLOptions().heap_size_hint)))
+        govern(timer, mount, group, store_increment!, release_host_memory, limits; report = Base.Fix1(record!, log))
+    finally
         try
-            govern(timer, mount, group, store_increment!, release_host_memory, limits; report = Base.Fix1(record!, DecisionLog(stream)))
+            append_log!(log, clock_text(time()) * " job end")
         finally
-            println(stream, clock_text(time()), " job end")
+            try_log_io(() -> close(stream), path)
         end
     end
+    return nothing
 end
 
 """

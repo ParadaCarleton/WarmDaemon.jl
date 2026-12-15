@@ -1770,9 +1770,13 @@ def test_a_live_daemon_governs_its_collector_within_the_trees_limits(tmp_path: P
     with own_daemon(repo, files, config) as state:
         other_status = tmp_path / "status"
         done = live_client((state, repo), "run", "governor.jl", WARMD_STATUS=str(other_status))
-        assert (state / "toy" / "governor.log").is_file()
+        governor_log = state / "toy" / "governor.log"
+        assert governor_log.is_file()
         assert not other_status.with_name("governor.log").exists()
+        governor_log.unlink()
+        governor_log.mkdir()
         suite = live_client((state, repo), "test", "Toy/test/step_tests.jl")
         log = (state / "loop.log").read_text()[-4000:]
     assert done.returncode == 0 and "GOVERNOR ok" in done.stdout, done.stdout + done.stderr + log
     assert suite.returncode == 0, suite.stdout + suite.stderr + log
+    assert "expected a regular log file" in suite.stdout + suite.stderr
