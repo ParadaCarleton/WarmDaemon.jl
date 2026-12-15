@@ -132,14 +132,18 @@ function read_limit(path::AbstractString)::Int
     return text == "max" ? typemax(Int) : parse(Int, text)
 end
 
-"""The bytes charged to the cgroup `dir`, less its inactive file cache, which the kernel reclaims first."""
+"""The bytes charged to `dir`, less inactive file cache that can be reclaimed without writeback."""
 function working_set(dir::AbstractString)::Int
-    inactive = match(r"^inactive_file (\d+)$"m, read(joinpath(dir, "memory.stat"), String))
+    stats = read(joinpath(dir, "memory.stat"), String)
+    inactive = match(r"^inactive_file (\d+)$"m, stats)
     inactive === nothing && error("$dir/memory.stat has no inactive_file")
     cache = parse(Int, inactive[1]::AbstractString)
     current = parse(Int, read(joinpath(dir, "memory.current"), String))
     # The kernel files are separate snapshots. Ignore cache credit if the cache exceeds the charge.
-    return cache <= current ? current - cache : current
+    cache > current && return current
+    # Charge dirty pages conservatively because memory.stat does not separate active and inactive dirty pages.
+    writeback = sum(found -> parse(Int, found[1]::AbstractString), eachmatch(r"^file_(?:dirty|writeback) (\d+)$"m, stats); init = 0)
+    return current - max(0, cache - writeback)
 end
 
 """The least of `available` and the bytes left under each limit of cgroup `group` and its ancestors below `mount`."""

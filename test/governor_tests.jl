@@ -147,12 +147,13 @@ end
 @testset "free memory is the tightest limit among a cgroup and its ancestors" begin
     """Write one level of a cgroup fixture."""
     function level!(dir::AbstractString; high::Union{AbstractString, Integer} = "max",
-        max::Union{AbstractString, Integer} = "max", current::Integer = 0, inactive::Integer = 0)::Nothing
+        max::Union{AbstractString, Integer} = "max", current::Integer = 0, inactive::Integer = 0,
+        dirty::Integer = 0, writeback::Integer = 0)::Nothing
         mkpath(dir)
         for (filename, contents) in (("memory.high", high), ("memory.max", max), ("memory.current", current))
             write(joinpath(dir, filename), string(contents, '\n'))
         end
-        write(joinpath(dir, "memory.stat"), "anon 5\ninactive_file $inactive\n")
+        write(joinpath(dir, "memory.stat"), "anon 5\ninactive_file $inactive\nfile_dirty $dirty\nfile_writeback $writeback\n")
         return nothing
     end
     mktempdir() do mount
@@ -173,6 +174,8 @@ end
         free = G.free_bytes(mount, "/slice/unit", 10gib)
         @test free == 7gib
         @test G.bounded_step(free, typemax(Int), false, defaults) == 5gib ÷ 2
+        level!(joinpath(mount, "slice"); high = 18gib, current = 18gib, inactive = 7gib, dirty = 5gib, writeback = 2gib)
+        @test G.free_bytes(mount, "/slice/unit", 10gib) == 0
     end
     @test G.cgroup_path("0::/a/b\n") == "/a/b"
     @test G.cgroup_path("12:memory:/a\n") == ""
