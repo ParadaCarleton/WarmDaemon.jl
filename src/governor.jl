@@ -249,19 +249,22 @@ function govern(timer::Timer, mount::AbstractString, group::AbstractString, set_
 end
 
 """Govern this process's collector from the host's memory until `timer` closes. A Julia without the option throws."""
-function govern_host(timer::Timer)::Nothing
+function govern_host(timer::Timer, limits::Limits)::Nothing
     store_increment!(0)
     mount, group = "/sys/fs/cgroup", isfile("/proc/self/cgroup") ? cgroup_path(read("/proc/self/cgroup", String)) : ""
-    return govern(timer, mount, group, store_increment!, release_host_memory, LIMITS[])
+    return govern(timer, mount, group, store_increment!, release_host_memory, limits)
 end
 
 """
 Return the exit code of `job`, with `governor` running beside it on the interactive thread until the job ends.
 A failed governor turns exit code 0 into 1; a failure of the job's own keeps its code or its exception.
+Run the job directly when both opt-out limits are zero.
 """
-function governed(job::Job, governor::Governing)::Int where {Job, Governing}
+function governed(job::Job, governor::Governing = govern_host)::Int where {Job, Governing}
+    limits = LIMITS[]
+    disabled(limits) && return job()::Int
     timer = Timer(INTERVAL; interval = INTERVAL)
-    task = errormonitor(Threads.@spawn :interactive governor(timer))
+    task = errormonitor(Threads.@spawn :interactive governor(timer, limits))
     code, failed = 0, false
     try
         code = job()::Int
