@@ -1650,6 +1650,22 @@ def test_a_live_daemon_fails_a_run_revise_cannot_apply_and_stays(live: tuple[Pat
 
 
 @JULIA_TESTS
+def test_a_live_daemon_restarts_after_a_revision_throws_while_evaluating(live: tuple[Path, Path]) -> None:
+    state, repo = live
+    source = repo / "Toy" / "src" / "Toy.jl"
+    good = source.read_text()
+    pid = daemon_pid(state)
+    source.write_text(good.replace("module Toy\n", "module Toy\nusing NotADependencyOfToy\n", 1))
+    try:
+        broken = live_client(live, "run", "args.jl")
+    finally:
+        source.write_text(good)  # later tests share the daemon
+    assert broken.returncode == 1 and "Revise failed" in broken.stdout + broken.stderr, broken.stdout + broken.stderr
+    fixed = live_client(live, "run", "args.jl")
+    assert fixed.returncode == 0 and daemon_pid(state) != pid, fixed.stdout + fixed.stderr
+
+
+@JULIA_TESTS
 def test_a_live_stop_ends_the_daemon_and_the_loop_starts_another(live: tuple[Path, Path]) -> None:
     state, repo = live
     pid = daemon_pid(state)

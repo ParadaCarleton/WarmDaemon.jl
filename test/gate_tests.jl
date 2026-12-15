@@ -149,9 +149,26 @@ end
     end
     @test startswith(broken, "Revise failed:")
     @test isempty(W.MODULES)
+    @test W.HALF_REVISED[] === nothing  # a parse error changes no definition
     replace_file(source, "module GateBroken\nanswer() = 3\nend\n")
     @test W.apply_edits(tree) === nothing
     @test Base.invokelatest(gate_module.answer) == 3
+end
+
+@testset "a revision that throws while it evaluates code marks the daemon half-revised" begin
+    tree = mktempdir()
+    source, _ = load_gate_package(tree, "GateHalf")
+    W.record_stamps!(tree)
+    try
+        broken = @lock W.Revise.revise_lock begin
+            replace_file(source, "module GateHalf\nusing NotADependencyOfGateHalf\nend\n")
+            W.apply_edits(tree)
+        end
+        @test startswith(broken, "Revise failed:")
+        @test W.HALF_REVISED[] isa String
+    finally
+        W.HALF_REVISED[] = nothing
+    end
 end
 
 @testset "an inactive Revise cannot approve a request" begin

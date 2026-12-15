@@ -130,9 +130,13 @@ function retried_extension_problems()::Vector{String}
     return sort!(union((failed.problem for failed in values(UNPROVEN)), extension_problems()))
 end
 
+"""Why the next request must restart the daemon cold: a revision threw while it evaluated code, so definitions stand half-applied."""
+const HALF_REVISED = Ref{Union{Nothing, String}}(nothing)
+
 """
 Install a changed environment and apply every pending edit of `tree`; return why the run must fail, or `nothing`. Cached
 test setups hold values of the old code, so they build again after a change. Revise's log records go to the journal.
+A `ReviseEvalException` (an `import` or definition that failed to evaluate), not a parse error, sets `HALF_REVISED`.
 """
 function apply_edits(tree::AbstractString)::Union{Nothing, String}
     Revise.active[] || return "Revise is inactive. Enable it before running warmd."
@@ -149,6 +153,7 @@ function apply_edits(tree::AbstractString)::Union{Nothing, String}
             isempty(failed) ? nothing : join(failed, "\n")
         catch problem
             forget_setups!()
+            problem isa Revise.ReviseEvalException && (HALF_REVISED[] = "a revision threw while it evaluated code")
             "Revise failed:\n" * sprint(showerror, problem, catch_backtrace())
         end
     end
