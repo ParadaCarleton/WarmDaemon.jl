@@ -157,6 +157,8 @@ end
         @test G.free_bytes(mount, "/slice/unit", 10_000) == 100
         level!(leaf; high = 200, current = 500)  # a squeeze: the limit sits under the usage
         @test G.free_bytes(mount, "/slice/unit", 10_000) == -300
+        level!(leaf; high = 600, current = 500, inactive = 800)
+        @test G.free_bytes(mount, "/slice/unit", 10_000) == 100
         @test G.free_bytes(mount, "", 10_000) == 10_000  # no cgroup v2
         level!(joinpath(mount, "slice"); high = 18gib, current = 18gib, inactive = 7gib)
         level!(leaf; current = 18gib)

@@ -139,7 +139,10 @@ end
 function working_set(dir::AbstractString)::Int
     inactive = match(r"^inactive_file (\d+)$"m, read(joinpath(dir, "memory.stat"), String))
     inactive === nothing && error("$dir/memory.stat has no inactive_file")
-    return parse(Int, read(joinpath(dir, "memory.current"), String)) - parse(Int, inactive[1]::AbstractString)
+    cache = parse(Int, inactive[1]::AbstractString)
+    current = parse(Int, read(joinpath(dir, "memory.current"), String))
+    # The kernel files are separate snapshots. Ignore cache credit if the cache exceeds the charge.
+    return cache <= current ? current - cache : current
 end
 
 """The least of `available` and the bytes left under each limit of cgroup `group` and its ancestors below `mount`."""
