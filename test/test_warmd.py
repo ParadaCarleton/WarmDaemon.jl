@@ -1761,7 +1761,7 @@ def test_a_live_daemon_governs_its_collector_within_the_trees_limits(tmp_path: P
     script = ('observed = timedwait(() -> Base.JLOptions().heap_target_increment == 3, 10)\n'
               'println("GOVERNOR ", observed)\n')
     files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/")}, "governor.jl": script}
-    config = ('startup = "WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; reserve = 0, smallest = 0, largest = 3)"\n'
+    config = ('startup = "WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; reserve = 0, smallest = 0, largest = 3, heap_cap = false)"\n'
               + LIVE_CONFIG)
     item = ('@testitem "a suite is governed too" begin\n'
             '    @test timedwait(() -> Base.JLOptions().heap_target_increment == 3, 30) === :ok\n'
@@ -1772,6 +1772,8 @@ def test_a_live_daemon_governs_its_collector_within_the_trees_limits(tmp_path: P
         done = live_client((state, repo), "run", "governor.jl", WARMD_STATUS=str(other_status))
         governor_log = state / "toy" / "governor.log"
         assert governor_log.is_file()
+        readings = [line for line in governor_log.read_text().splitlines() if " first step=" in line]
+        assert readings and all(" room=none " not in line for line in readings)
         assert not other_status.with_name("governor.log").exists()
         governor_log.unlink()
         governor_log.mkdir()

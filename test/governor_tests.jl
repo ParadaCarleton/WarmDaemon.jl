@@ -260,9 +260,12 @@ end
 
 
 @testset "the heap cap switch decides whether the room below the hint bounds the step" begin
-    @test G.step_room(defaults, 10gib, 7gib) == 3gib
-    @test G.step_room(G.Limits(; heap_cap = false), 10gib, 7gib) == typemax(Int)
-    @test G.step_room(defaults, 0, 7gib) == typemax(Int)
+    uncapped = G.Limits(; heap_cap = false)
+    memory = (; released = nothing, largest = 4gib)
+    capped = G.decide(10gib, 0, false, memory, 0, defaults)
+    @test capped.step == 0 && capped.wanted === :collect
+    reading = G.decide(10gib, 0, false, memory, 0, uncapped)
+    @test reading.step == 4gib && reading.wanted === :none
     @test_throws MethodError G.Limits(; heap_cap = 1)
 end
 

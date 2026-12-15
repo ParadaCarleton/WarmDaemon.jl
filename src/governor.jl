@@ -53,9 +53,6 @@ collection: the step counts from the heap the next one leaves, without today's g
 """
 heap_room(hint::Integer, live::Integer)::Int = iszero(hint) ? typemax(Int) : Int(hint) - Int(live)
 
-"""The room below the heap-size `hint` that bounds the step: unbounded when `limits` set `heap_cap` to false."""
-step_room(limits::Limits, hint::Integer, live::Integer)::Int = limits.heap_cap ? heap_room(hint, live) : typemax(Int)
-
 """The pages swapped out since boot, from the text of Linux's `/proc/vmstat`."""
 function swapped_pages(text::AbstractString)::Int
     found = match(r"^pswpout (\d+)$"m, text)
@@ -201,10 +198,11 @@ the collector's target. Collect when it no longer fits: past the free memory, pa
 discard a target that exceeds that room.
 """
 function decide(free::Integer, room::Integer, swapping::Bool, memory::NamedTuple, now::Integer, limits::Limits)::NamedTuple
-    step = bounded_step(free, room, swapping, limits)
+    bound = limits.heap_cap ? room : typemax(Int)
+    step = bounded_step(free, bound, swapping, limits)
     largest = max(memory.largest, step)
     release_due(free, memory.released, now, limits) && return (; step, wanted = :release, memory = (released = now, largest = step))
-    past_hint = largest - limits.smallest > room || (iszero(step) && largest > room)
+    past_hint = largest - limits.smallest > bound || (iszero(step) && largest > bound)
     excess = !iszero(largest) && (swapping || largest > free || past_hint)
     excess && return (; step, wanted = :collect, memory = (; memory.released, largest = step))
     return (; step, wanted = :none, memory = (; memory.released, largest))
@@ -224,7 +222,7 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     available = Sys.islinux() && isempty(group) ? min(host.available, Int(Sys.free_memory())) : host.available
     free = free_bytes(mount, group, available)
     live = ccall(:jl_gc_live_bytes, Int64, ())
-    room = step_room(limits, Base.JLOptions().heap_size_hint, live)
+    room = heap_room(Base.JLOptions().heap_size_hint, live)
     previous_largest = memory.largest
     (; step, wanted, memory) = decide(free, room, swapping, memory, now, limits)
     set_increment(step)
