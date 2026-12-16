@@ -222,8 +222,8 @@ version = "0.1.7"
 
 [[deps.Revise]]
 deps = ["CRC32c", "CodeTracking", "FileWatching", "JuliaInterpreter", "LibGit2", "LoweredCodeUtils", "OrderedCollections", "Preferences", "REPL", "Serialization", "UUIDs"]
-git-tree-sha1 = "49a5af09a392b83788ef5111673fb227ee10a1c6"
-repo-rev = "4ead9553f96ed05b73bc346455ac884fd5cedbd2"
+git-tree-sha1 = "35a415cda8fdd181d4b6f1a956b171a778a7b7a8"
+repo-rev = "6067ab5172373afb041949075765b35fa80c91d9"
 repo-url = "https://github.com/ParadaCarleton/Revise.jl"
 uuid = "295af30f-e4ad-537b-8983-00126c2a3abe"
 version = "3.18.0"
