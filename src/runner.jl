@@ -320,7 +320,12 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
     lane_timings = ItemTiming[]
     run_lane() = for each in lane
         stopping[] && return
-        push!(lane_timings, run_recorded!(progress, each))
+        SerialGate.enter!(dispatcher, each) || return
+        try
+            push!(lane_timings, run_recorded!(progress, each))
+        finally
+            SerialGate.finish!(dispatcher, each)
+        end
     end
     function take_shared()::Float64
         seconds = 0.0

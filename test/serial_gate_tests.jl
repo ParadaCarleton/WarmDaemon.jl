@@ -49,6 +49,22 @@ end
     @test W.SerialGate.next!(gate) === nothing
 end
 
+@testset "an external lane uses the same serial slots as the queue" begin
+    gate = W.SerialGate.Dispatcher(["s1", "s2"], startswith("s"); limit = 1)
+    @test W.SerialGate.next!(gate) == "s1"
+    lane = @async W.SerialGate.enter!(gate, "serial from the GPU lane")
+    yield()
+    @test !istaskdone(lane)
+    W.SerialGate.finish!(gate, "s1")
+    @test fetch(lane)
+    shared = @async W.SerialGate.next!(gate)
+    yield()
+    @test !istaskdone(shared)
+    W.SerialGate.finish!(gate, "serial from the GPU lane")
+    @test fetch(shared) == "s2"
+    W.SerialGate.finish!(gate, "s2")
+end
+
 @testset "SerialGate rejects a limit below 1 and a finish without a slot" begin
     @test_throws ArgumentError W.SerialGate.Dispatcher(["s1"], startswith("s"); limit = 0)
     gate = W.SerialGate.Dispatcher(["s1"], startswith("s"); limit = 1)

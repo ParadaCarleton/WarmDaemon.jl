@@ -6,7 +6,7 @@ This module knows no other part of WarmDaemon.
 """
 module SerialGate
 
-public Dispatcher, next!, finish!, close!
+public Dispatcher, next!, enter!, finish!, close!
 
 """
 The pending items in start order, the test that marks an item serial, the most serial items to run at once, and how many run now.
@@ -54,7 +54,20 @@ function next!(dispatcher::Dispatcher{T})::Union{Nothing, T} where {T}
     end
 end
 
-"""Release the slot of `item`, which `next!` returned, and wake the workers that wait for one."""
+"""Reserve a slot for a serial item from another lane. Return false after `close!`."""
+function enter!(dispatcher::Dispatcher{T}, item::T)::Bool where {T}
+    Base.@lock dispatcher.lock begin
+        serial = dispatcher.is_serial(item)
+        while !dispatcher.closed && serial && dispatcher.running == dispatcher.limit
+            wait(dispatcher.lock)
+        end
+        dispatcher.closed && return false
+        serial && (dispatcher.running += 1)
+        return true
+    end
+end
+
+"""Release the slot of `item` from `next!` or `enter!`. Wake the waiting workers."""
 function finish!(dispatcher::Dispatcher{T}, item::T)::Nothing where {T}
     Base.@lock dispatcher.lock begin
         if dispatcher.is_serial(item)
