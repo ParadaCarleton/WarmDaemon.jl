@@ -17,6 +17,8 @@ using Test: Test, DefaultTestSet, TestSetException
 public serve, process_cpu_seconds, run_tree
 
 include("settings.jl")
+include("test_order.jl")
+include("serial_gate.jl")
 include("system.jl")
 include("governor.jl")
 include("runner.jl")

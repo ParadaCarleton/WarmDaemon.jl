@@ -1,0 +1,69 @@
+"""
+A dispatcher that hands out pending items to worker tasks and holds at most `limit` serial items in flight.
+A worker asks `next!` for the first pending item it may start: any item that is not serial, or a serial item while fewer than
+`limit` serial items run. A worker that finds only serial items and a full gate waits, and `finish!` wakes it.
+This module knows no other part of WarmDaemon.
+"""
+module SerialGate
+
+public Dispatcher, next!, finish!, close!
+
+"""
+The pending items in start order, the test that marks an item serial, the most serial items to run at once, and how many run now.
+`pending` is read and written only inside `lock`.
+"""
+mutable struct Dispatcher{T, F <: Function}
+    const pending::Vector{T}
+    const is_serial::F
+    const limit::Int
+    const lock::Threads.Condition
+    running::Int
+    closed::Bool
+
+    function Dispatcher(pending::AbstractVector{T}, is_serial::F; limit::Int) where {T, F <: Function}
+        limit >= 1 || throw(ArgumentError("serial item limit must be at least 1, got $limit"))
+        return new{T, F}(collect(T, pending), is_serial, limit, Threads.Condition(), 0, false)
+    end
+end
+
+"""
+Return the first pending item that may start, and take it off the list. Wait while only serial items remain and the gate is full.
+Return `nothing` when no item is pending or `close!` ran. A returned serial item holds a slot until `finish!`.
+"""
+function next!(dispatcher::Dispatcher{T})::Union{Nothing, T} where {T}
+    Base.@lock dispatcher.lock begin
+        while true
+            (dispatcher.closed || isempty(dispatcher.pending)) && return nothing
+            index = findfirst(item -> !dispatcher.is_serial(item) || dispatcher.running < dispatcher.limit, dispatcher.pending)
+            if !isnothing(index)
+                item = popat!(dispatcher.pending, index)
+                dispatcher.is_serial(item) && (dispatcher.running += 1)
+                return item
+            end
+            wait(dispatcher.lock)
+        end
+    end
+end
+
+"""Release the slot of `item`, which `next!` returned, and wake the workers that wait for one."""
+function finish!(dispatcher::Dispatcher{T}, item::T)::Nothing where {T}
+    Base.@lock dispatcher.lock begin
+        if dispatcher.is_serial(item)
+            dispatcher.running > 0 || error("finish! of a serial item that holds no slot")
+            dispatcher.running -= 1
+            notify(dispatcher.lock; all = true)
+        end
+    end
+    return nothing
+end
+
+"""Hand out no further items: every waiting and every later `next!` returns `nothing`."""
+function close!(dispatcher::Dispatcher)::Nothing
+    Base.@lock dispatcher.lock begin
+        dispatcher.closed = true
+        notify(dispatcher.lock; all = true)
+    end
+    return nothing
+end
+
+end

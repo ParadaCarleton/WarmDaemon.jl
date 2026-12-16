@@ -135,6 +135,20 @@ Call `WarmDaemon.run_tree(tree)` to run the CPU items once.
 Shared items run in parallel, and `:alone` items run in series.
 The call returns whether the run passed.
 
+## Item order and `:serial` items
+
+Items start longest first, by the seconds of their last run.
+The daemon keeps those seconds in `durations.toml` beside its status file, so a restart keeps the order.
+`install.sh` copies the file of the installing machine to a box that has none.
+An item without a recorded time starts first.
+
+Tag an item `tags = [:serial]` when it derives AD rules: those queue on one global lock.
+At most two `:serial` items run at once (`SERIAL_ITEMS_AT_ONCE`).
+The other threads take items without the tag.
+A `:serial` item still runs beside other shared items; `:alone` items run after them, one at a time.
+`TestOrder` (`src/test_order.jl`) holds the durations and the order, and `SerialGate` (`src/serial_gate.jl`) holds the limit.
+Neither module knows the runner.
+
 Generate a system image trace with this command.
 
 ```sh

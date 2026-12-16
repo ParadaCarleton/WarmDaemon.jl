@@ -79,20 +79,20 @@ end
 
 @testset "the runner starts the longest items first, by their last run's seconds" begin
     names = ["order \"short\"", "order long", "order mid"]
-    merge!(W.DURATIONS, Dict(names[1] => 0.1, names[2] => 9.0, names[3] => 1.0))
+    merge!(W.TestOrder.DURATIONS, Dict(names[1] => 0.1, names[2] => 9.0, names[3] => 1.0))
     setup = "@testsetup module Order\nconst seen = String[]\nend\n"
     # `:alone` items run one at a time in the sorted order, which their pushes record.
     items = join("@testitem $(repr(name)) setup = [Order] tags = [:alone] begin\n    push!(Order.seen, $(repr(name)))\nend\n" for name in names)
     outcome, printed = run_items(setup * items)
     @test outcome.passed
     @test Base.invokelatest(() -> Main.Order.seen) == names[[2, 3, 1]]
-    @test all(W.DURATIONS[name] != 9.0 for name in names)
+    @test all(W.TestOrder.DURATIONS[name] != 9.0 for name in names)
 end
 
 @testset "the runner prints a stall bound from recorded durations only" begin
     _, unknown = run_items("@testitem \"stall never ran\" begin\n    @test true\nend\n")
     @test !occursin("WARMD-STALL-BOUND", unknown)
-    W.DURATIONS["stall slow"] = 400.0
+    W.TestOrder.DURATIONS["stall slow"] = 400.0
     _, printed = run_items("@testitem \"stall slow\" begin\n    @test true\nend\n")
     @test occursin("WARMD-STALL-BOUND $(W.STALL_FACTOR * 400)\n", printed)
     _, floored = run_items("@testitem \"stall slow\" begin\n    @test true\nend\n")  # its last run took milliseconds
@@ -243,7 +243,7 @@ end
     outcome, printed = run_items(source)
     @test outcome.passed
     shared_item_seconds = parse(Float64, only(match(r"of shared item-s \(([\d.]+) s", printed)))
-    @test shared_item_seconds ≈ round(W.DURATIONS["runs beside others"]; digits = 1)
+    @test shared_item_seconds ≈ round(W.TestOrder.DURATIONS["runs beside others"]; digits = 1)
 end
 
 const GPU_ITEM = "@testitem \"on the GPU NAME\" skip = !haskey(ENV, \"TOY_GPU\") begin\n    @test true\nend\n"
@@ -287,7 +287,7 @@ end
     # Regression: the runner left GPU items to a child julia, which compiled cold on every run.
     # Regression: GPU items ran one at a time after every other item, and held the box's GPU idle meanwhile.
     names = ["lane long", "lane short", "shared", "alone on the CPU", "alone on the GPU"]
-    merge!(W.DURATIONS, Dict(zip(names, [9.0, 1.0, 5.0, 3.0, 2.0])))
+    merge!(W.TestOrder.DURATIONS, Dict(zip(names, [9.0, 1.0, 5.0, 3.0, 2.0])))
     lane_item(name::String, body::String) = "@testitem \"$name\" setup = [Lane, Meeting] begin\n    using LinearAlgebra: LinearAlgebra\n" *
         "    @test getpid() == $(getpid())\n    Lane.note(\"start $name\")\n$(body)    Lane.note(\"end $name\")\nend\n"
     source = LANE_SETUP * meeting("lane") * lane_item("lane long", "    @test Meeting.meet(2)\n") * lane_item("lane short", "") *
@@ -576,5 +576,41 @@ end
         end
     finally
         pop!(LOAD_PATH)
+    end
+end
+
+@testset "the runner runs at most two :serial items at once and keeps the other threads busy" begin
+    setup = """
+    @testsetup module Serial
+    const active = Threads.Atomic{Int}(0)
+    const peak = Threads.Atomic{Int}(0)
+    const plain_ran_during_serial = Threads.Atomic{Int}(0)
+    function hold(seconds::Float64)::Nothing
+        now = Threads.atomic_add!(active, 1) + 1
+        Threads.atomic_max!(peak, now)
+        sleep(seconds)
+        Threads.atomic_sub!(active, 1)
+        return nothing
+    end
+    end
+    """
+    serial = join("@testitem \"serial $index\" setup = [Serial] tags = [:serial] begin\n    Serial.hold(0.4)\nend\n" for index in 1:4)
+    plain = join("@testitem \"plain $index\" setup = [Serial] begin\n    Serial.active[] > 0 && Threads.atomic_add!(Serial.plain_ran_during_serial, 1)\nend\n" for index in 1:4)
+    outcome, _ = run_items(setup * serial * plain)
+    @test outcome.passed
+    @test Base.invokelatest(() -> Main.Serial.peak[]) == W.SERIAL_ITEMS_AT_ONCE
+    @test Base.invokelatest(() -> Main.Serial.plain_ran_during_serial[]) >= 1
+end
+
+@testset "a failed run saves the durations it recorded" begin
+    path = joinpath(mktempdir(), "durations.toml")
+    old = W.TestOrder.PATH[]
+    try
+        W.TestOrder.load!(path)
+        W.TestOrder.DURATIONS["saved by run"] = 1.5
+        run_items("@testitem \"saved by run\" begin\n    @test true\nend\n")
+        @test haskey(W.TestOrder.TOML.parsefile(path), "saved by run")
+    finally
+        W.TestOrder.PATH[] = old
     end
 end
