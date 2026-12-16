@@ -92,7 +92,14 @@ end
 @testset "the runner prints a stall bound from recorded durations only" begin
     _, unknown = run_items("@testitem \"stall never ran\" begin\n    @test true\nend\n")
     @test !occursin("WARMD-STALL-BOUND", unknown)
-    W.TestOrder.DURATIONS["stall slow"] = 400.0
+    W.TestOrder.DURATIONS["stall seed"] = 1e308
+    _, seeded = run_items("@testitem \"stall seed\" begin\n    @test true\nend\n")
+    @test !occursin("WARMD-STALL-BOUND", seeded)
+    W.TestOrder.record!("stall slow", 400.0)
+    _, mixed = run_items("@testitem \"stall slow\" begin\n    @test true\nend\n" *
+                         "@testitem \"stall still unmeasured\" begin\n    @test true\nend\n")
+    @test !occursin("WARMD-STALL-BOUND", mixed)
+    W.TestOrder.record!("stall slow", 400.0)
     _, printed = run_items("@testitem \"stall slow\" begin\n    @test true\nend\n")
     @test occursin("WARMD-STALL-BOUND $(W.STALL_FACTOR * 400)\n", printed)
     _, floored = run_items("@testitem \"stall slow\" begin\n    @test true\nend\n")  # its last run took milliseconds

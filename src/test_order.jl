@@ -7,10 +7,13 @@ module TestOrder
 
 using TOML: TOML
 
-public DURATIONS, PATH, load!, save, record!, longest_first!
+public DURATIONS, PATH, load!, save, record!, observed, longest_first!
 
 """Seconds of each item's last run, by item name."""
 const DURATIONS = Dict{String, Float64}()
+
+"""Names with a timing measured in this process."""
+const OBSERVED = Set{String}()
 
 """The file that keeps `DURATIONS` between runs. `nothing` keeps them in memory only."""
 const PATH = Ref{Union{Nothing, String}}(nothing)
@@ -59,8 +62,12 @@ end
 """Record that item `name` took `seconds`."""
 function record!(name::AbstractString, seconds::Real)::Nothing
     DURATIONS[String(name)] = Float64(seconds)
+    push!(OBSERVED, name)
     return nothing
 end
+
+"""Return the locally measured duration of `name`, or `nothing`."""
+observed(name::AbstractString)::Union{Nothing, Float64} = name in OBSERVED ? get(DURATIONS, name, nothing) : nothing
 
 """Sort `items` in place, longest first by their recorded seconds, with unrecorded items first. `name_of` gives an item's name."""
 function longest_first!(items::AbstractVector, name_of::Function)::typeof(items)

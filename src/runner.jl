@@ -384,9 +384,11 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     TestOrder.longest_first!(items, item -> item.name)
     prepared = [prepare(item, setups) for item in items]
     reasons = ["skip = $(each.item.skip)" for each in prepared if each.skipped]
-    known = [TestOrder.DURATIONS[item.name] for item in items if haskey(TestOrder.DURATIONS, item.name)]
+    known = [TestOrder.observed(each.item.name) for each in prepared if !isnothing(each.body)]
     # The client reads this line and fails the run after that many seconds without output (`bin/warmd` `stream`).
-    isempty(known) || println("WARMD-STALL-BOUND $(round(Int, max(STALL_FLOOR_SECONDS, STALL_FACTOR * maximum(known))))")
+    if !isempty(known) && all(!isnothing, known)
+        println("WARMD-STALL-BOUND $(round(Int, max(STALL_FLOOR_SECONDS, STALL_FACTOR * maximum(known))))")
+    end
     foreach(reason -> println("WARMD-SKIP $(count(==(reason), reasons)) of $(length(items)) items: $reason"), unique(reasons))
     kind(gpu::Bool, alone::Bool)::Vector{Prepared} = filter(each -> on_gpu(each.item) == gpu && runs_alone(each.item, setups) == alone, prepared)
     progress = Progress(DefaultTestSet(SETTINGS[].package_name), Ref(0), length(items), ReentrantLock())
