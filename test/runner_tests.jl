@@ -593,24 +593,34 @@ end
 @testset "the runner runs at most two :serial items at once and keeps the other threads busy" begin
     setup = """
     @testsetup module Serial
+    const entered = Threads.Atomic{Int}(0)
     const active = Threads.Atomic{Int}(0)
     const peak = Threads.Atomic{Int}(0)
-    const plain_ran_during_serial = Threads.Atomic{Int}(0)
-    function hold(seconds::Float64)::Nothing
+    const plain_ran_during_serial = Threads.Atomic{Bool}(false)
+    \"\"\"Keep the first serial items active until their peers arrive.\"\"\"
+    function hold()::Bool
         now = Threads.atomic_add!(active, 1) + 1
         Threads.atomic_max!(peak, now)
-        sleep(seconds)
-        Threads.atomic_sub!(active, 1)
-        return nothing
+        ordinal = Threads.atomic_add!(entered, 1) + 1
+        try
+            ordinal > 2 && return true
+            timedwait(() -> entered[] >= 2, 10) === :ok || return false
+            Threads.nthreads() == 2 && return true
+            return timedwait(() -> plain_ran_during_serial[], 10) === :ok
+        finally
+            Threads.atomic_sub!(active, 1)
+        end
     end
     end
     """
-    serial = join("@testitem \"serial $index\" setup = [Serial] tags = [:serial] begin\n    Serial.hold(0.4)\nend\n" for index in 1:4)
-    plain = join("@testitem \"plain $index\" setup = [Serial] begin\n    Serial.active[] > 0 && Threads.atomic_add!(Serial.plain_ran_during_serial, 1)\nend\n" for index in 1:4)
+    serial = join("@testitem \"serial $index\" setup = [Serial] tags = [:serial] begin\n    @test Serial.hold()\nend\n" for index in 1:4)
+    plain = join("@testitem \"plain $index\" setup = [Serial] begin\n    Serial.active[] > 0 && (Serial.plain_ran_during_serial[] = true)\nend\n" for index in 1:4)
     outcome, _ = run_items(setup * serial * plain)
     @test outcome.passed
     @test Base.invokelatest(() -> Main.Serial.peak[]) == W.SERIAL_ITEMS_AT_ONCE
-    @test Base.invokelatest(() -> Main.Serial.plain_ran_during_serial[]) >= 1
+    if Threads.nthreads() > 2
+        @test Base.invokelatest(() -> Main.Serial.plain_ran_during_serial[])
+    end
 end
 
 @testset "an interrupt in an alone item saves completed durations" begin
