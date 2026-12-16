@@ -95,6 +95,27 @@ def test_a_second_daemon_fails_and_keeps_the_first_ones_socket(state: Path) -> N
     assert done.returncode == 76 and "already runs" in done.stderr and (state / "toy" / "sock").exists()
 
 
+def test_the_server_holds_the_daemon_lock_after_its_supervisor_dies(state: Path, tmp_path: Path) -> None:
+    """Regression: install.sh killed the supervisor's group while the old server still dumped its stack; the new start took the lock,
+    bound the socket, and the old server's close unlinked it, so no client could stop the daemon (ssh-dev, 2026-12-16)."""
+    make_repo(state / "toy" / "tree")
+    server_pid = tmp_path / "server-pid"
+    path = fake_julia(tmp_path, f'[[ $* == *serve* ]] && {{ echo $$ > {server_pid}; touch "$WARMD_STATUS"; exec sleep 30; }}\nexit 0')
+    supervisor = subprocess.Popen([str(CLIENT), "daemon", "toy"], env={**{k: v for k, v in os.environ.items() if k not in THREAD_VARIABLES},
+                                  "WARMD_STATE": str(state), "WARMD_SUPERVISED": "1", "WARMD_THREADS": "2", "PATH": path})
+    try:
+        deadline = time.monotonic() + 8
+        while not server_pid.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert server_pid.exists(), "the fake server never started"
+        supervisor.kill()
+        supervisor.wait()
+        assert warmd.daemon_alive(warmd.Home(state / "toy"))
+    finally:
+        if server_pid.exists():
+            os.kill(int(server_pid.read_text()), signal.SIGKILL)
+
+
 def repo_hash(repo: Path) -> str:
     return warmd.config_hash(repo)
 

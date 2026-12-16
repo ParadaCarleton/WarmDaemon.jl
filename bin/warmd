@@ -657,8 +657,10 @@ def daemon(name: str) -> int:
     # Julia's GC reads memory.max but not memory.high, which throttles every thread once passed.
     # Julia marks on half of `-t` by default, which idles cores in allocation-heavy jobs; mark on all of them.
     heap = memory_budget() * 3 // 4 // 2**20
+    # The server holds the daemon lock too: a supervisor killed with its group leaves a server that still dumps its stack, and a new start
+    # must wait for it, because a closing server unlinks the socket path the new one bound.
     code = subprocess.run([*julia, *sysimage, "--startup-file=no", f"--project={project}", "-t", threads, f"--gcthreads={threads}", f"--heap-size-hint={heap}M", "-e", SERVE],
-                          env=environment).returncode
+                          env=environment, pass_fds=(alive.fileno(),)).returncode
     # An exit after the server wrote its status (a stop, a failed revision or load) leaves no fault.
     served = home.status.exists()
     home.status.unlink(missing_ok=True)
