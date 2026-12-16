@@ -1,7 +1,6 @@
 """
-Item durations and the order they give.
-`DURATIONS` holds each item's seconds from its last run. `longest_first!` sorts items by them. `PATH` names the file that keeps them
-between daemon runs. This module knows no other part of WarmDaemon.
+Record and persist item durations between daemon runs.
+Use those durations to order items from longest to shortest.
 """
 module TestOrder
 
@@ -19,8 +18,9 @@ const OBSERVED = Set{String}()
 const PATH = Ref{Union{Nothing, String}}(nothing)
 
 """
-Set `PATH` to `path` and add the durations the file holds for names `DURATIONS` lacks. Return how many it added.
-The file only speeds up the order. An unreadable file adds nothing, with a warning, and the next `save` replaces it.
+Set `PATH` to `path`.
+Load durations for names that lack an in-memory entry and return the number loaded.
+Warn if the file cannot be read.
 """
 function load!(path::AbstractString)::Int
     PATH[] = String(path)

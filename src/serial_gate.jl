@@ -1,15 +1,14 @@
 """
-A dispatcher that hands out pending items to worker tasks and holds at most `limit` serial items in flight.
-A worker asks `next!` for the first pending item it may start: any item that is not serial, or a serial item while fewer than
-`limit` serial items run. A worker that finds only serial items and a full gate waits, and `finish!` wakes it.
-This module knows no other part of WarmDaemon.
+Dispatch pending items to worker tasks in priority order.
+Limit concurrent serial items to the configured number of slots.
+Wait for a slot when none of the remaining items can start.
 """
 module SerialGate
 
 public Dispatcher, next!, enter!, finish!, close!
 
 """
-The pending items in start order, the test that marks an item serial, the most serial items to run at once, and how many run now.
+Track pending items and occupied serial slots.
 The queues hold indices in reverse start order. Read and change them inside `lock`.
 """
 mutable struct Dispatcher{T, F}
@@ -35,8 +34,10 @@ mutable struct Dispatcher{T, F}
 end
 
 """
-Return the first pending item that may start, and take it off the list. Wait while only serial items remain and the gate is full.
-Return `nothing` when no item is pending or `close!` ran. A returned serial item holds a slot until `finish!`.
+Remove and return the first item eligible to start.
+Wait while only serial items remain and all slots are occupied.
+Return `nothing` when the queue is empty or closed.
+Hold the returned item's slot until `finish!`.
 """
 function next!(dispatcher::Dispatcher{T})::Union{Nothing, T} where {T}
     Base.@lock dispatcher.lock begin

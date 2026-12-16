@@ -21,7 +21,7 @@ end
 const MODULES = Dict{String, Module}()
 """Source hash of each setup module `Main` binds."""
 const SETUP_HASHES = Dict{Symbol, UInt}()
-"""The most items tagged `:serial` that run at once. They derive AD rules, which queue on one global lock; the other threads take other items."""
+"""The maximum concurrent items tagged `:serial`."""
 const SERIAL_ITEMS_AT_ONCE = 2
 """Compile share threshold for shared item seconds in the CPU-use window."""
 const COLD_COMPILE_SHARE = 0.1
@@ -309,9 +309,11 @@ shared_end_counters()::SharedEnd = (; wall = time(), cpu = process_cpu_seconds()
 seconds_before(timing::ItemTiming, cutoff::Real)::Float64 = max(0, min(timing.stopped, cutoff) - timing.started)
 
 """
-Run `shared` on one worker task per thread, each taking the longest item left that the `SerialGate` allows: `:serial` items run at most `SERIAL_ITEMS_AT_ONCE` at a time. A nonempty `lane` takes one of the workers,
-which runs the lane's items one at a time in their order, then takes shared items. After an interrupt or a failed worker,
-the rest take no new item. Return the counters and item seconds through the end of the shared CPU items.
+Start one worker per available thread and take shared items in priority order.
+Use at most `SERIAL_ITEMS_AT_ONCE` serial slots across the workers.
+Use one worker for a nonempty GPU lane, then let it take shared CPU items.
+Stop assigning work after an interrupt or worker failure.
+Return counters and item seconds through the end of the shared CPU items.
 """
 function run_together!(progress::Progress, lane::AbstractVector{Prepared}, shared::AbstractVector{Prepared})::@NamedTuple{ended::SharedEnd, item_seconds::Float64}
     dispatcher = SerialGate.Dispatcher(shared, each -> :serial in each.item.tags; limit = SERIAL_ITEMS_AT_ONCE)
