@@ -267,10 +267,14 @@ const GPU_ITEM = "@testitem \"on the GPU NAME\" skip = !haskey(ENV, \"TOY_GPU\")
 end
 
 @testset "a run with one item left passes and names the skips" begin
+    W.TestOrder.record!("on the GPU alone", 100.0)
     source = replace(GPU_ITEM, "NAME" => "alone") * "@testitem \"on the CPU\" begin\n    @test true\nend\n"
     outcome, printed = run_items(source)
     @test outcome.passed
     @test occursin("WARMD-SKIP 1 of 2 items: skip = $(Meta.parse("!haskey(ENV, \"TOY_GPU\")"))", printed)
+    @test W.TestOrder.observed("on the GPU alone") == 100.0
+    @test parse(Float64, only(match(r"item-s ([\d.]+),", printed))) ==
+          round(W.TestOrder.observed("on the CPU"); digits = 1)
 end
 
 @testset "a run with a failed item fails inside a caller's testset, and the caller gets the failure" begin

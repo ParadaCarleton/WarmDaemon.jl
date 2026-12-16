@@ -271,11 +271,12 @@ function run_item(prepared::Prepared)::DefaultTestSet
     return prepared.testset
 end
 
-"""Totals of one `run_suite` call: the items' testsets, how many finished, and the lock for both."""
+"""Keep the suite's testsets, progress counts, and measured seconds. Protect updates with `lock`."""
 struct Progress
     results::DefaultTestSet
     finished::Base.RefValue{Int}
     total::Int
+    seconds::Base.RefValue{Float64}
     lock::ReentrantLock
 end
 
@@ -288,7 +289,10 @@ function run_recorded!(progress::Progress, prepared::Prepared)::ItemTiming
     stopped = time()
     seconds = stopped - started
     Base.@lock progress.lock begin
-        TestOrder.record!(prepared.item.name, seconds)
+        if !isnothing(prepared.body)
+            TestOrder.record!(prepared.item.name, seconds)
+            progress.seconds[] += seconds
+        end
         Test.record(progress.results, testset)
         progress.finished[] += 1
         println("DONE ($(progress.finished[])/$(progress.total)) $(round(seconds; digits = 1)) secs $(prepared.item.name)")
@@ -390,7 +394,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     end
     foreach(reason -> println("WARMD-SKIP $(count(==(reason), reasons)) of $(length(items)) items: $reason"), unique(reasons))
     kind(gpu::Bool, alone::Bool)::Vector{Prepared} = filter(each -> on_gpu(each.item) == gpu && runs_alone(each.item, setups) == alone, prepared)
-    progress = Progress(DefaultTestSet(SETTINGS[].package_name), Ref(0), length(items), ReentrantLock())
+    progress = Progress(DefaultTestSet(SETTINGS[].package_name), Ref(0), length(items), Ref(0.0), ReentrantLock())
     world = Base.get_world_counter()
     shared = kind(false, false)
     alone = [kind(false, true); kind(true, true)]
@@ -423,7 +427,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     ran_none && println("WARMD-SUITE FAILED: every selected item skipped, so the run tested nothing")
     passed &= !ran_none
     compile_seconds = (Base.cumulative_compile_time_ns()[1] - compile_start) / 1.0e9
-    item_seconds = sum(TestOrder.DURATIONS[item.name] for item in items)
+    item_seconds = progress.seconds[]
     # Warmth qualifies `cpu_use`, so it covers the same items: an `:alone` item may idle on purpose.
     shared_seconds = window.item_seconds
     warm = measured_cpu && !compiled_cold(shared_compile_seconds, shared_seconds)
