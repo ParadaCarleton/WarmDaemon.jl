@@ -8,8 +8,8 @@ module SerialGate
 public Dispatcher, next!, enter!, finish!, close!
 
 """
-Track pending items and occupied serial slots.
-The queues hold indices in reverse start order. Read and change them inside `lock`.
+Track pending items and the serial items that hold a slot.
+The queues hold indices in reverse start order. Read and change them and `held` inside `lock`.
 """
 mutable struct Dispatcher{T, F}
     const items::Vector{T}
@@ -18,7 +18,7 @@ mutable struct Dispatcher{T, F}
     const is_serial::F
     const limit::Int
     const lock::Threads.Condition
-    running::Int
+    held::Vector{T}
     closed::Bool
 
     """Classify the pending items and set a positive serial limit."""
@@ -29,7 +29,7 @@ mutable struct Dispatcher{T, F}
         for index in length(items):-1:1
             push!(is_serial(items[index]) ? serial : shared, index)
         end
-        return new{T, F}(items, serial, shared, is_serial, Int(limit), Threads.Condition(), 0, false)
+        return new{T, F}(items, serial, shared, is_serial, Int(limit), Threads.Condition(), T[], false)
     end
 end
 
@@ -44,10 +44,11 @@ function next!(dispatcher::Dispatcher{T})::Union{Nothing, T} where {T}
         while true
             dispatcher.closed && return nothing
             serial, shared = dispatcher.serial, dispatcher.shared
-            if !isempty(serial) && dispatcher.running < dispatcher.limit &&
+            if !isempty(serial) && length(dispatcher.held) < dispatcher.limit &&
                (isempty(shared) || last(serial) < last(shared))
-                dispatcher.running += 1
-                return dispatcher.items[pop!(serial)]
+                item = dispatcher.items[pop!(serial)]
+                push!(dispatcher.held, item)
+                return item
             end
             isempty(shared) || return dispatcher.items[pop!(shared)]
             isempty(serial) && return nothing
@@ -60,21 +61,25 @@ end
 function enter!(dispatcher::Dispatcher{T}, item::T)::Bool where {T}
     Base.@lock dispatcher.lock begin
         serial = dispatcher.is_serial(item)
-        while !dispatcher.closed && serial && dispatcher.running == dispatcher.limit
+        while !dispatcher.closed && serial && length(dispatcher.held) == dispatcher.limit
             wait(dispatcher.lock)
         end
         dispatcher.closed && return false
-        serial && (dispatcher.running += 1)
+        serial && push!(dispatcher.held, item)
         return true
     end
 end
 
-"""Release the slot of `item` from `next!` or `enter!`. Wake the waiting workers."""
+"""
+Release the slot of `item` from `next!` or `enter!`. Wake the waiting workers.
+Fail when `item` holds no slot: a second `finish!` of one item would free the slot of another.
+"""
 function finish!(dispatcher::Dispatcher{T}, item::T)::Nothing where {T}
     Base.@lock dispatcher.lock begin
         if dispatcher.is_serial(item)
-            dispatcher.running > 0 || error("finish! of a serial item that holds no slot")
-            dispatcher.running -= 1
+            index = findfirst(==(item), dispatcher.held)
+            isnothing(index) && error("finish! of a serial item that holds no slot")
+            deleteat!(dispatcher.held, index)
             notify(dispatcher.lock; all = true)
         end
     end

@@ -671,3 +671,20 @@ end
     @test_throws TaskFailedException run_items(source; gpu_packages = ["LinearAlgebra"])
     @test !Base.invokelatest(() -> Main.InterruptedAdmission.pending_started[])
 end
+
+@testset "the runner refuses two items that share a name" begin
+    dir = mktempdir()
+    first_file, second_file = joinpath(dir, "first_tests.jl"), joinpath(dir, "second_tests.jl")
+    write(first_file, "@testitem \"same name\" begin\n    @test true\nend\n")
+    write(second_file, "@testitem \"same name\" begin\n    @test true\nend\n@testitem \"other\" begin\n    @test true\nend\n")
+    problem = try
+        W.discover([first_file, second_file])
+        nothing
+    catch caught
+        caught
+    end
+    @test problem isa ErrorException
+    @test occursin("same name", problem.msg) && occursin("first_tests.jl", problem.msg) && occursin("second_tests.jl", problem.msg)
+    @test !occursin("other", problem.msg)
+    @test length(first(W.discover([second_file]))) == 2
+end
