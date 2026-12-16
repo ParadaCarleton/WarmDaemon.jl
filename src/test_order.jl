@@ -25,8 +25,8 @@ function load!(path::AbstractString)::Int
     stored = try
         TOML.parsefile(path)
     catch problem
-        problem isa TOML.ParserError || rethrow()
-        @warn "item durations file is unreadable; its order starts empty" path problem
+        problem isa Union{TOML.ParserError, SystemError, Base.IOError} || rethrow()
+        @warn "item durations file is unreadable" path exception = (problem, catch_backtrace())
         return 0
     end
     added = 0
@@ -38,13 +38,21 @@ function load!(path::AbstractString)::Int
     return added
 end
 
-"""Write `DURATIONS` to `PATH`, whole and in one rename. Do nothing when `PATH` is `nothing`."""
+"""Replace the durations file in one rename. Warn on filesystem errors and keep timings in memory."""
 function save()::Nothing
     path = PATH[]
     isnothing(path) && return nothing
-    partial = path * ".partial"
-    open(io -> TOML.print(io, DURATIONS; sorted = true), partial, "w")
-    mv(partial, path; force = true)
+    try
+        mktemp(dirname(path)) do partial, stream
+            contents = sprint(io -> TOML.print(io, DURATIONS; sorted = true))
+            write(stream, contents) == ncodeunits(contents) || throw(Base.IOError("short item durations write", Base.UV_EIO))
+            close(stream)
+            Base.rename(partial, path)
+        end
+    catch problem
+        problem isa Union{SystemError, Base.IOError} || rethrow()
+        @warn "could not save item durations" path exception = (problem, catch_backtrace())
+    end
     return nothing
 end
 

@@ -58,3 +58,20 @@ end
         W.TestOrder.PATH[] = old_path
     end
 end
+
+@testset "a durations write failure preserves the existing destination and in-memory order" begin
+    mktempdir() do directory
+        path = mkpath(joinpath(directory, "durations.toml"))
+        marker = joinpath(path, "keep")
+        write(marker, "original")
+        previous_path = W.TestOrder.PATH[]
+        try
+            W.TestOrder.load!(path)
+            @test (@test_logs (:warn, r"could not save item durations") W.TestOrder.save()) === nothing
+            @test read(marker, String) == "original"
+            @test readdir(directory) == ["durations.toml"]
+        finally
+            W.TestOrder.PATH[] = previous_path
+        end
+    end
+end
