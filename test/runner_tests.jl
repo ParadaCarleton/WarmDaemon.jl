@@ -616,7 +616,7 @@ end
     serial = join("@testitem \"serial $index\" setup = [Serial] tags = [:serial] begin\n    @test Serial.hold()\nend\n" for index in 1:4)
     # A plain item waits until a serial item is active, so the result does not depend on which thread starts first. The two first
     # dispatches are serial items, so a waiting plain item never starves them; on two threads no thread is spare, so plain items do not wait.
-    plain = join("@testitem \"plain $index\" setup = [Serial] begin\n    Threads.nthreads() > 2 && timedwait(() -> Serial.active[] > 0, 10) === :ok && (Serial.plain_ran_during_serial[] = true)\nend\n" for index in 1:4)
+    plain = join("@testitem \"plain $index\" setup = [Serial] begin\n    Threads.nthreads() > 2 && !Serial.plain_ran_during_serial[] && timedwait(() -> Serial.active[] > 0, 10) === :ok && (Serial.plain_ran_during_serial[] = true)\nend\n" for index in 1:4)
     outcome, _ = run_items(setup * serial * plain)
     @test outcome.passed
     @test Base.invokelatest(() -> Main.Serial.peak[]) == W.SERIAL_ITEMS_AT_ONCE
