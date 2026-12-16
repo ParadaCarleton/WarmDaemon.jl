@@ -86,9 +86,12 @@ function discover(files::AbstractVector{<:AbstractString})::Tuple{Vector{Item}, 
         end
     end
     # Item modules, durations and the order all go by item name.
-    names = [item.name for item in items]
-    repeated = unique(filter(name -> count(==(name), names) > 1, names))
-    isempty(repeated) || error("two @testitems share a name: " * join(("$(repr(name)) in $(join(unique(item.file for item in items if item.name == name), ", "))" for name in repeated), "; "))
+    files_of = Dict{String, Vector{String}}()
+    for item in items
+        push!(get!(Vector{String}, files_of, item.name), item.file)
+    end
+    repeated = [name => files for (name, files) in files_of if length(files) > 1]
+    isempty(repeated) || error("two @testitems share a name: " * join(("$(repr(name)) in $(join(unique(files), ", "))" for (name, files) in sort!(repeated; by = first)), "; "))
     return items, setups
 end
 
