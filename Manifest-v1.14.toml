@@ -4,7 +4,7 @@ environment_id = "0f3b9e47-3bab-4ec9-95cc-38b67b2e5215"
 environment_name = "WarmDaemon"
 julia_version = "1.14.0-beta2"
 manifest_format = "2.2"
-project_hash = "c320dceb8fbac2e092f663d0ddc31b023d0ffaa0"
+project_hash = "b17a6ab7eaccf229c3b2a8704970dd28f3e00ec7"
 
 [[deps.ArgTools]]
 uuid = "0dad84c5-d112-42e6-8d28-ef12dabb789f"
