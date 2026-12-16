@@ -13,6 +13,22 @@
     @test W.SerialGate.next!(gate) === nothing
 end
 
+@testset "dispatch does not rescan blocked serial items" begin
+    checks = Ref(0)
+    """Count each classification."""
+    function serial_item(item::AbstractString)::Bool
+        checks[] += 1
+        return startswith(item, 's')
+    end
+    items = [fill("serial", 100); fill("plain", 100)]
+    gate = W.SerialGate.Dispatcher(items, serial_item; limit = 1)
+    @test W.SerialGate.next!(gate) == "serial"
+    for _ in 1:100
+        @test W.SerialGate.next!(gate) == "plain"
+    end
+    @test checks[] == length(items)
+end
+
 @testset "SerialGate lets limit serial items run at once and keeps start order" begin
     gate = W.SerialGate.Dispatcher(["s1", "s2", "s3"], startswith("s"); limit = 2)
     @test [W.SerialGate.next!(gate), W.SerialGate.next!(gate)] == ["s1", "s2"]

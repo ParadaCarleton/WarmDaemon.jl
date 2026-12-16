@@ -10,10 +10,12 @@ public Dispatcher, next!, finish!, close!
 
 """
 The pending items in start order, the test that marks an item serial, the most serial items to run at once, and how many run now.
-`pending` is read and written only inside `lock`.
+The queues hold indices in reverse start order. Read and change them inside `lock`.
 """
 mutable struct Dispatcher{T, F <: Function}
-    const pending::Vector{T}
+    const items::Vector{T}
+    const serial::Vector{Int}
+    const shared::Vector{Int}
     const is_serial::F
     const limit::Int
     const lock::Threads.Condition
@@ -22,7 +24,12 @@ mutable struct Dispatcher{T, F <: Function}
 
     function Dispatcher(pending::AbstractVector{T}, is_serial::F; limit::Int) where {T, F <: Function}
         limit >= 1 || throw(ArgumentError("serial item limit must be at least 1, got $limit"))
-        return new{T, F}(collect(T, pending), is_serial, limit, Threads.Condition(), 0, false)
+        items = collect(T, pending)
+        serial, shared = Int[], Int[]
+        for index in length(items):-1:1
+            push!(is_serial(items[index]) ? serial : shared, index)
+        end
+        return new{T, F}(items, serial, shared, is_serial, limit, Threads.Condition(), 0, false)
     end
 end
 
@@ -33,13 +40,15 @@ Return `nothing` when no item is pending or `close!` ran. A returned serial item
 function next!(dispatcher::Dispatcher{T})::Union{Nothing, T} where {T}
     Base.@lock dispatcher.lock begin
         while true
-            (dispatcher.closed || isempty(dispatcher.pending)) && return nothing
-            index = findfirst(item -> !dispatcher.is_serial(item) || dispatcher.running < dispatcher.limit, dispatcher.pending)
-            if !isnothing(index)
-                item = popat!(dispatcher.pending, index)
-                dispatcher.is_serial(item) && (dispatcher.running += 1)
-                return item
+            dispatcher.closed && return nothing
+            serial, shared = dispatcher.serial, dispatcher.shared
+            if !isempty(serial) && dispatcher.running < dispatcher.limit &&
+               (isempty(shared) || last(serial) < last(shared))
+                dispatcher.running += 1
+                return dispatcher.items[pop!(serial)]
             end
+            isempty(shared) || return dispatcher.items[pop!(shared)]
+            isempty(serial) && return nothing
             wait(dispatcher.lock)
         end
     end
