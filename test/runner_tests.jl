@@ -609,14 +609,23 @@ end
     @test Base.invokelatest(() -> Main.Serial.plain_ran_during_serial[]) >= 1
 end
 
-@testset "a failed run saves the durations it recorded" begin
+@testset "an interrupt in an alone item saves completed durations" begin
     path = joinpath(mktempdir(), "durations.toml")
     old = W.TestOrder.PATH[]
     try
         W.TestOrder.load!(path)
-        W.TestOrder.DURATIONS["saved by run"] = 1.5
-        run_items("@testitem \"saved by run\" begin\n    @test true\nend\n")
-        @test haskey(W.TestOrder.TOML.parsefile(path), "saved by run")
+        source = """
+        @testitem "completed before interrupt" begin
+            @test true
+        end
+        @testitem "interrupted alone" tags = [:alone] begin
+            throw(InterruptException())
+        end
+        """
+        @test_throws InterruptException run_items(source)
+        saved = W.TestOrder.TOML.parsefile(path)
+        @test haskey(saved, "completed before interrupt")
+        @test !haskey(saved, "interrupted alone")
     finally
         W.TestOrder.PATH[] = old
     end

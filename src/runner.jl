@@ -341,7 +341,6 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
         stopping[] = true
         SerialGate.close!(dispatcher)  # a worker that waits for a serial slot wakes and ends
         foreach(worker -> try wait(worker) catch end, workers)  # the first failure is rethrown below
-        TestOrder.save()
         rethrow()
     end
     cutoff = ended[].wall
@@ -394,16 +393,20 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     progress = Progress(DefaultTestSet(SETTINGS[].package_name), Ref(0), length(items), ReentrantLock())
     world = Base.get_world_counter()
     shared = kind(false, false)
-    window = run_together!(progress, kind(true, false), shared)
+    alone = [kind(false, true); kind(true, true)]
+    local window, world_held
+    try
+        window = run_together!(progress, kind(true, false), shared)
+        world_held = Base.get_world_counter() == world  # `:alone` items may define methods
+        foreach(each -> run_recorded!(progress, each), alone)
+    finally
+        TestOrder.save()
+    end
     shared_compile_seconds = (window.ended.compile_ns - compile_start) / 1.0e9
-    world_held = Base.get_world_counter() == world  # `:alone` items may define methods; only the lane and shared items count
     # The CPU-use gate ends with the last shared item; a lane that runs on keeps one thread busy while the device works.
     cpu_wall, cpu_seconds = window.ended.wall - wall_start, window.ended.cpu - cpu_start
     measured_cpu = cpu_wall > 0 && window.item_seconds > 0 && any(each -> !isnothing(each.body), shared)
     cpu_use = measured_cpu ? cpu_seconds / (cpu_wall * Threads.nthreads()) : nothing
-    alone = [kind(false, true); kind(true, true)]
-    foreach(each -> run_recorded!(progress, each), alone)
-    TestOrder.save()
     wall = time() - wall_start
     try
         Test.finish(progress.results)  # prints the summary at depth 0 and throws on a failure
