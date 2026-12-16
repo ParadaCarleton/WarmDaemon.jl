@@ -102,11 +102,11 @@ end
 end
 
 @testset "SerialGate refuses a second finish of one item" begin
-    gate = W.SerialGate.Dispatcher(["s1", "s2", "s3"], startswith("s"); limit = 2)
+    gate = W.SerialGate.Dispatcher(["s1", "s2", "s3", "s4"], startswith("s"); limit = 2)
     @test [W.SerialGate.next!(gate), W.SerialGate.next!(gate)] == ["s1", "s2"]
     W.SerialGate.finish!(gate, "s1")
     @test_throws ErrorException W.SerialGate.finish!(gate, "s1")  # it would free the slot of s2
-    @test W.SerialGate.next!(gate) == "s3"  # one slot was free, and now both are held
+    @test W.SerialGate.next!(gate) == "s3"  # one slot was free, and now both are held; s4 waits
     task = Threads.@spawn W.SerialGate.next!(gate)
     sleep(0.1)
     @test !istaskdone(task)
