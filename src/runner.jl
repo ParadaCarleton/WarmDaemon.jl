@@ -318,25 +318,41 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
     stopping = Threads.Atomic{Bool}(false)
     left, ended = Threads.Atomic{Int}(length(shared)), Ref(shared_end_counters())
     lane_timings = ItemTiming[]
-    run_lane() = for each in lane
-        stopping[] && return
-        SerialGate.enter!(dispatcher, each) || return
+    """Close admissions before any failed worker releases a slot."""
+    function stop!()::Nothing
+        stopping[] = true
+        SerialGate.close!(dispatcher)
+    end
+    """Run a claimed item and always release its slot."""
+    function run_claimed!(each::Prepared)::ItemTiming
         try
-            push!(lane_timings, run_recorded!(progress, each))
+            return run_recorded!(progress, each)
+        catch
+            stop!()
+            rethrow()
         finally
             SerialGate.finish!(dispatcher, each)
         end
     end
+    """Run the GPU lane in order."""
+    function run_lane()::Nothing
+        for each in lane
+            SerialGate.enter!(dispatcher, each) || return nothing
+            push!(lane_timings, run_claimed!(each))
+        end
+        return nothing
+    end
+    """Run shared items until no more can be taken."""
     function take_shared()::Float64
         seconds = 0.0
         while true
             each = SerialGate.next!(dispatcher)
-            (isnothing(each) || stopping[]) && break
-            timing = try
-                run_recorded!(progress, each)
-            finally
+            isnothing(each) && break
+            if stopping[]
                 SerialGate.finish!(dispatcher, each)
+                break
             end
+            timing = run_claimed!(each)
             seconds += timing.stopped - timing.started
             Threads.atomic_sub!(left, 1) == 1 && (ended[] = shared_end_counters())
         end
@@ -347,9 +363,14 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
     try
         foreach(wait, workers)
     catch
-        stopping[] = true
-        SerialGate.close!(dispatcher)  # a worker that waits for a serial slot wakes and ends
-        foreach(worker -> try wait(worker) catch end, workers)  # the first failure is rethrown below
+        stop!()
+        for worker in workers
+            try
+                wait(worker)
+            catch problem
+                problem isa TaskFailedException || rethrow()
+            end
+        end
         rethrow()
     end
     cutoff = ended[].wall

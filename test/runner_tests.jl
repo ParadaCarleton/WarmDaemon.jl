@@ -634,3 +634,30 @@ end
         W.TestOrder.PATH[] = old
     end
 end
+
+@testset "an interrupted worker closes serial admissions before freeing its slot" begin
+    source = """
+    @testsetup module InterruptedAdmission
+    const interrupted = Threads.Atomic{Bool}(false)
+    const pending_started = Threads.Atomic{Bool}(false)
+    end
+    @testitem "holds the GPU lane during an interrupt" setup = [InterruptedAdmission] begin
+        using LinearAlgebra: LinearAlgebra
+        timedwait(() -> InterruptedAdmission.interrupted[], 10)
+        sleep(0.25)
+    end
+    @testitem "interrupts while serial" setup = [InterruptedAdmission] tags = [:serial] begin
+        InterruptedAdmission.interrupted[] = true
+        throw(InterruptException())
+    end
+    @testitem "lets the interrupt close admissions" setup = [InterruptedAdmission] tags = [:serial] begin
+        timedwait(() -> InterruptedAdmission.interrupted[], 10)
+        sleep(0.25)
+    end
+    @testitem "pending after the interrupt" setup = [InterruptedAdmission] tags = [:serial] begin
+        InterruptedAdmission.pending_started[] = true
+    end
+    """
+    @test_throws TaskFailedException run_items(source; gpu_packages = ["LinearAlgebra"])
+    @test !Base.invokelatest(() -> Main.InterruptedAdmission.pending_started[])
+end
