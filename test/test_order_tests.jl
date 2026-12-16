@@ -4,6 +4,8 @@
     items = ["short", "new", "long", "mid"]
     @test W.TestOrder.longest_first!(items, identity) === items
     @test items == ["new", "long", "mid", "short"]
+    reverse!(items)
+    @test W.TestOrder.longest_first!(items, String) == ["new", "long", "mid", "short"]
 end
 
 @testset "TestOrder keeps durations in a file between runs" begin

@@ -71,10 +71,17 @@ end
     @test_throws ErrorException W.SerialGate.finish!(gate, "s1")
 end
 
+@testset "SerialGate accepts a callable classifier and a narrow integer limit" begin
+    gate = W.SerialGate.Dispatcher([true, false], Bool; limit = Int32(1))
+    @test W.SerialGate.next!(gate) === true
+    W.SerialGate.finish!(gate, true)
+    @test W.SerialGate.next!(gate) === false
+end
+
 @testset "SerialGate runs every item once under many workers" begin
     items = [string(index % 3 == 0 ? "s" : "p", index) for index in 1:60]
     gate = W.SerialGate.Dispatcher(items, startswith("s"); limit = 2)
-    active, peak, seen = Threads.Atomic{Int}(0), Threads.Atomic{Int}(0), Threads.Atomic{Int}(0)
+    active, peak = Threads.Atomic{Int}(0), Threads.Atomic{Int}(0)
     lock, done = ReentrantLock(), String[]
     workers = map(1:Threads.nthreads()) do _
         Threads.@spawn while true

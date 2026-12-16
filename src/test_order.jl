@@ -70,7 +70,7 @@ end
 observed(name::AbstractString)::Union{Nothing, Float64} = name in OBSERVED ? get(DURATIONS, name, nothing) : nothing
 
 """Sort `items` in place, longest first by their recorded seconds, with unrecorded items first. `name_of` gives an item's name."""
-function longest_first!(items::AbstractVector, name_of::Function)::typeof(items)
+function longest_first!(items::AbstractVector, name_of::Name)::typeof(items) where {Name}
     return sort!(items; by = item -> -get(DURATIONS, name_of(item), Inf))
 end
 

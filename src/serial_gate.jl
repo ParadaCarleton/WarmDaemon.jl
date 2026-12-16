@@ -12,7 +12,7 @@ public Dispatcher, next!, enter!, finish!, close!
 The pending items in start order, the test that marks an item serial, the most serial items to run at once, and how many run now.
 The queues hold indices in reverse start order. Read and change them inside `lock`.
 """
-mutable struct Dispatcher{T, F <: Function}
+mutable struct Dispatcher{T, F}
     const items::Vector{T}
     const serial::Vector{Int}
     const shared::Vector{Int}
@@ -22,14 +22,15 @@ mutable struct Dispatcher{T, F <: Function}
     running::Int
     closed::Bool
 
-    function Dispatcher(pending::AbstractVector{T}, is_serial::F; limit::Int) where {T, F <: Function}
+    """Classify the pending items and set a positive serial limit."""
+    function Dispatcher(pending::AbstractVector{T}, is_serial::F; limit::Integer) where {T, F}
         limit >= 1 || throw(ArgumentError("serial item limit must be at least 1, got $limit"))
         items = collect(T, pending)
         serial, shared = Int[], Int[]
         for index in length(items):-1:1
             push!(is_serial(items[index]) ? serial : shared, index)
         end
-        return new{T, F}(items, serial, shared, is_serial, limit, Threads.Condition(), 0, false)
+        return new{T, F}(items, serial, shared, is_serial, Int(limit), Threads.Condition(), 0, false)
     end
 end
 
