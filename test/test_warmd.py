@@ -96,24 +96,35 @@ def test_a_second_daemon_fails_and_keeps_the_first_ones_socket(state: Path) -> N
 
 
 def test_the_server_holds_the_daemon_lock_after_its_supervisor_dies(state: Path, tmp_path: Path) -> None:
-    """Regression: install.sh killed the supervisor's group while the old server still dumped its stack; the new start took the lock,
-    bound the socket, and the old server's close unlinked it, so no client could stop the daemon (ssh-dev, 2026-12-16)."""
-    make_repo(state / "toy" / "tree")
-    server_pid = tmp_path / "server-pid"
-    path = fake_julia(tmp_path, f'[[ $* == *serve* ]] && {{ echo $$ > {server_pid}; touch "$WARMD_STATUS"; exec sleep 30; }}\nexit 0')
+    """Keep the old server's socket when its launcher exits before it does."""
+    home = warmd.Home(state / "toy")
+    make_repo(home.tree)
+    path = fake_julia(tmp_path, '[[ $* == *serve* ]] || exit 0\n'
+                     'touch "$WARMD_SOCKET" "$WARMD_STATUS"\n'
+                     'if [[ $WARMD_FAKE_SERVER_HOLD == 1 ]]; then exec sleep 30; fi\n')
     supervisor = subprocess.Popen([str(CLIENT), "daemon", "toy"], env={**{k: v for k, v in os.environ.items() if k not in THREAD_VARIABLES},
-                                  "WARMD_STATE": str(state), "WARMD_SUPERVISED": "1", "WARMD_THREADS": "2", "PATH": path})
+                                  "WARMD_STATE": str(state), "WARMD_SUPERVISED": "1", "WARMD_THREADS": "2", "PATH": path,
+                                  "WARMD_FAKE_SERVER_HOLD": "1"},
+                                  start_new_session=True)
     try:
         deadline = time.monotonic() + 8
-        while not server_pid.exists() and time.monotonic() < deadline:
+        while not home.status.exists() and supervisor.poll() is None and time.monotonic() < deadline:
             time.sleep(0.05)
-        assert server_pid.exists(), "the fake server never started"
+        assert home.status.exists(), "the fake server never started"
         supervisor.kill()
-        supervisor.wait()
-        assert warmd.daemon_alive(warmd.Home(state / "toy"))
+        supervisor.wait(timeout=8)
+        assert warmd.daemon_alive(home)
+        inode = home.sock.stat().st_ino
+        refused = start(state, WARMD_THREADS="2", PATH=path, WARMD_FAKE_SERVER_HOLD="0")
+        assert refused.returncode == 76 and home.sock.stat().st_ino == inode, refused.stderr
     finally:
-        if server_pid.exists():
-            os.kill(int(server_pid.read_text()), signal.SIGKILL)
+        with suppress(ProcessLookupError):
+            os.killpg(supervisor.pid, signal.SIGKILL)
+        supervisor.wait(timeout=8)
+    deadline = time.monotonic() + 8
+    while warmd.daemon_alive(home) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not warmd.daemon_alive(home)
 
 
 def repo_hash(repo: Path) -> str:
