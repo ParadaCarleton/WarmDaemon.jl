@@ -137,6 +137,54 @@ end
     @test_throws MethodError Base.invokelatest(gate_module.total, previous)
 end
 
+@testset "the gate binds new methods and structs to the final type generation" begin
+    mktempdir() do tree
+        original = """
+        module GateSupersededTypes
+        struct Draws
+            count::Int
+        end
+        struct Points
+            draws::Draws
+        end
+        struct Problem
+            draws::Draws
+            points::Points
+        end
+        end
+        """
+        try
+            source, gate_module = load_gate_package(tree, "GateSupersededTypes", original)
+            W.record_stamps!(tree)
+            revised = replace(original,
+                "struct Draws\n" => "abstract type AbstractDraws end\nstruct Draws <: AbstractDraws\n",
+                "struct Problem\n" => "abstract type AbstractProblem end\nstruct Problem <: AbstractProblem\n",
+            )
+            revised = replace(revised, r"end\n$" => """
+            struct Round
+                problem::Problem
+            end
+            count_draws(problem::Problem) = problem.draws.count
+            end
+            """)
+            problem = @lock W.Revise.revise_lock begin
+                replace_file(source, revised)
+                W.apply_edits(tree)
+            end
+            @test problem === nothing
+            @test Base.invokelatest(() -> fieldtype(gate_module.Round, :problem) === gate_module.Problem)
+            @test Base.invokelatest(() -> begin
+                draws = gate_module.Draws(2)
+                current = gate_module.Problem(draws, gate_module.Points(draws))
+                gate_module.Round(current).problem === current && gate_module.count_draws(current) == 2
+            end)
+            @test Base.invokelatest(() -> length(methods(gate_module.count_draws))) == 1
+        finally
+            filter!(!=(tree), LOAD_PATH)
+        end
+    end
+end
+
 @testset "an edit Revise cannot apply fails the run and applies once fixed" begin
     tree = mktempdir()
     source, gate_module = load_gate_package(tree, "GateBroken")
