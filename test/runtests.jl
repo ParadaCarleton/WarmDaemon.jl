@@ -6,6 +6,10 @@ using WarmDaemon: WarmDaemon as W
 
 Threads.nthreads() >= 2 || error("run the tests on at least 2 threads: items must run beside each other")
 
+@testset "the checkout manifest matches the project sources" begin
+    @test W.Pkg.is_manifest_current(pkgdir(W)) === true
+end
+
 include("test_order_tests.jl")
 include("serial_gate_tests.jl")
 include("runner_tests.jl")
