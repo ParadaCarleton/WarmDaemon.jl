@@ -95,6 +95,38 @@ def test_a_second_daemon_fails_and_keeps_the_first_ones_socket(state: Path) -> N
     assert done.returncode == 76 and "already runs" in done.stderr and (state / "toy" / "sock").exists()
 
 
+def test_the_server_holds_the_daemon_lock_after_its_supervisor_dies(state: Path, tmp_path: Path) -> None:
+    """Keep the old server's socket when its launcher exits before it does."""
+    home = warmd.Home(state / "toy")
+    make_repo(home.tree)
+    path = fake_julia(tmp_path, '[[ $* == *serve* ]] || exit 0\n'
+                     'touch "$WARMD_SOCKET" "$WARMD_STATUS"\n'
+                     'if [[ $WARMD_FAKE_SERVER_HOLD == 1 ]]; then exec sleep 30; fi\n')
+    supervisor = subprocess.Popen([str(CLIENT), "daemon", "toy"], env={**{k: v for k, v in os.environ.items() if k not in THREAD_VARIABLES},
+                                  "WARMD_STATE": str(state), "WARMD_SUPERVISED": "1", "WARMD_THREADS": "2", "PATH": path,
+                                  "WARMD_FAKE_SERVER_HOLD": "1"},
+                                  start_new_session=True)
+    try:
+        deadline = time.monotonic() + 8
+        while not home.status.exists() and supervisor.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert home.status.exists(), "the fake server never started"
+        supervisor.kill()
+        supervisor.wait(timeout=8)
+        assert warmd.daemon_alive(home)
+        inode = home.sock.stat().st_ino
+        refused = start(state, WARMD_THREADS="2", PATH=path, WARMD_FAKE_SERVER_HOLD="0")
+        assert refused.returncode == 76 and home.sock.stat().st_ino == inode, refused.stderr
+    finally:
+        with suppress(ProcessLookupError):
+            os.killpg(supervisor.pid, signal.SIGKILL)
+        supervisor.wait(timeout=8)
+    deadline = time.monotonic() + 8
+    while warmd.daemon_alive(home) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not warmd.daemon_alive(home)
+
+
 def repo_hash(repo: Path) -> str:
     return warmd.config_hash(repo)
 
@@ -1699,6 +1731,39 @@ def test_a_live_daemon_restarts_after_a_revision_throws_while_evaluating(tmp_pat
         assert fixed.returncode == 0 and daemon_pid(state) != pid, fixed.stdout + fixed.stderr
         assert "restarting the daemon" in fixed.stderr
         assert "DEVICE PROBE" not in fixed.stderr
+
+
+@JULIA_TESTS
+def test_a_live_script_subprocess_does_not_inherit_the_daemon_lock(
+    live: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Check that a subprocess of a warmd job cannot retain the daemon lock."""
+    state, repo = live
+    probe = tmp_path / "probe.py"
+    probe.write_text("""import errno
+import os
+import sys
+
+lock = os.stat(sys.argv[1])
+for entry in os.listdir("/dev/fd"):
+    if not entry.isdecimal():
+        continue
+    try:
+        opened = os.fstat(int(entry))
+    except OSError as problem:
+        if problem.errno != errno.EBADF:
+            raise
+        continue
+    if os.path.samestat(opened, lock):
+        sys.exit("the subprocess inherited daemon.lock")
+""")
+    script = repo / "lock_probe.jl"
+    script.write_text("run(Cmd(ARGS))\n")
+    try:
+        done = live_client(live, "run", script.name, sys.executable, str(probe), str(state / "toy" / "daemon.lock"))
+        assert done.returncode == 0, done.stdout + done.stderr
+    finally:
+        script.unlink()
 
 
 @JULIA_TESTS
