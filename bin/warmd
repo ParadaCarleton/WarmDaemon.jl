@@ -543,7 +543,12 @@ def julia_build(julia: list[str]) -> str:
 # Julia code the daemon start runs: install warmd's environment and the tree's packages, load warmd, then serve; the first
 # run loads the tree. warmd's dependencies resolve in the tree's Manifest first, which may pin a source this depot lacks;
 # the sync lock keeps a client's sync off that Manifest until warmd has loaded.
-SERVE = """using Pkg
+SERVE = """let lock_fd = parse(Cint, pop!(ENV, "WARMD_DAEMON_LOCK_FD"))
+    # F_SETFD = 2 and FD_CLOEXEC = 1 on Linux and macOS.
+    result = ccall(:fcntl, Cint, (Cint, Cint, Cint...), lock_fd, Cint(2), Cint(1))
+    Base.systemerror("mark daemon lock close-on-exec", result != 0)
+end
+using Pkg
 Pkg.activate(ENV["WARMD_CODE"]; io = devnull); Pkg.instantiate()
 open(ENV["WARMD_SYNC_LOCK"], "a") do lock
     ccall(:flock, Cint, (Cint, Cint), reinterpret(Cint, fd(lock)), Cint(2)) == 0 || error("flock failed: $(Libc.strerror())")
@@ -657,10 +662,11 @@ def daemon(name: str) -> int:
     # Julia's GC reads memory.max but not memory.high, which throttles every thread once passed.
     # Julia marks on half of `-t` by default, which idles cores in allocation-heavy jobs; mark on all of them.
     heap = memory_budget() * 3 // 4 // 2**20
-    # The server holds the daemon lock too: a supervisor killed with its group leaves a server that still dumps its stack, and a new start
-    # must wait for it, because a closing server unlinks the socket path the new one bound.
+    # Keep the lock in the server until it exits. A slow shutdown can still unlink its socket after the launcher exits.
+    lock_fd = alive.fileno()
+    environment["WARMD_DAEMON_LOCK_FD"] = str(lock_fd)
     code = subprocess.run([*julia, *sysimage, "--startup-file=no", f"--project={project}", "-t", threads, f"--gcthreads={threads}", f"--heap-size-hint={heap}M", "-e", SERVE],
-                          env=environment, pass_fds=(alive.fileno(),)).returncode
+                          env=environment, pass_fds=(lock_fd,)).returncode
     # An exit after the server wrote its status (a stop, a failed revision or load) leaves no fault.
     served = home.status.exists()
     home.status.unlink(missing_ok=True)

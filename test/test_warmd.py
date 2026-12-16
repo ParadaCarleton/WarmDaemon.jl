@@ -1723,6 +1723,39 @@ def test_a_live_daemon_restarts_after_a_revision_throws_while_evaluating(tmp_pat
 
 
 @JULIA_TESTS
+def test_a_live_script_subprocess_does_not_inherit_the_daemon_lock(
+    live: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Check that a subprocess of a warmd job cannot retain the daemon lock."""
+    state, repo = live
+    probe = tmp_path / "probe.py"
+    probe.write_text("""import errno
+import os
+import sys
+
+lock = os.stat(sys.argv[1])
+for entry in os.listdir("/dev/fd"):
+    if not entry.isdecimal():
+        continue
+    try:
+        opened = os.fstat(int(entry))
+    except OSError as problem:
+        if problem.errno != errno.EBADF:
+            raise
+        continue
+    if os.path.samestat(opened, lock):
+        sys.exit("the subprocess inherited daemon.lock")
+""")
+    script = repo / "lock_probe.jl"
+    script.write_text("run(Cmd(ARGS))\n")
+    try:
+        done = live_client(live, "run", script.name, sys.executable, str(probe), str(state / "toy" / "daemon.lock"))
+        assert done.returncode == 0, done.stdout + done.stderr
+    finally:
+        script.unlink()
+
+
+@JULIA_TESTS
 def test_a_live_stop_ends_the_daemon_and_the_loop_starts_another(live: tuple[Path, Path]) -> None:
     state, repo = live
     pid = daemon_pid(state)
