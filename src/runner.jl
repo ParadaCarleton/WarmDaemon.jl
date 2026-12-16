@@ -21,8 +21,8 @@ end
 const MODULES = Dict{String, Module}()
 """Source hash of each setup module `Main` binds."""
 const SETUP_HASHES = Dict{Symbol, UInt}()
-"""Seconds of each item's last run in this daemon, so the longest items start first."""
-const DURATIONS = Dict{String, Float64}()
+"""The maximum concurrent items tagged `:serial`."""
+const SERIAL_ITEMS_AT_ONCE = 2
 """Compile share threshold for shared item seconds in the CPU-use window."""
 const COLD_COMPILE_SHARE = 0.1
 """A run is cold only above this many compile seconds: each run compiles milliseconds, a share of short items' seconds."""
@@ -85,6 +85,13 @@ function discover(files::AbstractVector{<:AbstractString})::Tuple{Vector{Item}, 
             push!(items, Item(arguments[1], file, Symbol.(get(keywords, :setup, Expr(:vect)).args), tags, get(keywords, :skip, false), arguments[end]))
         end
     end
+    # Item modules, durations and the order all go by item name.
+    files_of = Dict{String, Vector{String}}()
+    for item in items
+        push!(get!(Vector{String}, files_of, item.name), item.file)
+    end
+    repeated = [name => files for (name, files) in files_of if length(files) > 1]
+    isempty(repeated) || error("two @testitems share a name: " * join(("$(repr(name)) in $(join(unique(files), ", "))" for (name, files) in sort!(repeated; by = first)), "; "))
     return items, setups
 end
 
@@ -271,11 +278,12 @@ function run_item(prepared::Prepared)::DefaultTestSet
     return prepared.testset
 end
 
-"""Totals of one `run_suite` call: the items' testsets, how many finished, and the lock for both."""
+"""Keep the suite's testsets, progress counts, and measured seconds. Protect updates with `lock`."""
 struct Progress
     results::DefaultTestSet
     finished::Base.RefValue{Int}
     total::Int
+    seconds::Base.RefValue{Float64}
     lock::ReentrantLock
 end
 
@@ -288,7 +296,10 @@ function run_recorded!(progress::Progress, prepared::Prepared)::ItemTiming
     stopped = time()
     seconds = stopped - started
     Base.@lock progress.lock begin
-        DURATIONS[prepared.item.name] = seconds
+        if !isnothing(prepared.body)
+            TestOrder.record!(prepared.item.name, seconds)
+            progress.seconds[] += seconds
+        end
         Test.record(progress.results, testset)
         progress.finished[] += 1
         println("DONE ($(progress.finished[])/$(progress.total)) $(round(seconds; digits = 1)) secs $(prepared.item.name)")
@@ -305,25 +316,52 @@ shared_end_counters()::SharedEnd = (; wall = time(), cpu = process_cpu_seconds()
 seconds_before(timing::ItemTiming, cutoff::Real)::Float64 = max(0, min(timing.stopped, cutoff) - timing.started)
 
 """
-Run `shared` on one worker task per thread, each taking the longest item left. A nonempty `lane` takes one of the workers,
-which runs the lane's items one at a time in their order, then takes shared items. After an interrupt or a failed worker,
-the rest take no new item. Return the counters and item seconds through the end of the shared CPU items.
+Start one worker per available thread and take shared items in priority order.
+Use at most `SERIAL_ITEMS_AT_ONCE` serial slots across the workers.
+Use one worker for a nonempty GPU lane, then let it take shared CPU items.
+Stop assigning work after an interrupt or worker failure.
+Return counters and item seconds through the end of the shared CPU items.
 """
 function run_together!(progress::Progress, lane::AbstractVector{Prepared}, shared::AbstractVector{Prepared})::@NamedTuple{ended::SharedEnd, item_seconds::Float64}
-    queue, stopping = Channel{Prepared}(length(shared)), Threads.Atomic{Bool}(false)
-    foreach(each -> put!(queue, each), shared)
-    close(queue)
+    dispatcher = SerialGate.Dispatcher(shared, each -> :serial in each.item.tags; limit = SERIAL_ITEMS_AT_ONCE)
+    stopping = Threads.Atomic{Bool}(false)
     left, ended = Threads.Atomic{Int}(length(shared)), Ref(shared_end_counters())
     lane_timings = ItemTiming[]
-    run_lane() = for each in lane
-        stopping[] && return
-        push!(lane_timings, run_recorded!(progress, each))
+    """Close admissions before any failed worker releases a slot."""
+    function stop!()::Nothing
+        stopping[] = true
+        SerialGate.close!(dispatcher)
     end
+    """Run a claimed item and always release its slot."""
+    function run_claimed!(each::Prepared)::ItemTiming
+        try
+            return run_recorded!(progress, each)
+        catch
+            stop!()
+            rethrow()
+        finally
+            SerialGate.finish!(dispatcher, each)
+        end
+    end
+    """Run the GPU lane in order."""
+    function run_lane()::Nothing
+        for each in lane
+            SerialGate.enter!(dispatcher, each) || return nothing
+            push!(lane_timings, run_claimed!(each))
+        end
+        return nothing
+    end
+    """Run shared items until no more can be taken."""
     function take_shared()::Float64
         seconds = 0.0
-        for each in queue
-            stopping[] && break
-            timing = run_recorded!(progress, each)
+        while true
+            each = SerialGate.next!(dispatcher)
+            isnothing(each) && break
+            if stopping[]
+                SerialGate.finish!(dispatcher, each)
+                break
+            end
+            timing = run_claimed!(each)
             seconds += timing.stopped - timing.started
             Threads.atomic_sub!(left, 1) == 1 && (ended[] = shared_end_counters())
         end
@@ -334,8 +372,14 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
     try
         foreach(wait, workers)
     catch
-        stopping[] = true
-        foreach(worker -> try wait(worker) catch end, workers)  # the first failure is rethrown below
+        stop!()
+        for worker in workers
+            try
+                wait(worker)
+            catch problem
+                problem isa TaskFailedException || rethrow()
+            end
+        end
         rethrow()
     end
     cutoff = ended[].wall
@@ -375,26 +419,33 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
         println("WARMD-SUITE FAILED: no @testitem in $(join(files, ", ")) loads a GPU package")
         return (; passed = false, cpu_use = nothing, warm = false)
     end
-    sort!(items; by = item -> -get(DURATIONS, item.name, Inf))
+    TestOrder.longest_first!(items, item -> item.name)
     prepared = [prepare(item, setups) for item in items]
     reasons = ["skip = $(each.item.skip)" for each in prepared if each.skipped]
-    known = [DURATIONS[item.name] for item in items if haskey(DURATIONS, item.name)]
+    known = [TestOrder.observed(each.item.name) for each in prepared if !isnothing(each.body)]
     # The client reads this line and fails the run after that many seconds without output (`bin/warmd` `stream`).
-    isempty(known) || println("WARMD-STALL-BOUND $(round(Int, max(STALL_FLOOR_SECONDS, STALL_FACTOR * maximum(known))))")
+    if !isempty(known) && all(!isnothing, known)
+        println("WARMD-STALL-BOUND $(round(Int, max(STALL_FLOOR_SECONDS, STALL_FACTOR * maximum(known))))")
+    end
     foreach(reason -> println("WARMD-SKIP $(count(==(reason), reasons)) of $(length(items)) items: $reason"), unique(reasons))
     kind(gpu::Bool, alone::Bool)::Vector{Prepared} = filter(each -> on_gpu(each.item) == gpu && runs_alone(each.item, setups) == alone, prepared)
-    progress = Progress(DefaultTestSet(SETTINGS[].package_name), Ref(0), length(items), ReentrantLock())
+    progress = Progress(DefaultTestSet(SETTINGS[].package_name), Ref(0), length(items), Ref(0.0), ReentrantLock())
     world = Base.get_world_counter()
     shared = kind(false, false)
-    window = run_together!(progress, kind(true, false), shared)
+    alone = [kind(false, true); kind(true, true)]
+    local window, world_held
+    try
+        window = run_together!(progress, kind(true, false), shared)
+        world_held = Base.get_world_counter() == world  # `:alone` items may define methods
+        foreach(each -> run_recorded!(progress, each), alone)
+    finally
+        TestOrder.save()
+    end
     shared_compile_seconds = (window.ended.compile_ns - compile_start) / 1.0e9
-    world_held = Base.get_world_counter() == world  # `:alone` items may define methods; only the lane and shared items count
     # The CPU-use gate ends with the last shared item; a lane that runs on keeps one thread busy while the device works.
     cpu_wall, cpu_seconds = window.ended.wall - wall_start, window.ended.cpu - cpu_start
     measured_cpu = cpu_wall > 0 && window.item_seconds > 0 && any(each -> !isnothing(each.body), shared)
     cpu_use = measured_cpu ? cpu_seconds / (cpu_wall * Threads.nthreads()) : nothing
-    alone = [kind(false, true); kind(true, true)]
-    foreach(each -> run_recorded!(progress, each), alone)
     wall = time() - wall_start
     try
         Test.finish(progress.results)  # prints the summary at depth 0 and throws on a failure
@@ -411,7 +462,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     ran_none && println("WARMD-SUITE FAILED: every selected item skipped, so the run tested nothing")
     passed &= !ran_none
     compile_seconds = (Base.cumulative_compile_time_ns()[1] - compile_start) / 1.0e9
-    item_seconds = sum(DURATIONS[item.name] for item in items)
+    item_seconds = progress.seconds[]
     # Warmth qualifies `cpu_use`, so it covers the same items: an `:alone` item may idle on purpose.
     shared_seconds = window.item_seconds
     warm = measured_cpu && !compiled_cold(shared_compile_seconds, shared_seconds)

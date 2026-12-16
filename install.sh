@@ -118,6 +118,10 @@ wait_free() {  # LOCK: a lock file of this daemon
 # A fresh copy, swapped in whole: a file deleted here leaves no stale copy in the code hash.
 (cd "$here" && jj file list) | rsync -a --files-from=- "$here/" "$(target $code.new)"
 run "rm -rf ~/$code.old && { [ ! -e ~/$code ] || mv ~/$code ~/$code.old; } && mv ~/$code.new ~/$code && rm -rf ~/$code.old && chmod +x ~/$code/bin/warmd && ln -sf ~/$code/bin/warmd ~/.local/bin/warmd"
+# Seed an absent duration file from the installation machine.
+if [ "$box" != localhost ] && [ -s "$HOME/$state/durations.toml" ]; then
+    rsync -a --ignore-existing "$HOME/$state/durations.toml" "$(target "$state")"
+fi
 (cd "$repo" && jj file list) | rsync -a --files-from=- "$repo/" "$(target "$state/tree")"
 if $mac_box; then
     agent=$(<"$here/launchd/warmd.plist")

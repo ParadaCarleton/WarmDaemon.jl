@@ -79,20 +79,27 @@ end
 
 @testset "the runner starts the longest items first, by their last run's seconds" begin
     names = ["order \"short\"", "order long", "order mid"]
-    merge!(W.DURATIONS, Dict(names[1] => 0.1, names[2] => 9.0, names[3] => 1.0))
+    merge!(W.TestOrder.DURATIONS, Dict(names[1] => 0.1, names[2] => 9.0, names[3] => 1.0))
     setup = "@testsetup module Order\nconst seen = String[]\nend\n"
     # `:alone` items run one at a time in the sorted order, which their pushes record.
     items = join("@testitem $(repr(name)) setup = [Order] tags = [:alone] begin\n    push!(Order.seen, $(repr(name)))\nend\n" for name in names)
     outcome, printed = run_items(setup * items)
     @test outcome.passed
     @test Base.invokelatest(() -> Main.Order.seen) == names[[2, 3, 1]]
-    @test all(W.DURATIONS[name] != 9.0 for name in names)
+    @test all(W.TestOrder.DURATIONS[name] != 9.0 for name in names)
 end
 
 @testset "the runner prints a stall bound from recorded durations only" begin
     _, unknown = run_items("@testitem \"stall never ran\" begin\n    @test true\nend\n")
     @test !occursin("WARMD-STALL-BOUND", unknown)
-    W.DURATIONS["stall slow"] = 400.0
+    W.TestOrder.DURATIONS["stall seed"] = 1e308
+    _, seeded = run_items("@testitem \"stall seed\" begin\n    @test true\nend\n")
+    @test !occursin("WARMD-STALL-BOUND", seeded)
+    W.TestOrder.record!("stall slow", 400.0)
+    _, mixed = run_items("@testitem \"stall slow\" begin\n    @test true\nend\n" *
+                         "@testitem \"stall still unmeasured\" begin\n    @test true\nend\n")
+    @test !occursin("WARMD-STALL-BOUND", mixed)
+    W.TestOrder.record!("stall slow", 400.0)
     _, printed = run_items("@testitem \"stall slow\" begin\n    @test true\nend\n")
     @test occursin("WARMD-STALL-BOUND $(W.STALL_FACTOR * 400)\n", printed)
     _, floored = run_items("@testitem \"stall slow\" begin\n    @test true\nend\n")  # its last run took milliseconds
@@ -243,7 +250,7 @@ end
     outcome, printed = run_items(source)
     @test outcome.passed
     shared_item_seconds = parse(Float64, only(match(r"of shared item-s \(([\d.]+) s", printed)))
-    @test shared_item_seconds ≈ round(W.DURATIONS["runs beside others"]; digits = 1)
+    @test shared_item_seconds ≈ round(W.TestOrder.DURATIONS["runs beside others"]; digits = 1)
 end
 
 const GPU_ITEM = "@testitem \"on the GPU NAME\" skip = !haskey(ENV, \"TOY_GPU\") begin\n    @test true\nend\n"
@@ -260,10 +267,14 @@ const GPU_ITEM = "@testitem \"on the GPU NAME\" skip = !haskey(ENV, \"TOY_GPU\")
 end
 
 @testset "a run with one item left passes and names the skips" begin
+    W.TestOrder.record!("on the GPU alone", 100.0)
     source = replace(GPU_ITEM, "NAME" => "alone") * "@testitem \"on the CPU\" begin\n    @test true\nend\n"
     outcome, printed = run_items(source)
     @test outcome.passed
     @test occursin("WARMD-SKIP 1 of 2 items: skip = $(Meta.parse("!haskey(ENV, \"TOY_GPU\")"))", printed)
+    @test W.TestOrder.observed("on the GPU alone") == 100.0
+    @test parse(Float64, only(match(r"item-s ([\d.]+),", printed))) ==
+          round(W.TestOrder.observed("on the CPU"); digits = 1)
 end
 
 @testset "a run with a failed item fails inside a caller's testset, and the caller gets the failure" begin
@@ -287,7 +298,7 @@ end
     # Regression: the runner left GPU items to a child julia, which compiled cold on every run.
     # Regression: GPU items ran one at a time after every other item, and held the box's GPU idle meanwhile.
     names = ["lane long", "lane short", "shared", "alone on the CPU", "alone on the GPU"]
-    merge!(W.DURATIONS, Dict(zip(names, [9.0, 1.0, 5.0, 3.0, 2.0])))
+    merge!(W.TestOrder.DURATIONS, Dict(zip(names, [9.0, 1.0, 5.0, 3.0, 2.0])))
     lane_item(name::String, body::String) = "@testitem \"$name\" setup = [Lane, Meeting] begin\n    using LinearAlgebra: LinearAlgebra\n" *
         "    @test getpid() == $(getpid())\n    Lane.note(\"start $name\")\n$(body)    Lane.note(\"end $name\")\nend\n"
     source = LANE_SETUP * meeting("lane") * lane_item("lane long", "    @test Meeting.meet(2)\n") * lane_item("lane short", "") *
@@ -577,4 +588,105 @@ end
     finally
         pop!(LOAD_PATH)
     end
+end
+
+@testset "the runner runs at most two :serial items at once and keeps the other threads busy" begin
+    setup = """
+    @testsetup module Serial
+    const entered = Threads.Atomic{Int}(0)
+    const active = Threads.Atomic{Int}(0)
+    const peak = Threads.Atomic{Int}(0)
+    const plain_ran_during_serial = Threads.Atomic{Bool}(false)
+    \"\"\"Keep the first serial items active until their peers arrive.\"\"\"
+    function hold()::Bool
+        now = Threads.atomic_add!(active, 1) + 1
+        Threads.atomic_max!(peak, now)
+        ordinal = Threads.atomic_add!(entered, 1) + 1
+        try
+            ordinal > 2 && return true
+            timedwait(() -> entered[] >= 2, 10) === :ok || return false
+            Threads.nthreads() == 2 && return true
+            return timedwait(() -> plain_ran_during_serial[], 10) === :ok
+        finally
+            Threads.atomic_sub!(active, 1)
+        end
+    end
+    end
+    """
+    serial = join("@testitem \"serial $index\" setup = [Serial] tags = [:serial] begin\n    @test Serial.hold()\nend\n" for index in 1:4)
+    # A plain item waits until a serial item is active, so the result does not depend on which thread starts first. The two first
+    # dispatches are serial items, so a waiting plain item never starves them; on two threads no thread is spare, so plain items do not wait.
+    plain = join("@testitem \"plain $index\" setup = [Serial] begin\n    Threads.nthreads() > 2 && !Serial.plain_ran_during_serial[] && timedwait(() -> Serial.active[] > 0, 10) === :ok && (Serial.plain_ran_during_serial[] = true)\nend\n" for index in 1:4)
+    outcome, _ = run_items(setup * serial * plain)
+    @test outcome.passed
+    @test Base.invokelatest(() -> Main.Serial.peak[]) == W.SERIAL_ITEMS_AT_ONCE
+    if Threads.nthreads() > 2
+        @test Base.invokelatest(() -> Main.Serial.plain_ran_during_serial[])
+    end
+end
+
+@testset "an interrupt in an alone item saves completed durations" begin
+    path = joinpath(mktempdir(), "durations.toml")
+    old = W.TestOrder.PATH[]
+    try
+        W.TestOrder.load!(path)
+        source = """
+        @testitem "completed before interrupt" begin
+            @test true
+        end
+        @testitem "interrupted alone" tags = [:alone] begin
+            throw(InterruptException())
+        end
+        """
+        @test_throws InterruptException run_items(source)
+        saved = W.TestOrder.TOML.parsefile(path)
+        @test haskey(saved, "completed before interrupt")
+        @test !haskey(saved, "interrupted alone")
+    finally
+        W.TestOrder.PATH[] = old
+    end
+end
+
+@testset "an interrupted worker closes serial admissions before freeing its slot" begin
+    source = """
+    @testsetup module InterruptedAdmission
+    const interrupted = Threads.Atomic{Bool}(false)
+    const pending_started = Threads.Atomic{Bool}(false)
+    end
+    @testitem "holds the GPU lane during an interrupt" setup = [InterruptedAdmission] begin
+        using LinearAlgebra: LinearAlgebra
+        timedwait(() -> InterruptedAdmission.interrupted[], 10)
+        sleep(0.25)
+    end
+    @testitem "interrupts while serial" setup = [InterruptedAdmission] tags = [:serial] begin
+        InterruptedAdmission.interrupted[] = true
+        throw(InterruptException())
+    end
+    @testitem "lets the interrupt close admissions" setup = [InterruptedAdmission] tags = [:serial] begin
+        timedwait(() -> InterruptedAdmission.interrupted[], 10)
+        sleep(0.25)
+    end
+    @testitem "pending after the interrupt" setup = [InterruptedAdmission] tags = [:serial] begin
+        InterruptedAdmission.pending_started[] = true
+    end
+    """
+    @test_throws TaskFailedException run_items(source; gpu_packages = ["LinearAlgebra"])
+    @test !Base.invokelatest(() -> Main.InterruptedAdmission.pending_started[])
+end
+
+@testset "the runner refuses two items that share a name" begin
+    dir = mktempdir()
+    first_file, second_file = joinpath(dir, "first_tests.jl"), joinpath(dir, "second_tests.jl")
+    write(first_file, "@testitem \"same name\" begin\n    @test true\nend\n")
+    write(second_file, "@testitem \"same name\" begin\n    @test true\nend\n@testitem \"other\" begin\n    @test true\nend\n")
+    problem = try
+        W.discover([first_file, second_file])
+        nothing
+    catch caught
+        caught
+    end
+    @test problem isa ErrorException
+    @test occursin("same name", problem.msg) && occursin("first_tests.jl", problem.msg) && occursin("second_tests.jl", problem.msg)
+    @test !occursin("other", problem.msg)
+    @test length(first(W.discover([second_file]))) == 2
 end

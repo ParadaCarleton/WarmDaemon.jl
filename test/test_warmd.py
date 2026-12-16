@@ -929,6 +929,35 @@ def install_fixture(tmp_path: Path, systemd: str = "running") -> tuple[Path, Pat
     return code, repo, {**os.environ, "HOME": str(home), "PATH": f"{bins}:{os.environ['PATH']}", "XDG_RUNTIME_DIR": str(tmp_path / "run")}
 
 
+@pytest.mark.parametrize("remote_contents", [None, "remote = 2\n"])
+def test_remote_install_seeds_only_missing_durations(tmp_path: Path, remote_contents: str | None) -> None:
+    """Use the remote rsync destination to decide whether it needs a timing seed."""
+    code, repo, env = install_fixture(tmp_path)
+    local_home, remote_home = Path(env["HOME"]), tmp_path / "remote"
+    local_state = local_home / ".local/state/warmd/toy"
+    remote_state = remote_home / ".local/state/warmd/toy"
+    local_state.mkdir(parents=True)
+    remote_state.mkdir(parents=True)
+    (local_state / "durations.toml").write_text("local = 1\n")
+    if remote_contents is not None:
+        (remote_state / "durations.toml").write_text(remote_contents)
+    bins = Path(env["PATH"].split(os.pathsep)[0])
+    (bins / "ssh").write_text('#!/bin/sh\ncase "$2" in *"test -e "*durations.toml) exit 255;; esac\n'
+                              'HOME="$REMOTE_HOME" exec bash -c "$2"\n')
+    (bins / "rsync").write_text('#!/usr/bin/env python3\nimport os, sys\n'
+                                'args = sys.argv[1:]\n'
+                                'args[-1] = os.environ["REMOTE_HOME"] + "/" + args[-1].removeprefix("box:")\n'
+                                'os.execv(os.environ["REAL_RSYNC"], [os.environ["REAL_RSYNC"], *args])\n')
+    for stub in ("ssh", "rsync"):
+        (bins / stub).chmod(0o755)
+    rsync = shutil.which("rsync")
+    assert rsync is not None
+    done = subprocess.run(["bash", str(code / "install.sh"), "box", str(repo)], capture_output=True, text=True,
+                          env={**env, "REMOTE_HOME": str(remote_home), "REAL_RSYNC": rsync}, timeout=30)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert (remote_state / "durations.toml").read_text() == (remote_contents or "local = 1\n")
+
+
 def test_install_refuses_a_user_manager_it_cannot_reach(tmp_path: Path) -> None:
     """Regression: a shell without the user bus read "offline" and started a loop outside the unit's memory cap."""
     code, repo, env = install_fixture(tmp_path, systemd="offline")
