@@ -196,6 +196,33 @@ end
     @test G.cgroup_path("12:memory:/a\n") == ""
 end
 
+@testset "the guard's share of RAM does not count as free" begin
+    @test G.above_guard(10gib, 32gib, G.Limits(; guard_share = 0.25)) == 2gib
+    @test G.above_guard(3gib, 32gib, G.Limits(; guard_share = 0.25)) == -5gib
+    @test G.above_guard(3gib, 32gib, G.Limits(; guard_share = 0)) == 3gib
+    # A guard that acts at a tenth of RAM sits below the release line, which sits below the step's reserve.
+    total = 32gib
+    release_at = defaults.pressure + defaults.guard_share * total
+    @test 0.1total < release_at < defaults.reserve + defaults.guard_share * total
+    @test_throws ArgumentError G.Limits(; guard_share = -0.1)
+    @test_throws ArgumentError G.Limits(; guard_share = 1.1)
+end
+
+@testset "a turn counts free memory from the guard's share" begin
+    mktempdir() do mount  # no cgroup limit: the host's memory alone bounds `free`
+        """Take one turn with `share` of RAM kept for the guard; return its reading."""
+        function reading(share::Real)::NamedTuple
+            readings = NamedTuple[]
+            G.turn!(mount, "", Returns(nothing), Returns(nothing), G.fresh_memory(), G.Limits(; guard_share = share);
+                    report = Base.Fix1(push!, readings))
+            return only(readings)
+        end
+        all_guarded = reading(1)
+        @test all_guarded.free < 0 && all_guarded.step == 0 && all_guarded.wanted === :release
+        @test reading(0).free > 0
+    end
+end
+
 @testset "a failed governor removes its collector override" begin
     mktempdir() do mount
         write(joinpath(mount, "memory.max"), "1000\n")
