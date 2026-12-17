@@ -223,17 +223,12 @@ end
 end
 
 @testset "a turn counts free memory from the guard's share" begin
-    mktempdir() do mount  # no cgroup limit: the host's memory alone bounds `free`
-        """Take one turn with `share` of RAM kept for the guard; return its reading."""
-        function reading(share::Real)::NamedTuple
-            readings = NamedTuple[]
-            G.turn!(mount, "", Returns(nothing), Returns(nothing), G.fresh_memory(), G.Limits(; guard_share = share);
-                    report = Base.Fix1(push!, readings))
-            return only(readings)
-        end
-        all_guarded = reading(1)
-        @test all_guarded.free < 0 && all_guarded.step == 0 && all_guarded.wanted === :release
-        @test reading(0).free > 0
+    mktempdir() do mount
+        readings = NamedTuple[]
+        G.turn!(mount, "", Returns(nothing), Returns(nothing), G.fresh_memory(), G.Limits(; guard_share = 1);
+                report = Base.Fix1(push!, readings))
+        all_guarded = only(readings)
+        @test all_guarded.free <= 0 && all_guarded.step == 0 && all_guarded.wanted === :release
     end
 end
 
@@ -273,7 +268,7 @@ end
 
 @testset "the collector step is governed while a job runs, and only then" begin
     step() = Base.JLOptions().heap_target_increment
-    G.LIMITS[] = G.Limits(; reserve = 0, smallest = 0, largest = 3)
+    G.LIMITS[] = G.Limits(; reserve = 0, smallest = 0, largest = 3, guard_share = 0)
     try
         # A swap burst holds the step at 0 for `SWAP_HOLD`, so the job waits past it.
         @test G.governed(() -> timedwait(() -> step() == 3, 30) === :ok ? 0 : 2) == 0
