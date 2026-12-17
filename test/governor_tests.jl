@@ -208,10 +208,15 @@ end
     finally
         G.LIMITS[] = previous
     end
-    # A guard that acts at a tenth of RAM sits below the release line, which sits below the step's reserve.
     total = 32gib
-    release_at = defaults.pressure + defaults.guard_share * total
-    @test 0.1total < release_at < defaults.reserve + defaults.guard_share * total
+    guard = round(Int, defaults.guard_share * total)
+    free_at_step = G.above_guard(guard + 4gib, total, defaults)
+    @test G.bounded_step(free_at_step, typemax(Int), false, defaults) == gib
+    @test G.bounded_step(free_at_step - 1, typemax(Int), false, defaults) == 0
+    free_at_release = G.above_guard(guard + gib, total, defaults)
+    @test !G.release_due(free_at_release, nothing, 0, defaults)
+    @test G.release_due(free_at_release - 1, nothing, 0, defaults)
+    @test !G.release_due(free_at_release - 1, 0, second, defaults)
     @test_throws ArgumentError G.Limits(; guard_share = -0.1)
     @test_throws ArgumentError G.Limits(; guard_share = 1.1)
 end
