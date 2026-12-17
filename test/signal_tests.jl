@@ -2,9 +2,9 @@
 const SIGNAL_CHILD = """
 using WarmDaemon
 world = Base.get_world_counter()
-println("loaded")
+println(stderr, "warmd-profile-ready")
 readline()
-println(Base.get_world_counter() - world)
+println(stderr, "\\nwarmd-profile-world-delta: ", Base.get_world_counter() - world)
 """
 
 @testset "a profile signal holds the world" begin
@@ -12,16 +12,27 @@ println(Base.get_world_counter() - world)
     if Sys.islinux()
         errors = Pipe()
         command = `$(Base.julia_cmd()) --startup-file=no --threads=2,1 --project=$(Base.active_project()) -e $SIGNAL_CHILD`
-        child = open(pipeline(command; stderr = errors), "r+")
-        close(errors.in)
+        child = open(pipeline(command; stderr = errors), "w")
         watchdog = Timer(_ -> kill(child, Base.SIGKILL), 300)
-        @test readline(child) == "loaded"
-        kill(child, 10)  # SIGUSR1
-        report = readuntil(errors, "Total snapshots"; keep = true)
-        @test endswith(report, "Total snapshots")
-        println(child)
-        @test readline(child) == "0"
-        close(watchdog)
-        close(child)
+        try
+            closewrite(errors)
+            ready = "warmd-profile-ready\n"
+            @test endswith(readuntil(errors, ready; keep = true), ready)
+            kill(child, 10)  # SIGUSR1
+            report = readuntil(errors, "Total snapshots"; keep = true)
+            @test endswith(report, "Total snapshots")
+            println(child)
+            @test occursin(r"(?m)^warmd-profile-world-delta: 0$", read(errors, String))
+            @test success(child)
+        finally
+            close(watchdog)
+            try
+                kill(child, Base.SIGKILL)
+                wait(child)
+            finally
+                close(child)
+                close(errors)
+            end
+        end
     end
 end
