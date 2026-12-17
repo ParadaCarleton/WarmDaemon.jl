@@ -2,7 +2,7 @@
 
 julia_version = "1.13.5"
 manifest_format = "2.1"
-project_hash = "f63c4586f6c3759248e83828a73bc0e297325956"
+project_hash = "9e16985a83f2482fe588091ae51723826015b041"
 
 [[deps.ArgTools]]
 uuid = "0dad84c5-d112-42e6-8d28-ef12dabb789f"
@@ -222,8 +222,8 @@ version = "0.1.7"
 
 [[deps.Revise]]
 deps = ["CRC32c", "CodeTracking", "FileWatching", "JuliaInterpreter", "LibGit2", "LoweredCodeUtils", "OrderedCollections", "Preferences", "REPL", "Serialization", "UUIDs"]
-git-tree-sha1 = "e2591cb7a04d199dc40c17fd4dda3f256f4fada3"
-repo-rev = "07b31b187fa59b2974d4f5da47a275f49cd007b1"
+git-tree-sha1 = "97a467fec877e92aca921a90e15aac22030c46fa"
+repo-rev = "feaefd06d62092f67f9b21971c943ddf9a7ae69e"
 repo-url = "https://github.com/ParadaCarleton/Revise.jl"
 uuid = "295af30f-e4ad-537b-8983-00126c2a3abe"
 version = "3.18.0"
