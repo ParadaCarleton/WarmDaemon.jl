@@ -35,7 +35,8 @@ The script refuses while a client holds the daemon's lock.
 On macOS, the daemon runs every logical CPU.
 Set the box's CPU count in boxrun to that number.
 The installer loads `dev.warmd.NAME` from `launchd/warmd.plist`.
-The agent runs the daemon at nice 19 with launchd's Standard process type.
+The agent runs the daemon at nice 20 under the Utility QoS clamp (`/usr/sbin/taskpolicy -c utility`).
+The plist leaves launchd's `ProcessType` at Standard.
 The Mac needs `python3` 3.11 or later first in `PATH` and juliaup in `~/.juliaup/bin`. The `fork` channel has no macOS build, so a start with `julia = "fork"` fails at once and says so.
 
 Install on a box before a boxrun job that runs warmd starts there: boxrun binds `~/.local/state/warmd` writable only when it exists at job start.
