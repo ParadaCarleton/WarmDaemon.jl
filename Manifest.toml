@@ -2,7 +2,7 @@
 
 julia_version = "1.13.5"
 manifest_format = "2.1"
-project_hash = "9e16985a83f2482fe588091ae51723826015b041"
+project_hash = "24cfe7f6430d7af96a9d51c66b9a5a434b21eca7"
 
 [[deps.ArgTools]]
 uuid = "0dad84c5-d112-42e6-8d28-ef12dabb789f"
@@ -203,6 +203,11 @@ deps = ["Unicode"]
 uuid = "de0858da-6303-5e67-8744-51eddeeeb8d7"
 version = "1.11.0"
 
+[[deps.Profile]]
+deps = ["StyledStrings"]
+uuid = "9abbd945-dff8-562f-b5e8-e1ebf5ef1b79"
+version = "1.11.0"
+
 [[deps.REPL]]
 deps = ["Base64", "Dates", "FileWatching", "InteractiveUtils", "JuliaSyntaxHighlighting", "Markdown", "Sockets", "StyledStrings", "Unicode"]
 uuid = "3fa0cd96-eef1-5676-8a61-b3b8758bbffb"
@@ -289,7 +294,7 @@ uuid = "4ec0a83e-493e-50e2-b9ac-8f72acf5a8f5"
 version = "1.11.0"
 
 [[deps.WarmDaemon]]
-deps = ["DaemonMode", "Logging", "Pkg", "Random", "Revise", "TOML", "Test"]
+deps = ["DaemonMode", "Logging", "Pkg", "Profile", "Random", "Revise", "TOML", "Test"]
 path = "."
 uuid = "0f3b9e47-3bab-4ec9-95cc-38b67b2e5215"
 version = "0.1.0"
