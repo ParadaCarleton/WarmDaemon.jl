@@ -9,6 +9,7 @@ module WarmDaemon
 using DaemonMode: DaemonMode
 using Logging: ConsoleLogger, with_logger
 using Pkg: Pkg
+using Profile: Profile  # Load before a profile signal can change the world age during a suite.
 using Random: Random
 using Revise: Revise
 using TOML: TOML
