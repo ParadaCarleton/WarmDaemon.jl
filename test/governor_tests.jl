@@ -200,6 +200,14 @@ end
     @test G.above_guard(10gib, 32gib, G.Limits(; guard_share = 0.25)) == 2gib
     @test G.above_guard(3gib, 32gib, G.Limits(; guard_share = 0.25)) == -5gib
     @test G.above_guard(3gib, 32gib, G.Limits(; guard_share = 0)) == 3gib
+    previous = G.LIMITS[]
+    try
+        G.LIMITS[] = G.Limits(; guard_share = Float16(0.125))
+        @test G.LIMITS[].guard_share === Float16(0.125)
+        @test G.above_guard(6gib, 32gib, G.LIMITS[]) == 2gib
+    finally
+        G.LIMITS[] = previous
+    end
     # A guard that acts at a tenth of RAM sits below the release line, which sits below the step's reserve.
     total = 32gib
     release_at = defaults.pressure + defaults.guard_share * total
