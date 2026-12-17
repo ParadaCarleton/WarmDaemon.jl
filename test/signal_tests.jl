@@ -12,6 +12,7 @@ println(stderr, "\\nwarmd-profile-world-delta: ", Base.get_world_counter() - wor
     if Sys.islinux()
         errors = Pipe()
         command = `$(Base.julia_cmd()) --startup-file=no --threads=2,1 --project=$(Base.active_project()) -e $SIGNAL_CHILD`
+        command = addenv(command, "JULIA_PROFILE_PEEK_HEAP_SNAPSHOT" => "false")
         child = open(pipeline(command; stderr = errors), "w")
         watchdog = Timer(_ -> kill(child, Base.SIGKILL), 300)
         try
