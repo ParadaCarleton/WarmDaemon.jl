@@ -18,21 +18,24 @@ const SWAP_HOLD = 10.0  # seconds a swap-out keeps the step at 0: the kernel swa
 const SWAP_RATE = 16 * 2^20  # bytes swapped out per second that count as swapping; an idle desktop trickles about 1 MiB
 
 """The byte limits of a governor."""
-@kwdef struct Limits
+@kwdef struct Limits{Share <: Real}
     reserve::Int = 2GIB  # free memory left alone
     smallest::Int = GIB  # a smaller step collects more often than Julia's default
     largest::Int = 4GIB
     pressure::Int = GIB  # with less free memory, release memory
     heap_cap::Bool = true  # false: the room below the heap size hint does not bound the step
+    guard_share::Share = 0.1  # share of RAM that does not count as free: a system memory guard acts below it
 
-    function Limits(reserve::Integer, smallest::Integer, largest::Integer, pressure::Integer, heap_cap::Bool)
+    function Limits(reserve::Integer, smallest::Integer, largest::Integer, pressure::Integer, heap_cap::Bool,
+                    guard_share::Share) where {Share <: Real}
         min(reserve, smallest, largest, pressure) >= 0 || throw(ArgumentError("governor limits must be nonnegative"))
-        return new(reserve, smallest, largest, pressure, heap_cap)
+        0 <= guard_share <= 1 || throw(ArgumentError("guard_share must be a share of RAM, from 0 to 1"))
+        return new{Share}(reserve, smallest, largest, pressure, heap_cap, guard_share)
     end
 end
 
 """The limits that each job's governor reads."""
-const LIMITS = Ref(Limits())
+const LIMITS = Ref{Limits}(Limits())
 
 """Check whether the limits disable both the increment and pressure-based release."""
 disabled(limits::Limits)::Bool = iszero(limits.largest) && iszero(limits.pressure)
@@ -149,6 +152,13 @@ function working_set(dir::AbstractString)::Int
     return current - max(0, cache - writeback)
 end
 
+"""
+Subtract the guard's reserve from host headroom.
+Cap the result at the process's headroom.
+"""
+above_guard(available::Integer, total::Integer, limits::Limits; process_available::Integer = typemax(Int))::Int =
+    min(Int(available) - round(Int, limits.guard_share * float(total)), process_available)
+
 """The least of `available` and the bytes left under each limit of cgroup `group` and its ancestors below `mount`."""
 function free_bytes(mount::AbstractString, group::AbstractString, available::Integer)::Int
     free, parts = Int(available), split(group, '/'; keepempty = false)
@@ -219,7 +229,8 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     now = time_ns()
     (; swapping, swapped, read_at, swapped_at) = swap_reading(memory, host.swapped, started, now)
     # Without a v2 path, retain libuv's cgroup v1 bound.
-    available = Sys.islinux() && isempty(group) ? min(host.available, Int(Sys.free_memory())) : host.available
+    process_available = Sys.islinux() && isempty(group) ? Int(Sys.free_memory()) : typemax(Int)
+    available = above_guard(host.available, Sys.total_physical_memory(), limits; process_available)
     free = free_bytes(mount, group, available)
     live = ccall(:jl_gc_live_bytes, Int64, ())
     room = heap_room(Base.JLOptions().heap_size_hint, live)
@@ -368,7 +379,7 @@ function govern_host(timer::Timer, limits::Limits)::Nothing
         append_log!(log, string(Libc.strftime("%F %T", time()), " job start reserve=", gib_text(limits.reserve),
                                " smallest=", gib_text(limits.smallest), " largest=", gib_text(limits.largest),
                                " pressure=", gib_text(limits.pressure), " heap_cap=", limits.heap_cap,
-                               " hint=", gib_text(Base.JLOptions().heap_size_hint)))
+                               " guard_share=", limits.guard_share, " hint=", gib_text(Base.JLOptions().heap_size_hint)))
         govern(timer, mount, group, store_increment!, release_host_memory, limits; report = Base.Fix1(record!, log))
     finally
         try

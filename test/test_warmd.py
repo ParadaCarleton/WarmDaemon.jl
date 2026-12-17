@@ -1863,7 +1863,8 @@ def test_a_live_daemon_governs_its_collector_within_the_trees_limits(tmp_path: P
     script = ('observed = timedwait(() -> Base.JLOptions().heap_target_increment == 3, 10)\n'
               'println("GOVERNOR ", observed)\n')
     files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/")}, "governor.jl": script}
-    config = ('startup = "WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; reserve = 0, smallest = 0, largest = 3, heap_cap = false)"\n'
+    config = ('startup = "WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; reserve = 0, smallest = 0, '
+              'largest = 3, heap_cap = false, guard_share = 0)"\n'
               + LIVE_CONFIG)
     item = ('@testitem "a suite is governed too" begin\n'
             '    @test timedwait(() -> Base.JLOptions().heap_target_increment == 3, 30) === :ok\n'

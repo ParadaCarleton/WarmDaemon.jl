@@ -196,6 +196,47 @@ end
     @test G.cgroup_path("12:memory:/a\n") == ""
 end
 
+@testset "the guard's share of RAM does not count as free" begin
+    @test G.above_guard(10gib, 32gib, G.Limits(; guard_share = 0.25)) == 2gib
+    @test G.above_guard(3gib, 32gib, G.Limits(; guard_share = 0.25)) == -5gib
+    @test G.above_guard(3gib, 32gib, G.Limits(; guard_share = 0)) == 3gib
+    previous = G.LIMITS[]
+    try
+        G.LIMITS[] = G.Limits(; guard_share = Float16(0.125))
+        @test G.LIMITS[].guard_share === Float16(0.125)
+        @test G.above_guard(6gib, 32gib, G.LIMITS[]) == 2gib
+    finally
+        G.LIMITS[] = previous
+    end
+    total = 32gib
+    guard = round(Int, defaults.guard_share * total)
+    free_at_step = G.above_guard(guard + 4gib, total, defaults)
+    @test G.bounded_step(free_at_step, typemax(Int), false, defaults) == gib
+    @test G.bounded_step(free_at_step - 1, typemax(Int), false, defaults) == 0
+    free_at_release = G.above_guard(guard + gib, total, defaults)
+    @test !G.release_due(free_at_release, nothing, 0, defaults)
+    @test G.release_due(free_at_release - 1, nothing, 0, defaults)
+    @test !G.release_due(free_at_release - 1, 0, second, defaults)
+    @test_throws ArgumentError G.Limits(; guard_share = -0.1)
+    @test_throws ArgumentError G.Limits(; guard_share = 1.1)
+end
+
+@testset "the cgroup fallback bounds host headroom after the guard reserve" begin
+    limits = G.Limits(; guard_share = 0.125)
+    @test G.above_guard(16gib, 32gib, limits; process_available = 5gib) == 5gib
+    @test G.above_guard(6gib, 32gib, limits; process_available = 5gib) == 2gib
+end
+
+@testset "a turn counts free memory from the guard's share" begin
+    mktempdir() do mount
+        readings = NamedTuple[]
+        G.turn!(mount, "", Returns(nothing), Returns(nothing), G.fresh_memory(), G.Limits(; guard_share = 1);
+                report = Base.Fix1(push!, readings))
+        all_guarded = only(readings)
+        @test all_guarded.free <= 0 && all_guarded.step == 0 && all_guarded.wanted === :release
+    end
+end
+
 @testset "a failed governor removes its collector override" begin
     mktempdir() do mount
         write(joinpath(mount, "memory.max"), "1000\n")
@@ -232,7 +273,7 @@ end
 
 @testset "the collector step is governed while a job runs, and only then" begin
     step() = Base.JLOptions().heap_target_increment
-    G.LIMITS[] = G.Limits(; reserve = 0, smallest = 0, largest = 3)
+    G.LIMITS[] = G.Limits(; reserve = 0, smallest = 0, largest = 3, guard_share = 0)
     try
         # A swap burst holds the step at 0 for `SWAP_HOLD`, so the job waits past it.
         @test G.governed(() -> timedwait(() -> step() == 3, 30) === :ok ? 0 : 2) == 0

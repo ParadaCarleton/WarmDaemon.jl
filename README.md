@@ -73,6 +73,9 @@ The daemon adjusts Julia's heap target increment based on available memory on Li
 It does this while a `warmd run` or `warmd test` job runs.
 This lets the heap grow further between collections when memory is available.
 The governor uses Julia's default target during detected swap bursts.
+By default, it subtracts 10% of total RAM from available host memory before applying any cgroup limit.
+It uses Julia's default target with less than 4 GiB free by this count.
+It can release memory below 1 GiB free by this count, with at least 10 seconds between releases.
 By default, the governor caps the increment at the room below the heap size hint.
 To set different limits, add this line to `startup`.
 
