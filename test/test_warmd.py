@@ -9,6 +9,7 @@ import os
 import plistlib
 import re
 import resource
+import shlex
 import shutil
 import signal
 import socket
@@ -1109,7 +1110,6 @@ def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: 
     code, repo, env = install_fixture(tmp_path, systemd="offline")
     (code / "bin" / "warmd").write_text('#!/bin/sh\n[ -z "${WARMD_THREADS+x}${PYTHON_CPU_COUNT+x}" ]\n')
     home, calls = Path(env["HOME"]), tmp_path / "launchctl.log"
-    clamped = tmp_path / "taskpolicy.log"
     bins = Path(env["PATH"].split(":")[0])
     (bins / "uname").write_text("#!/bin/sh\necho Darwin\n")
     (bins / "launchctl").write_text(f'#!/bin/sh\necho "$*" >> {calls}\n')
@@ -1117,7 +1117,7 @@ def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: 
         (bins / stub).chmod(0o755)
     (home / ".local" / "bin").mkdir(parents=True)
     (home / ".local" / "bin" / "python3").symlink_to(sys.executable)
-    (home / ".local" / "bin" / "taskpolicy").write_text(f'#!/bin/sh\necho "$1 $2" >> {clamped}\nshift 2\nexec "$@"\n')
+    (home / ".local" / "bin" / "taskpolicy").write_text("#!/bin/sh\nexit 42\n")
     (home / ".local" / "bin" / "taskpolicy").chmod(0o755)
     # Regression: a thread count given here and another in the box list made every job exit 78. The daemon counts them.
     refused = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), "8"], env=env, capture_output=True, text=True, timeout=30)
@@ -1138,13 +1138,17 @@ def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: 
     assert busy.returncode == 1 and "a warmd client holds" in busy.stderr
     subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
     agent = plistlib.loads((home / "Library" / "LaunchAgents" / "dev.warmd.toy.plist").read_bytes())
-    program = agent["ProgramArguments"][2]
+    shell, option, program = agent["ProgramArguments"]
     assert agent["Label"] == "dev.warmd.toy" and agent["KeepAlive"] is True and agent["ThrottleInterval"] == 20
     assert agent["Nice"] == 20
     assert "WARMD_SUPERVISED=1" in program and "__" not in program
-    assert program.endswith('exec taskpolicy -c utility "$HOME/.local/share/warmd/bin/warmd" daemon toy')
-    subprocess.run(agent["ProgramArguments"], env={**env, "WARMD_THREADS": "8", "PYTHON_CPU_COUNT": "8"}, check=True, timeout=30)
-    assert clamped.read_text().splitlines() == ["-c utility"]
+    assert program.endswith('exec /usr/sbin/taskpolicy -c utility "$HOME/.local/share/warmd/bin/warmd" daemon toy')
+    if sys.platform != "darwin":
+        system_taskpolicy = tmp_path / "system-taskpolicy"
+        system_taskpolicy.write_text('#!/bin/sh\n[ "$1 $2" = "-c utility" ] || exit 43\nshift 2\nexec "$@"\n')
+        system_taskpolicy.chmod(0o755)
+        program = program.replace("/usr/sbin/taskpolicy", shlex.quote(str(system_taskpolicy)), 1)
+    subprocess.run([shell, option, program], env={**env, "WARMD_THREADS": "8", "PYTHON_CPU_COUNT": "8"}, check=True, timeout=30)
     # Background scheduling throttled a busy daemon.
     assert agent.get("ProcessType", "Standard") == "Standard"
     uid = str(os.getuid())

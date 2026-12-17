@@ -34,7 +34,7 @@ unit_box=false
 [[ $manager =~ ^(running|degraded|starting|initializing)$ ]] && unit_box=true
 mac_box=false
 [ "$system" = Darwin ] && mac_box=true
-agent_path='$HOME/.local/share/mise/shims:$HOME/.local/bin:$HOME/.juliaup/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin'
+agent_path='$HOME/.local/share/mise/shims:$HOME/.local/bin:$HOME/.juliaup/bin:/usr/local/bin:/usr/bin:/bin'
 # The agent finds python3 as the daemon's shebang does, by its PATH; the daemon needs tomllib (Python 3.11 or later).
 # Checked before install changes anything.
 ! $mac_box || run "PATH=\"$agent_path\" python3 -c 'import tomllib'" || refuse "$box has no python3 3.11 or later on the agent's PATH (uv python install, then link it in ~/.local/bin)"
