@@ -153,11 +153,11 @@ function working_set(dir::AbstractString)::Int
 end
 
 """
-The `available` bytes above the memory guard's share of `total` RAM; negative below it. Linux guards such as
-memfreezer freeze programs when about a tenth of RAM is left, so the governor's lines count from there.
+Subtract the guard's reserve from host headroom.
+Cap the result at the process's headroom.
 """
-above_guard(available::Integer, total::Integer, limits::Limits)::Int =
-    Int(available) - round(Int, limits.guard_share * total)
+above_guard(available::Integer, total::Integer, limits::Limits; process_available::Integer = typemax(Int))::Int =
+    min(Int(available) - round(Int, limits.guard_share * total), process_available)
 
 """The least of `available` and the bytes left under each limit of cgroup `group` and its ancestors below `mount`."""
 function free_bytes(mount::AbstractString, group::AbstractString, available::Integer)::Int
@@ -229,8 +229,9 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     now = time_ns()
     (; swapping, swapped, read_at, swapped_at) = swap_reading(memory, host.swapped, started, now)
     # Without a v2 path, retain libuv's cgroup v1 bound.
-    available = Sys.islinux() && isempty(group) ? min(host.available, Int(Sys.free_memory())) : host.available
-    free = free_bytes(mount, group, above_guard(available, Sys.total_physical_memory(), limits))
+    process_available = Sys.islinux() && isempty(group) ? Int(Sys.free_memory()) : typemax(Int)
+    available = above_guard(host.available, Sys.total_physical_memory(), limits; process_available)
+    free = free_bytes(mount, group, available)
     live = ccall(:jl_gc_live_bytes, Int64, ())
     room = heap_room(Base.JLOptions().heap_size_hint, live)
     previous_largest = memory.largest

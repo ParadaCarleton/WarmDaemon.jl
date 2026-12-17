@@ -208,6 +208,12 @@ end
     @test_throws ArgumentError G.Limits(; guard_share = 1.1)
 end
 
+@testset "the cgroup fallback bounds host headroom after the guard reserve" begin
+    limits = G.Limits(; guard_share = 0.125)
+    @test G.above_guard(16gib, 32gib, limits; process_available = 5gib) == 5gib
+    @test G.above_guard(6gib, 32gib, limits; process_available = 5gib) == 2gib
+end
+
 @testset "a turn counts free memory from the guard's share" begin
     mktempdir() do mount  # no cgroup limit: the host's memory alone bounds `free`
         """Take one turn with `share` of RAM kept for the guard; return its reading."""
