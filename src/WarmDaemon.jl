@@ -9,7 +9,7 @@ module WarmDaemon
 using DaemonMode: DaemonMode
 using Logging: ConsoleLogger, with_logger
 using Pkg: Pkg
-using Profile: Profile  # loaded at start: else the first SIGUSR1 loads it during a run and moves the world age
+using Profile: Profile  # Load before a profile signal can change the world age during a suite.
 using Random: Random
 using Revise: Revise
 using TOML: TOML

@@ -8,8 +8,8 @@ println(stderr, "\\nwarmd-profile-world-delta: ", Base.get_world_counter() - wor
 """
 
 @testset "a profile signal holds the world" begin
-    # Regression: the first SIGUSR1 loaded `Profile`, which moved the world age, and `run_suite` failed a passing run.
-    if Sys.islinux()
+    # The first profile signal could load `Profile` and move the world age during a suite.
+    if Sys.islinux() || Sys.isapple()
         errors = Pipe()
         command = `$(Base.julia_cmd()) --startup-file=no --threads=2,1 --project=$(Base.active_project()) -e $SIGNAL_CHILD`
         command = addenv(command, "JULIA_PROFILE_PEEK_HEAP_SNAPSHOT" => "false")
@@ -19,7 +19,8 @@ println(stderr, "\\nwarmd-profile-world-delta: ", Base.get_world_counter() - wor
             closewrite(errors)
             ready = "warmd-profile-ready\n"
             @test endswith(readuntil(errors, ready; keep = true), ready)
-            kill(child, 10)  # SIGUSR1
+            profile_signal = Sys.isapple() ? "INFO" : "USR1"
+            run(`kill -s $profile_signal $(getpid(child))`)
             report = readuntil(errors, "Total snapshots"; keep = true)
             @test endswith(report, "Total snapshots")
             println(child)
