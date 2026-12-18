@@ -1368,14 +1368,16 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
             os.killpg(int(pid), signal.SIGKILL)
 
 
-def test_install_without_systemd_ends_a_loop_that_lost_its_flock(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("daemon", "thread_counts"), [("toy", ()), ("toy:side", ("3", "4"))])
+def test_install_without_systemd_ends_a_loop_that_lost_its_flock(tmp_path: Path, daemon: str, thread_counts: tuple[str, ...]) -> None:
     """Regression: an orphaned restart loop kept the old daemon, and install reported success."""
     code, repo, env = install_fixture(tmp_path, systemd="offline")
-    starts, lock = tmp_path / "starts", Path(env["HOME"]) / ".local" / "state" / "warmd" / "toy" / "loop.lock"
-    (code / "bin" / "warmd").write_text(f'#!/bin/sh\necho "$1 $2 $$ $WARMD_SUPERVISED" >> {starts}\nexec sleep 600\n')
+    starts, lock = tmp_path / "starts", Path(env["HOME"]) / ".local" / "state" / "warmd" / daemon / "loop.lock"
+    (code / "bin" / "warmd").write_text(f'#!/bin/sh\necho "$1 $2 $$ $WARMD_SUPERVISED $WARMD_THREADS" >> {starts}\nexec sleep 600\n')
 
     def install_and_wait(count: int) -> None:
-        subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+        threads = [thread_counts[count - 1]] if thread_counts else []
+        subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), *threads], check=True, env=env, capture_output=True, timeout=30)
         for _ in range(50):
             if starts.is_file() and len(starts.read_text().splitlines()) == count:
                 return
@@ -1390,8 +1392,12 @@ def test_install_without_systemd_ends_a_loop_that_lost_its_flock(tmp_path: Path)
         orphan_group = os.getpgid(int(flock))
         os.kill(int(flock), signal.SIGKILL)
         install_and_wait(2)
-        first, second = [int(line.split()[2]) for line in starts.read_text().splitlines()]
+        lines = [line.split() for line in starts.read_text().splitlines()]
+        first, second = [int(line[2]) for line in lines]
         assert not running(first) and running(second)
+        assert all(line[:2] == ["daemon", daemon] for line in lines)
+        if thread_counts:
+            assert [line[4] for line in lines] == list(thread_counts)
     finally:
         loops = subprocess.run(["pgrep", "-f", flock_command], capture_output=True, text=True)
         assert loops.returncode in (0, 1), loops.stderr

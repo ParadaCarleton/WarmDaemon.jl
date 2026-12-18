@@ -53,7 +53,7 @@ agent_path='$HOME/.local/share/mise/shims:$HOME/.local/bin:$HOME/.juliaup/bin:/u
 $unit_box || $mac_box || run 'test ! -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/private"' ||
     refuse "$box runs a systemd user manager this shell cannot reach; install from a shell with the user bus"
 threads_setting=${side_threads:+WARMD_THREADS=$side_threads }
-loop_command="while :; do ${threads_setting}WARMD_SUPERVISED=1 ~/$code/bin/warmd daemon $name; sleep 20; done"
+loop_command="while :; do WARMD_SUPERVISED=1 ~/$code/bin/warmd daemon $name; sleep 20; done"
 # End loops from this install home. A shell without its flock parent still has its original HOME.
 end_loops="python3 - '$state/loop.lock' '$code/bin/warmd' '$name' '$loop_command' <<'PY'
 import os
@@ -160,6 +160,6 @@ else
     else
         wait_free loop.lock
         # setsid makes flock lead the loop's process group, so one kill ends it, its daemon start and the server.
-        run "setsid nohup flock -n ~/$state/loop.lock sh -c '$loop_command' > ~/$state/loop.log 2>&1 < /dev/null &"
+        run "${threads_setting}setsid nohup flock -n ~/$state/loop.lock sh -c '$loop_command' > ~/$state/loop.log 2>&1 < /dev/null &"
     fi
 fi
