@@ -298,6 +298,58 @@ def test_an_image_serves_a_tree_whose_files_its_stamp_names(state: Path, tmp_pat
     assert warmd.find_image(home, tree) == warmd.Image("none", None, BUILD, f"the image was built for another {HASHED[0]}")
 
 
+PROJECT_WITH_REVISE = """[deps]
+JET = "c3a5"
+Revise = "295a"
+
+[sources]
+Revise = {rev = "AAAA", url = "https://example.test/Revise.jl"}
+"""
+MANIFEST_WITH_REVISE = """project_hash = "AAAA"
+
+[[deps.JET]]
+deps = ["Revise"]
+version = "0.9.0"
+
+[[deps.Revise]]
+git-tree-sha1 = "AAAA"
+version = "3.18.0"
+
+    [deps.Revise.extensions]
+    DistributedExt = "Distributed"
+
+[[deps.Zstd]]
+version = "1.0.0"
+"""
+
+
+def moved_pin(text: str) -> str:
+    """`text` with Revise's pin and the Manifest's project hash changed, as a bump of Revise changes them."""
+    return text.replace("AAAA", "BBBB").replace('version = "3.18.0"', 'version = "3.19.0"')
+
+
+@pytest.mark.parametrize("text", [PROJECT_WITH_REVISE, MANIFEST_WITH_REVISE])
+def test_a_moved_pin_of_an_ignored_package_keeps_the_digest(text: str) -> None:
+    assert warmd.image_digest(text.encode(), ("Revise",)) == warmd.image_digest(moved_pin(text).encode(), ("Revise",))
+    assert warmd.image_digest(text.encode(), ()) != warmd.image_digest(moved_pin(text).encode(), ())
+
+
+@pytest.mark.parametrize("text", [PROJECT_WITH_REVISE, MANIFEST_WITH_REVISE])
+def test_a_change_to_another_package_changes_the_digest(text: str) -> None:
+    changed = text.replace('"c3a5"', '"d4b6"').replace('version = "0.9.0"', 'version = "0.9.1"').replace('version = "1.0.0"', 'version = "1.0.1"')
+    assert warmd.image_digest(text.encode(), ("Revise",)) != warmd.image_digest(changed.encode(), ("Revise",))
+
+
+def test_an_image_survives_a_moved_pin_of_an_ignored_package(state: Path, tmp_path: Path) -> None:
+    tree, home = make_repo(tmp_path / "tree"), warmd.Home(state / "toy")
+    (tree / HASHED[0]).write_text(PROJECT_WITH_REVISE)
+    digest = warmd.image_digest(PROJECT_WITH_REVISE.encode(), ("Revise",))
+    install(state, f'julia = "{BUILD}"\n\n[files]\n"{HASHED[0]}" = "{digest}"\n')
+    (tree / HASHED[0]).write_text(moved_pin(PROJECT_WITH_REVISE))
+    assert warmd.find_image(home, tree, ("Revise",)).path is not None
+    assert warmd.find_image(home, tree).path is None
+
+
 @pytest.mark.parametrize("stamp", ["julia = 1\n[files]\n", "[files]\n", 'julia = "x"\n[files]\na = 1\n', "not toml =", "\xff"])
 def test_a_malformed_stamp_serves_no_tree(state: Path, tmp_path: Path, stamp: str) -> None:
     tree = make_repo(tmp_path / "tree")
