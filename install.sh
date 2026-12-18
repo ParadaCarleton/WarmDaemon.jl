@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # usage: install.sh BOX REPO [SIDE_THREADS]   (BOX is an ssh host or localhost; REPO is a jj workspace with a warmd.toml)
-# With SIDE_THREADS (a positive integer) install the side lane instead: daemon NAME-side on exactly that many threads, for
+# With SIDE_THREADS (a positive integer) install daemon NAME:side on exactly that many threads, for
 # jobs that reserve that many CPUs (`boxrun start --cpus N`) and run with WARMD_LANE=side. Linux boxes only. It leaves the
 # daemon NAME alone; install it with the command without SIDE_THREADS.
 # Needs bash 4's coproc on this machine.
@@ -29,7 +29,8 @@ changes=$(cd "$here" && jj diff --from main --to @ --summary) || refuse "jj diff
 installed=$(cd "$here" && jj log --no-graph -r main -T 'commit_id.short(8) ++ " " ++ description.first_line()') || refuse "jj log failed in $here"
 echo "install: warmd $installed on $box"
 name=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["name"])' "$repo/warmd.toml")
-[ -z "$side_threads" ] || name=$name-side
+[[ $name =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || refuse "invalid repository name in $repo/warmd.toml"
+[ -z "$side_threads" ] || name=$name:side
 code=.local/share/warmd
 state=.local/state/warmd/$name
 run() { if [ "$box" = localhost ]; then bash -c "$1"; else ssh "$box" "$1"; fi; }

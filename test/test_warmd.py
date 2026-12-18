@@ -522,17 +522,18 @@ def test_the_client_requires_a_reservation_of_the_daemons_threads(state: Path, t
 
 
 def test_the_side_lane_stops_the_side_daemon_and_leaves_the_main_one(state: Path, tmp_path: Path) -> None:
-    """WARMD_LANE=side sends the client to NAME-side; its status file names the thread count a job must reserve."""
+    """Send a side-lane stop to the side daemon alone."""
     repo = make_repo(tmp_path)
     side_requests: list[list[str]] = []
     main_requests: list[list[str]] = []
-    side = serve(state, 12, repo_hash(repo), side_requests, daemon="toy-side")
-    main = serve(state, 16, repo_hash(repo), main_requests)
-    done = client(state, repo, "stop", WARMD_LANE="side")
-    side.close()
-    main.close()
+    other_repo = make_repo(tmp_path / "other", CONFIG.replace('name = "toy"', 'name = "toy-side"'))
+    other_requests: list[list[str]] = []
+    with (serve(state, 12, repo_hash(repo), side_requests, daemon="toy:side"),
+          serve(state, 16, repo_hash(repo), main_requests),
+          serve(state, 16, repo_hash(other_repo), other_requests, daemon="toy-side")):
+        done = client(state, repo, "stop", WARMD_LANE="side")
     assert done.returncode == 0, done.stderr
-    assert side_requests == [["STOP"]] and main_requests == []
+    assert side_requests == [["STOP"]] and main_requests == [] and other_requests == []
 
 
 def test_the_side_lane_requires_a_reservation_of_the_side_daemons_threads(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -540,7 +541,7 @@ def test_the_side_lane_requires_a_reservation_of_the_side_daemons_threads(state:
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
     repo = make_repo(tmp_path)
     requests: list[list[str]] = []
-    server = serve(state, 12, repo_hash(repo), requests, daemon="toy-side")
+    server = serve(state, 12, repo_hash(repo), requests, daemon="toy:side")
     done = client(state, repo, "test", WARMD_LANE="side", OMP_NUM_THREADS="16")
     server.close()
     assert done.returncode == 78 and "reserved 16 CPUs" in done.stderr and "12 threads" in done.stderr and not requests
