@@ -158,14 +158,14 @@ LANES = {"main": "", "side": ":side"}
 SIDE_MINIMUM_MEMORY = 8 << 30
 
 
-def daemon_name(config: Config) -> str:
-    """The daemon that serves this client: the repository's name, plus the suffix of the lane in WARMD_LANE (default `main`)."""
+def client_lane() -> str:
+    """Read and validate WARMD_LANE for this box. Default to the main lane."""
     lane = os.environ.get("WARMD_LANE", "main")
     if lane not in LANES:
         die(f"WARMD_LANE {lane!r} must be one of {', '.join(LANES)}", 64)
     if lane == "side" and sys.platform != "linux":
         die("the side lane runs on Linux boxes only", 64)
-    return config.name + LANES[lane]
+    return lane
 
 
 def available_memory() -> int:
@@ -173,9 +173,9 @@ def available_memory() -> int:
     return next(int(line.split()[1]) * 1024 for line in Path("/proc/meminfo").read_text().splitlines() if line.startswith("MemAvailable:"))
 
 
-def require_side_memory() -> None:
+def require_side_memory(lane: str) -> None:
     """A side-lane job starts beside another job on the box; start it only with room for both (exit 80)."""
-    if os.environ.get("WARMD_LANE") == "side" and (free := available_memory()) < SIDE_MINIMUM_MEMORY:
+    if lane == "side" and (free := available_memory()) < SIDE_MINIMUM_MEMORY:
         die(f"the side lane needs {SIDE_MINIMUM_MEMORY >> 30} GiB of memory available; the box has {free / (1 << 30):.1f} GiB", 80)
 
 
@@ -497,8 +497,9 @@ def run(kind: str, script: str, args: list[str]) -> int:
     files = copied_files(root)
     if kind == "run":
         script, files = script_request(script, files, root)
-    require_side_memory()
-    home = writable_home(daemon_name(config))
+    lane = client_lane()
+    require_side_memory(lane)
+    home = writable_home(config.name + LANES[lane])
     lock = take_lock(home.lock, "another warmd client")
     home.tree.mkdir(exist_ok=True)
     with take_lock(home.sync_lock, "the daemon's start"):
@@ -523,7 +524,8 @@ def run(kind: str, script: str, args: list[str]) -> int:
 
 def stop() -> int:
     """End the daemon of the repository at the cwd; refuse with 76 while a client runs a job."""
-    home = writable_home(daemon_name(config_or_exit(job_root())))
+    config = config_or_exit(job_root())
+    home = writable_home(config.name + LANES[client_lane()])
     with open(home.lock, "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

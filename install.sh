@@ -41,7 +41,7 @@ unit_box=false
 [[ $manager =~ ^(running|degraded|starting|initializing)$ ]] && unit_box=true
 mac_box=false
 [ "$system" = Darwin ] && mac_box=true
-{ [ -z "$side_threads" ] || ! $mac_box; } || refuse "the side lane runs on Linux boxes only; $box is a Mac"
+{ [ -z "$side_threads" ] || [ "$system" = Linux ]; } || refuse "the side lane runs on Linux boxes only; $box runs $system"
 agent_path='$HOME/.local/share/mise/shims:$HOME/.local/bin:$HOME/.juliaup/bin:/usr/local/bin:/usr/bin:/bin'
 # The agent finds python3 as the daemon's shebang does, by its PATH; the daemon needs tomllib (Python 3.11 or later).
 # Checked before install changes anything.

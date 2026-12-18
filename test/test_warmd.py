@@ -552,22 +552,30 @@ def test_an_unknown_lane_fails(state: Path, tmp_path: Path) -> None:
     assert done.returncode == 64 and "WARMD_LANE 'cheap'" in done.stderr
 
 
+def test_a_mac_rejects_side_jobs_before_reading_proc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.chdir(make_repo(tmp_path))
+    monkeypatch.setenv("WARMD_LANE", "side")
+    monkeypatch.setattr(warmd, "sys", SimpleNamespace(platform="darwin", stderr=sys.stderr, exit=sys.exit))
+    monkeypatch.setattr(warmd, "available_memory", lambda: pytest.fail("read /proc on a Mac"))
+    with pytest.raises(SystemExit) as stopped:
+        warmd.main(["run", SCRIPT])
+    assert stopped.value.code == 64 and "Linux boxes only" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize(("available", "exits"), [(8 << 30, False), ((8 << 30) - 1, True)])
 def test_a_side_lane_run_needs_eight_gib_available(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], available: int, exits: bool) -> None:
-    monkeypatch.setenv("WARMD_LANE", "side")
     monkeypatch.setattr(warmd, "available_memory", lambda: available)
     if not exits:
-        warmd.require_side_memory()
+        warmd.require_side_memory("side")
         return
     with pytest.raises(SystemExit) as stopped:
-        warmd.require_side_memory()
+        warmd.require_side_memory("side")
     assert stopped.value.code == 80 and "8 GiB" in capsys.readouterr().err
 
 
 def test_the_default_lane_ignores_available_memory(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("WARMD_LANE", raising=False)
     monkeypatch.setattr(warmd, "available_memory", lambda: 0)
-    warmd.require_side_memory()
+    warmd.require_side_memory("main")
 
 
 def test_the_client_runs_the_script_with_its_arguments_and_environment(state: Path, tmp_path: Path) -> None:
@@ -1248,9 +1256,9 @@ def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: 
     (home / ".local" / "bin" / "python3").symlink_to(sys.executable)
     (home / ".local" / "bin" / "taskpolicy").write_text("#!/bin/sh\nexit 42\n")
     (home / ".local" / "bin" / "taskpolicy").chmod(0o755)
-    # Regression: a thread count given here and another in the box list made every job exit 78. The daemon counts them.
+    # The side lane is Linux-only. The Mac daemon counts its own CPUs.
     refused = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), "8"], env=env, capture_output=True, text=True, timeout=30)
-    assert refused.returncode == 64 and "usage: install.sh BOX REPO" in refused.stderr
+    assert refused.returncode == 1 and "Linux boxes only" in refused.stderr and not calls.exists()
     # The agent's PATH holds no Python 3.11 yet: install refuses before it copies anything.
     (home / ".local" / "bin" / "python3").unlink()
     (home / ".local" / "bin" / "python3").write_text("#!/bin/sh\nexit 1\n")
