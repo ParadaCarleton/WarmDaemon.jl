@@ -498,21 +498,23 @@ def run(kind: str, script: str, args: list[str]) -> int:
     if kind == "run":
         script, files = script_request(script, files, root)
     lane = client_lane()
-    require_side_memory(lane)
     home = writable_home(config.name + LANES[lane])
-    lock = take_lock(home.lock, "another warmd client")
-    home.tree.mkdir(exist_ok=True)
-    with take_lock(home.sync_lock, "the daemon's start"):
-        sync_tree(home.tree, files, root)
-        want_hash = config_hash(home.tree)
-    found = wait_for_daemon(home, want_hash, ignored=config.image_ignores)
-    retried: set[str] = set()
-    while (outcome := send_run(home, found, kind, script, args)) in RETRIED and outcome not in retried:
-        retried.add(outcome)
-        # The daemon exits after its REVISE reply, or was exiting when the run came; its supervisor starts the next.
-        print(f"warmd: {RETRIED[outcome]}; waiting for the next daemon", file=sys.stderr, flush=True)
-        found = wait_for_daemon(home, want_hash, not_pid=found.pid, ignored=config.image_ignores)
-    lock.close()
+    with take_lock(home.lock, "another warmd client"):
+        home.tree.mkdir(exist_ok=True)
+        with take_lock(home.sync_lock, "the daemon's start"):
+            sync_tree(home.tree, files, root)
+            want_hash = config_hash(home.tree)
+        found = wait_for_daemon(home, want_hash, ignored=config.image_ignores)
+        retried: set[str] = set()
+        while True:
+            require_side_memory(lane)
+            outcome = send_run(home, found, kind, script, args)
+            if outcome not in RETRIED or outcome in retried:
+                break
+            retried.add(outcome)
+            # The supervisor starts a replacement after the daemon exits.
+            print(f"warmd: {RETRIED[outcome]}; waiting for the next daemon", file=sys.stderr, flush=True)
+            found = wait_for_daemon(home, want_hash, not_pid=found.pid, ignored=config.image_ignores)
     if isinstance(outcome, int):
         return outcome
     if outcome == "STALL":

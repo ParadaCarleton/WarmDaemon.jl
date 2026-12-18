@@ -578,6 +578,32 @@ def test_the_default_lane_ignores_available_memory(monkeypatch: pytest.MonkeyPat
     warmd.require_side_memory("main")
 
 
+@pytest.mark.parametrize("command", [["test"], ["run", SCRIPT]])
+def test_side_dispatch_checks_memory_after_waiting_for_the_daemon(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                  command: list[str]) -> None:
+    repo = make_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("WARMD_LANE", "side")
+    monkeypatch.setenv("OMP_NUM_THREADS", "12")
+    monkeypatch.setattr(warmd, "STATE", state)
+    available = 9 << 30
+    monkeypatch.setattr(warmd, "available_memory", lambda: available)
+    wait_for_daemon = warmd.wait_for_daemon
+
+    def wait(home: warmd.Home, want_hash: str, *, ignored: tuple[str, ...]) -> warmd.Status:
+        """Simulate a drop in available memory during the wait."""
+        nonlocal available
+        found = wait_for_daemon(home, want_hash, ignored=ignored)
+        available = 7 << 30
+        return found
+
+    monkeypatch.setattr(warmd, "wait_for_daemon", wait)
+    requests: list[list[str]] = []
+    with serve(state, 12, repo_hash(repo), requests, daemon="toy:side"), pytest.raises(SystemExit) as stopped:
+        warmd.main(command)
+    assert stopped.value.code == 80 and requests == []
+
+
 def test_the_client_runs_the_script_with_its_arguments_and_environment(state: Path, tmp_path: Path) -> None:
     repo = make_repo(tmp_path)
     requests: list[list[str]] = []
