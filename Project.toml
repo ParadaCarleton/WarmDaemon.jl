@@ -21,7 +21,7 @@ CUDACore = "bd0ed864-bdfe-4181-a5ed-ce625a5fdea2"
 
 [sources]
 DaemonMode = {rev = "warmd", url = "https://github.com/ParadaCarleton/DaemonMode.jl"}
-Revise = {rev = "feaefd06d62092f67f9b21971c943ddf9a7ae69e", url = "https://github.com/ParadaCarleton/Revise.jl"}
+Revise = {rev = "20545bc56bcee151553b9e11e7430eb584260a6c", url = "https://github.com/ParadaCarleton/Revise.jl"}
 
 [extensions]
 WarmDaemonCUDAExt = "CUDACore"
