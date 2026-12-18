@@ -1,6 +1,6 @@
 # WarmDaemon
 
-`warmd` runs Julia scripts and test suites in a warm daemon, one daemon per repository and box.
+`warmd` runs Julia scripts and test suites in a warm daemon for each repository and box.
 The first run after a start loads the repository's packages and compiles what it calls. Later runs reuse that work.
 
 DaemonMode comes from the `warmd` branch of the fork `ParadaCarleton/DaemonMode.jl`, pinned in `Project.toml`.
@@ -59,6 +59,17 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 | `test.entry` | Script that runs the suite, from `package` |
 | `test.cpu_use_floor` | Optional CPU use below which a warm whole-suite run prints a warning; a cold run reruns its CPU items to measure it |
 | `test.test_suffixes`, `test.setup_suffixes` | Optional file suffixes of test and setup files |
+
+## Side lane
+
+The default daemon runs on every CPU of its box, so a job that reserves fewer CPUs cannot use it (exit 78).
+A second daemon, `NAME:side`, runs on a fixed thread count and serves jobs that reserve exactly that count.
+Install it with `install.sh BOX REPO SIDE_THREADS` (Linux boxes only).
+It runs beside the default daemon with its own tree, lock and loaded packages, so it uses its own memory.
+Start a job with `boxrun start BOX DIR --from WORKSPACE --cpus SIDE_THREADS` and `WARMD_LANE=side` in its command.
+`warmd run` and `warmd test` exit 80 when the box has under 8 GiB available before side-lane dispatch.
+A box holds one side lane per repository.
+Install while no job runs on either lane: an install replaces the shared code directory.
 
 ## Commands
 

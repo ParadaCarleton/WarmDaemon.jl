@@ -6,7 +6,7 @@
                                  run the repository's suite, or the named test files, in the daemon
                                  `--gpu-only` selects GPU items in testitems suites
   warmd stop                     end the daemon unless a client runs a job (exit 76); its supervisor restarts it
-  warmd daemon NAME              start daemon NAME on every core, unloaded; its systemd unit or shell loop calls this after every exit
+  warmd daemon NAME              start daemon NAME unloaded; its systemd unit or shell loop calls this after every exit
                                  with WARMD_SUPERVISED=1; a start without it, or beside a running daemon NAME, fails
 
 Call `run`, `test` and `stop` from a boxrun job directory that holds a warmd.toml, or from a subdirectory of it (the job
@@ -18,7 +18,11 @@ scripts and test files load from the daemon's tree. The first run after a start 
 what it calls; later runs reuse it. A start runs on the system image in STATE/NAME/image (sysimage.so, stamp.toml) when
 its stamp names the tree's files as they are and the daemon's Julia build; README.md says how a repository installs one.
 Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 69 no running daemon; 70 daemon lost; 73 wait timed out; 74 no state directory; 75 the run hung (no output past its stall bound); 76 daemon busy;
-77 the daemon needed a cold restart twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start or to load the tree.
+77 the daemon needed a cold restart twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start or to load the tree; 80 a side-lane run found under 8 GiB of memory available.
+
+Lanes: `WARMD_LANE=side` sends `run`, `test` and `stop` to the daemon NAME:side, which install.sh starts with a fixed thread count
+(`install.sh BOX REPO SIDE_THREADS`). A job on the side lane reserves exactly that many CPUs (`boxrun start --cpus N`), so it runs
+beside a job that holds the other CPUs. The default lane is the daemon NAME on every core.
 """
 import contextlib
 import fcntl
@@ -150,6 +154,31 @@ class Home:
         return self.root / files[name]
 
 
+LANES = {"main": "", "side": ":side"}
+SIDE_MINIMUM_MEMORY = 8 << 30
+
+
+def client_lane() -> str:
+    """Read and validate WARMD_LANE for this box. Default to the main lane."""
+    lane = os.environ.get("WARMD_LANE", "main")
+    if lane not in LANES:
+        die(f"WARMD_LANE {lane!r} must be one of {', '.join(LANES)}", 64)
+    if lane == "side" and sys.platform != "linux":
+        die("the side lane runs on Linux boxes only", 64)
+    return lane
+
+
+def available_memory() -> int:
+    """Bytes of `MemAvailable` in /proc/meminfo (Linux)."""
+    return next(int(line.split()[1]) * 1024 for line in Path("/proc/meminfo").read_text().splitlines() if line.startswith("MemAvailable:"))
+
+
+def require_side_memory(lane: str) -> None:
+    """A side-lane job starts beside another job on the box; start it only with room for both (exit 80)."""
+    if lane == "side" and (free := available_memory()) < SIDE_MINIMUM_MEMORY:
+        die(f"the side lane needs {SIDE_MINIMUM_MEMORY >> 30} GiB of memory available; the box has {free / (1 << 30):.1f} GiB", 80)
+
+
 def writable_home(name: str) -> Home:
     """The state directory of daemon `name`, created; exit 74 when it cannot be."""
     home = Home(STATE / name)
@@ -258,8 +287,9 @@ def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None, *, i
         if found or daemon_alive(home):
             alive_at = time.monotonic()
         elif time.monotonic() - alive_at >= DAEMON_ABSENCE_SECONDS:
+            install_args = "BOX REPO SIDE_THREADS" if home.root.name.endswith(LANES["side"]) else "BOX REPO"
             die(f"no running daemon {home.root.name} observed in {DAEMON_ABSENCE_SECONDS} s. "
-                "Check its supervisor or install it with install.sh BOX REPO.", 69)
+                f"Check its supervisor or install it with install.sh {install_args}.", 69)
         if time.monotonic() - announced > 60:
             announced = time.monotonic()
             print("warmd: waiting for the daemon to start", file=sys.stderr, flush=True)
@@ -326,7 +356,8 @@ def require_matching_threads(threads: int) -> None:
     """Require a boxrun reservation equal to the daemon's thread count."""
     reserved = os.environ.get("OMP_NUM_THREADS")
     if reserved is None or not reserved.isdecimal() or int(reserved) != threads:
-        die(f"this job reserved {reserved} CPUs but the daemon runs on all {threads} of the box; run it in a boxrun job, which holds every CPU of its box", 78)
+        die(f"this job reserved {reserved} CPUs but the daemon runs on {threads} threads; run it in a boxrun job that reserves exactly {threads} CPUs "
+            f"(no --cpus for the default lane, which holds every CPU of its box)", 78)
 
 
 def quote_arguments(args: list[str]) -> str:
@@ -467,20 +498,24 @@ def run(kind: str, script: str, args: list[str]) -> int:
     files = copied_files(root)
     if kind == "run":
         script, files = script_request(script, files, root)
-    home = writable_home(config.name)
-    lock = take_lock(home.lock, "another warmd client")
-    home.tree.mkdir(exist_ok=True)
-    with take_lock(home.sync_lock, "the daemon's start"):
-        sync_tree(home.tree, files, root)
-        want_hash = config_hash(home.tree)
-    found = wait_for_daemon(home, want_hash, ignored=config.image_ignores)
-    retried: set[str] = set()
-    while (outcome := send_run(home, found, kind, script, args)) in RETRIED and outcome not in retried:
-        retried.add(outcome)
-        # The daemon exits after its REVISE reply, or was exiting when the run came; its supervisor starts the next.
-        print(f"warmd: {RETRIED[outcome]}; waiting for the next daemon", file=sys.stderr, flush=True)
-        found = wait_for_daemon(home, want_hash, not_pid=found.pid, ignored=config.image_ignores)
-    lock.close()
+    lane = client_lane()
+    home = writable_home(config.name + LANES[lane])
+    with take_lock(home.lock, "another warmd client"):
+        home.tree.mkdir(exist_ok=True)
+        with take_lock(home.sync_lock, "the daemon's start"):
+            sync_tree(home.tree, files, root)
+            want_hash = config_hash(home.tree)
+        found = wait_for_daemon(home, want_hash, ignored=config.image_ignores)
+        retried: set[str] = set()
+        while True:
+            require_side_memory(lane)
+            outcome = send_run(home, found, kind, script, args)
+            if outcome not in RETRIED or outcome in retried:
+                break
+            retried.add(outcome)
+            # The supervisor starts a replacement after the daemon exits.
+            print(f"warmd: {RETRIED[outcome]}; waiting for the next daemon", file=sys.stderr, flush=True)
+            found = wait_for_daemon(home, want_hash, not_pid=found.pid, ignored=config.image_ignores)
     if isinstance(outcome, int):
         return outcome
     if outcome == "STALL":
@@ -492,7 +527,8 @@ def run(kind: str, script: str, args: list[str]) -> int:
 
 def stop() -> int:
     """End the daemon of the repository at the cwd; refuse with 76 while a client runs a job."""
-    home = writable_home(config_or_exit(job_root()).name)
+    config = config_or_exit(job_root())
+    home = writable_home(config.name + LANES[client_lane()])
     with open(home.lock, "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -722,7 +758,7 @@ def main(argv: list[str]) -> int:
         return run("test", "", rest)
     if command == "stop" and not rest:
         return stop()
-    if command == "daemon" and len(rest) == 1 and NAME.fullmatch(rest[0]):
+    if command == "daemon" and len(rest) == 1 and NAME.fullmatch(rest[0].removesuffix(LANES["side"])):
         return daemon(rest[0])
     die(USAGE, 64)
 

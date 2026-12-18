@@ -132,20 +132,20 @@ def repo_hash(repo: Path) -> str:
     return warmd.config_hash(repo)
 
 
-def write_status(state: Path, tree_hash: str, threads: int, pid: int | None = None, image: str = "none") -> None:
-    home = state / "toy"
+def write_status(state: Path, tree_hash: str, threads: int, pid: int | None = None, image: str = "none", daemon: str = "toy") -> None:
+    home = state / daemon
     home.mkdir(parents=True, exist_ok=True)
     (home / "status").write_text(f'hash = "{tree_hash}"\ncode_hash = "{warmd.code_hash()}"\npid = {pid or os.getpid()}\n'
                                  f'threads = {threads}\nimage = "{image}"\n')
 
 
-def serve(state: Path, threads: int, tree_hash: str, requests: list[list[str]], replies: tuple[bytes, ...] = ()) -> socket.socket:
+def serve(state: Path, threads: int, tree_hash: str, requests: list[list[str]], replies: tuple[bytes, ...] = (), daemon: str = "toy") -> socket.socket:
     """A fake daemon: it writes a status file and speaks DaemonMode. An end request is recorded as ["STOP"]; a runfile
     request as its lines, answered with the next of `replies`, then with an ACK, `hi` and exit code 0."""
     pending = list(replies)
-    write_status(state, tree_hash, threads)
+    write_status(state, tree_hash, threads, daemon=daemon)
     server = socket.socket(socket.AF_UNIX)
-    server.bind(str(state / "toy" / "sock"))
+    server.bind(str(state / daemon / "sock"))
     server.listen()
 
     def loop() -> None:
@@ -455,7 +455,9 @@ def test_a_failed_daemon_start_fails_the_waiting_client_at_once(state: Path, tmp
     assert time.monotonic() - started < 30
 
 
-def test_a_client_without_a_daemon_stops_waiting(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize(("lane", "daemon", "install_args"), [("main", "toy", "BOX REPO"), ("side", "toy:side", "BOX REPO SIDE_THREADS")])
+def test_a_client_without_a_daemon_stops_waiting(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+                                                lane: str, daemon: str, install_args: str) -> None:
     elapsed = 0
 
     def advance(seconds: int) -> None:
@@ -465,14 +467,15 @@ def test_a_client_without_a_daemon_stops_waiting(state: Path, tmp_path: Path, mo
     monkeypatch.setattr(warmd, "time", SimpleNamespace(monotonic=lambda: elapsed, time=time.time, sleep=advance))
     monkeypatch.setattr(warmd, "STATE", state)
     monkeypatch.setattr(warmd, "WAIT_SECONDS", 7200)
+    monkeypatch.setenv("WARMD_LANE", lane)
     monkeypatch.chdir(make_repo(tmp_path))
 
     with pytest.raises(SystemExit) as stopped:
         warmd.main(["run", SCRIPT])
     assert stopped.value.code == 69
     assert elapsed == 90
-    assert "Check its supervisor or install it with install.sh BOX REPO" in capsys.readouterr().err
-    assert not (state / "toy" / "daemon.lock").exists()
+    assert f"Check its supervisor or install it with install.sh {install_args}." in capsys.readouterr().err
+    assert not (state / daemon / "daemon.lock").exists()
 
 
 def test_the_client_can_probe_a_read_only_daemon_lock(state: Path) -> None:
@@ -518,7 +521,90 @@ def test_the_client_requires_a_reservation_of_the_daemons_threads(state: Path, t
     server = serve(state, 6, repo_hash(repo), requests)
     done = client(state, repo, "test", **({} if reserved is None else {"OMP_NUM_THREADS": reserved}))
     server.close()
-    assert done.returncode == 78 and message in done.stderr and "all 6" in done.stderr and "a boxrun job" in done.stderr and not requests
+    assert done.returncode == 78 and message in done.stderr and "6 threads" in done.stderr and "a boxrun job" in done.stderr and not requests
+
+
+def test_the_side_lane_stops_the_side_daemon_and_leaves_the_main_one(state: Path, tmp_path: Path) -> None:
+    """Send a side-lane stop to the side daemon alone."""
+    repo = make_repo(tmp_path)
+    side_requests: list[list[str]] = []
+    main_requests: list[list[str]] = []
+    other_repo = make_repo(tmp_path / "other", CONFIG.replace('name = "toy"', 'name = "toy-side"'))
+    other_requests: list[list[str]] = []
+    with (serve(state, 12, repo_hash(repo), side_requests, daemon="toy:side"),
+          serve(state, 16, repo_hash(repo), main_requests),
+          serve(state, 16, repo_hash(other_repo), other_requests, daemon="toy-side")):
+        done = client(state, repo, "stop", WARMD_LANE="side")
+    assert done.returncode == 0, done.stderr
+    assert side_requests == [["STOP"]] and main_requests == [] and other_requests == []
+
+
+def test_the_side_lane_requires_a_reservation_of_the_side_daemons_threads(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A job that reserves every CPU of the box (the default lane's count) does not run on a 12-thread side daemon."""
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    repo = make_repo(tmp_path)
+    requests: list[list[str]] = []
+    server = serve(state, 12, repo_hash(repo), requests, daemon="toy:side")
+    done = client(state, repo, "test", WARMD_LANE="side", OMP_NUM_THREADS="16")
+    server.close()
+    assert done.returncode == 78 and "reserved 16 CPUs" in done.stderr and "12 threads" in done.stderr and not requests
+
+
+def test_an_unknown_lane_fails(state: Path, tmp_path: Path) -> None:
+    done = client(state, make_repo(tmp_path), "stop", WARMD_LANE="cheap")
+    assert done.returncode == 64 and "WARMD_LANE 'cheap'" in done.stderr
+
+
+def test_a_mac_rejects_side_jobs_before_reading_proc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.chdir(make_repo(tmp_path))
+    monkeypatch.setenv("WARMD_LANE", "side")
+    monkeypatch.setattr(warmd, "sys", SimpleNamespace(platform="darwin", stderr=sys.stderr, exit=sys.exit))
+    monkeypatch.setattr(warmd, "available_memory", lambda: pytest.fail("read /proc on a Mac"))
+    with pytest.raises(SystemExit) as stopped:
+        warmd.main(["run", SCRIPT])
+    assert stopped.value.code == 64 and "Linux boxes only" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("available", "exits"), [(8 << 30, False), ((8 << 30) - 1, True)])
+def test_a_side_lane_run_needs_eight_gib_available(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], available: int, exits: bool) -> None:
+    monkeypatch.setattr(warmd, "available_memory", lambda: available)
+    if not exits:
+        warmd.require_side_memory("side")
+        return
+    with pytest.raises(SystemExit) as stopped:
+        warmd.require_side_memory("side")
+    assert stopped.value.code == 80 and "8 GiB" in capsys.readouterr().err
+
+
+def test_the_default_lane_ignores_available_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(warmd, "available_memory", lambda: 0)
+    warmd.require_side_memory("main")
+
+
+@pytest.mark.parametrize("command", [["test"], ["run", SCRIPT]])
+def test_side_dispatch_checks_memory_after_waiting_for_the_daemon(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                  command: list[str]) -> None:
+    repo = make_repo(tmp_path)
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("WARMD_LANE", "side")
+    monkeypatch.setenv("OMP_NUM_THREADS", "12")
+    monkeypatch.setattr(warmd, "STATE", state)
+    available = 9 << 30
+    monkeypatch.setattr(warmd, "available_memory", lambda: available)
+    wait_for_daemon = warmd.wait_for_daemon
+
+    def wait(home: warmd.Home, want_hash: str, *, ignored: tuple[str, ...]) -> warmd.Status:
+        """Simulate a drop in available memory during the wait."""
+        nonlocal available
+        found = wait_for_daemon(home, want_hash, ignored=ignored)
+        available = 7 << 30
+        return found
+
+    monkeypatch.setattr(warmd, "wait_for_daemon", wait)
+    requests: list[list[str]] = []
+    with serve(state, 12, repo_hash(repo), requests, daemon="toy:side"), pytest.raises(SystemExit) as stopped:
+        warmd.main(command)
+    assert stopped.value.code == 80 and requests == []
 
 
 def test_the_client_runs_the_script_with_its_arguments_and_environment(state: Path, tmp_path: Path) -> None:
@@ -1042,6 +1128,33 @@ def install_fixture(tmp_path: Path, systemd: str = "running") -> tuple[Path, Pat
     return code, repo, {**os.environ, "HOME": str(home), "PATH": f"{bins}:{os.environ['PATH']}", "XDG_RUNTIME_DIR": str(tmp_path / "run")}
 
 
+@pytest.mark.parametrize("threads", ["", "0", "-2"])
+def test_install_refuses_a_bad_side_thread_count_before_changing_the_box(tmp_path: Path, threads: str) -> None:
+    code, repo, env = install_fixture(tmp_path)
+    done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), threads], env=env,
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 64 and "SIDE_THREADS must be a positive integer" in done.stderr
+    assert not (Path(env["HOME"]) / ".local").exists()
+
+
+def test_install_on_a_linux_unit_box_starts_the_side_instance_at_its_thread_count(tmp_path: Path) -> None:
+    code, repo, env = install_fixture(tmp_path)
+    home = Path(env["HOME"])
+    systemctl = tmp_path / "bin" / "systemctl"
+    original = systemctl.read_text().removeprefix("#!/bin/sh\n")
+    systemctl.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$HOME/unit-calls"\n' + original)
+    subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), "3"], env=env,
+                   check=True, capture_output=True, text=True, timeout=30)
+    dropin = home / ".config/systemd/user/warmd@toy:side.service.d/threads.conf"
+    assert dropin.read_text() == "[Service]\nEnvironment=WARMD_THREADS=3\n"
+    assert (home / "unit-calls").read_text().splitlines() == [
+        "--user is-system-running", "--user daemon-reload", "--user stop warmd@toy:side",
+        "--user enable warmd@toy:side", "--user restart warmd@toy:side",
+    ]
+    trees = home / ".local/state/warmd"
+    assert (trees / "toy:side/tree/warmd.toml").read_text() == CONFIG and not (trees / "toy").exists()
+
+
 @pytest.mark.parametrize("remote_contents", [None, "remote = 2\n"])
 def test_remote_install_seeds_only_missing_durations(tmp_path: Path, remote_contents: str | None) -> None:
     """Use the remote rsync destination to decide whether it needs a timing seed."""
@@ -1199,9 +1312,9 @@ def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: 
     (home / ".local" / "bin" / "python3").symlink_to(sys.executable)
     (home / ".local" / "bin" / "taskpolicy").write_text("#!/bin/sh\nexit 42\n")
     (home / ".local" / "bin" / "taskpolicy").chmod(0o755)
-    # Regression: a thread count given here and another in the box list made every job exit 78. The daemon counts them.
+    # The side lane is Linux-only. The Mac daemon counts its own CPUs.
     refused = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), "8"], env=env, capture_output=True, text=True, timeout=30)
-    assert refused.returncode == 64 and "usage: install.sh BOX REPO" in refused.stderr
+    assert refused.returncode == 1 and "Linux boxes only" in refused.stderr and not calls.exists()
     # The agent's PATH holds no Python 3.11 yet: install refuses before it copies anything.
     (home / ".local" / "bin" / "python3").unlink()
     (home / ".local" / "bin" / "python3").write_text("#!/bin/sh\nexit 1\n")
@@ -1276,14 +1389,16 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
             os.killpg(int(pid), signal.SIGKILL)
 
 
-def test_install_without_systemd_ends_a_loop_that_lost_its_flock(tmp_path: Path) -> None:
+@pytest.mark.parametrize(("daemon", "thread_counts"), [("toy", ()), ("toy:side", ("3", "4"))])
+def test_install_without_systemd_ends_a_loop_that_lost_its_flock(tmp_path: Path, daemon: str, thread_counts: tuple[str, ...]) -> None:
     """Regression: an orphaned restart loop kept the old daemon, and install reported success."""
     code, repo, env = install_fixture(tmp_path, systemd="offline")
-    starts, lock = tmp_path / "starts", Path(env["HOME"]) / ".local" / "state" / "warmd" / "toy" / "loop.lock"
-    (code / "bin" / "warmd").write_text(f'#!/bin/sh\necho "$1 $2 $$ $WARMD_SUPERVISED" >> {starts}\nexec sleep 600\n')
+    starts, lock = tmp_path / "starts", Path(env["HOME"]) / ".local" / "state" / "warmd" / daemon / "loop.lock"
+    (code / "bin" / "warmd").write_text(f'#!/bin/sh\necho "$1 $2 $$ $WARMD_SUPERVISED $WARMD_THREADS" >> {starts}\nexec sleep 600\n')
 
     def install_and_wait(count: int) -> None:
-        subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+        threads = [thread_counts[count - 1]] if thread_counts else []
+        subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), *threads], check=True, env=env, capture_output=True, timeout=30)
         for _ in range(50):
             if starts.is_file() and len(starts.read_text().splitlines()) == count:
                 return
@@ -1298,8 +1413,12 @@ def test_install_without_systemd_ends_a_loop_that_lost_its_flock(tmp_path: Path)
         orphan_group = os.getpgid(int(flock))
         os.kill(int(flock), signal.SIGKILL)
         install_and_wait(2)
-        first, second = [int(line.split()[2]) for line in starts.read_text().splitlines()]
+        lines = [line.split() for line in starts.read_text().splitlines()]
+        first, second = [int(line[2]) for line in lines]
         assert not running(first) and running(second)
+        assert all(line[:2] == ["daemon", daemon] for line in lines)
+        if thread_counts:
+            assert [line[4] for line in lines] == list(thread_counts)
     finally:
         loops = subprocess.run(["pgrep", "-f", flock_command], capture_output=True, text=True)
         assert loops.returncode in (0, 1), loops.stderr
