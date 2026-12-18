@@ -1134,6 +1134,24 @@ def test_install_refuses_a_bad_side_thread_count_before_changing_the_box(tmp_pat
     assert not (Path(env["HOME"]) / ".local").exists()
 
 
+def test_install_on_a_linux_unit_box_starts_the_side_instance_at_its_thread_count(tmp_path: Path) -> None:
+    code, repo, env = install_fixture(tmp_path)
+    home = Path(env["HOME"])
+    systemctl = tmp_path / "bin" / "systemctl"
+    original = systemctl.read_text().removeprefix("#!/bin/sh\n")
+    systemctl.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$HOME/unit-calls"\n' + original)
+    subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), "3"], env=env,
+                   check=True, capture_output=True, text=True, timeout=30)
+    dropin = home / ".config/systemd/user/warmd@toy:side.service.d/threads.conf"
+    assert dropin.read_text() == "[Service]\nEnvironment=WARMD_THREADS=3\n"
+    assert (home / "unit-calls").read_text().splitlines() == [
+        "--user is-system-running", "--user daemon-reload", "--user stop warmd@toy:side",
+        "--user enable warmd@toy:side", "--user restart warmd@toy:side",
+    ]
+    trees = home / ".local/state/warmd"
+    assert (trees / "toy:side/tree/warmd.toml").read_text() == CONFIG and not (trees / "toy").exists()
+
+
 @pytest.mark.parametrize("remote_contents", [None, "remote = 2\n"])
 def test_remote_install_seeds_only_missing_durations(tmp_path: Path, remote_contents: str | None) -> None:
     """Use the remote rsync destination to decide whether it needs a timing seed."""
