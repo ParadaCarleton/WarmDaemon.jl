@@ -14,8 +14,11 @@ set -euo pipefail
 { [ $# -eq 2 ] || [ $# -eq 3 ]; } || { echo "usage: install.sh BOX REPO [SIDE_THREADS]" >&2; exit 64; }
 box=$1
 repo=$(cd "$2" && pwd)
-side_threads=${3:-}
-[[ -z $side_threads || $side_threads =~ ^[1-9][0-9]*$ ]] || { echo "install: SIDE_THREADS must be a positive integer" >&2; exit 64; }
+side_threads=${3-}
+if [ $# -eq 3 ] && [[ ! $side_threads =~ ^[1-9][0-9]*$ ]]; then
+    echo "install: SIDE_THREADS must be a positive integer" >&2
+    exit 64
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 # Regression: a default workspace left on an old commit put that old warmd on every box. A stale local main is the same fault.
 # Each jj call refuses on failure: `set -e` ignores a failed `$(...)` inside `[ ]` or `echo` arguments.

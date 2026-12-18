@@ -1125,6 +1125,15 @@ def install_fixture(tmp_path: Path, systemd: str = "running") -> tuple[Path, Pat
     return code, repo, {**os.environ, "HOME": str(home), "PATH": f"{bins}:{os.environ['PATH']}", "XDG_RUNTIME_DIR": str(tmp_path / "run")}
 
 
+@pytest.mark.parametrize("threads", ["", "0", "-2"])
+def test_install_refuses_a_bad_side_thread_count_before_changing_the_box(tmp_path: Path, threads: str) -> None:
+    code, repo, env = install_fixture(tmp_path)
+    done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), threads], env=env,
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 64 and "SIDE_THREADS must be a positive integer" in done.stderr
+    assert not (Path(env["HOME"]) / ".local").exists()
+
+
 @pytest.mark.parametrize("remote_contents", [None, "remote = 2\n"])
 def test_remote_install_seeds_only_missing_durations(tmp_path: Path, remote_contents: str | None) -> None:
     """Use the remote rsync destination to decide whether it needs a timing seed."""
