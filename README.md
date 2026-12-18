@@ -63,7 +63,7 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 ## Side lane
 
 The default daemon runs on every CPU of its box, so a job that reserves fewer CPUs cannot use it (exit 78).
-A second daemon, `NAME:side`, runs on a fixed thread count and serves jobs that reserve exactly that count.
+A second daemon, `NAME-side`, runs on a fixed thread count and serves jobs that reserve exactly that count.
 Install it with `install.sh BOX REPO SIDE_THREADS` (Linux boxes only).
 It runs beside the default daemon with its own tree, lock and loaded packages, so it uses its own memory.
 Start a job with `boxrun start BOX DIR --from WORKSPACE --cpus SIDE_THREADS` and `WARMD_LANE=side` in its command.

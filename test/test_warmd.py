@@ -188,6 +188,7 @@ def test_the_client_rejects_unknown_commands(state: Path, tmp_path: Path) -> Non
     (lambda text: text.replace('"test"\nhashed', '1\nhashed'), "project must be a str"),
     (lambda text: text.replace('hashed = ["Toy/Project.toml"', 'hashed = [1'), "hashed must be a list of strings"),
     (lambda text: text.replace('name = "toy"', 'name = "../up"'), "must match"),
+    (lambda text: text.replace('name = "toy"', 'name = "toy-side"'), "must not end with '-side'"),
     (lambda text: text.replace('mode = "testitems"', 'mode = "pytest"'), "test.mode must be one of"),
     (lambda text: text.replace('dir = "test"\n', ""), "test lacks dir"),
     (lambda text: text.replace('dir = "test"', 'dir = "test"\nentry = "runtests.jl"'), "unknown keys entry"),
@@ -455,7 +456,7 @@ def test_a_failed_daemon_start_fails_the_waiting_client_at_once(state: Path, tmp
     assert time.monotonic() - started < 30
 
 
-@pytest.mark.parametrize(("lane", "daemon", "install_args"), [("main", "toy", "BOX REPO"), ("side", "toy:side", "BOX REPO SIDE_THREADS")])
+@pytest.mark.parametrize(("lane", "daemon", "install_args"), [("main", "toy", "BOX REPO"), ("side", "toy-side", "BOX REPO SIDE_THREADS")])
 def test_a_client_without_a_daemon_stops_waiting(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
                                                 lane: str, daemon: str, install_args: str) -> None:
     elapsed = 0
@@ -531,7 +532,7 @@ def test_the_side_lane_stops_the_side_daemon_and_leaves_the_main_one(state: Path
     main_requests: list[list[str]] = []
     other_repo = make_repo(tmp_path / "other", CONFIG.replace('name = "toy"', 'name = "toy-side"'))
     other_requests: list[list[str]] = []
-    with (serve(state, 12, repo_hash(repo), side_requests, daemon="toy:side"),
+    with (serve(state, 12, repo_hash(repo), side_requests, daemon="toy-side"),
           serve(state, 16, repo_hash(repo), main_requests),
           serve(state, 16, repo_hash(other_repo), other_requests, daemon="toy-side")):
         done = client(state, repo, "stop", WARMD_LANE="side")
@@ -544,7 +545,7 @@ def test_the_side_lane_requires_a_reservation_of_the_side_daemons_threads(state:
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
     repo = make_repo(tmp_path)
     requests: list[list[str]] = []
-    server = serve(state, 12, repo_hash(repo), requests, daemon="toy:side")
+    server = serve(state, 12, repo_hash(repo), requests, daemon="toy-side")
     done = client(state, repo, "test", WARMD_LANE="side", OMP_NUM_THREADS="16")
     server.close()
     assert done.returncode == 78 and "reserved 16 CPUs" in done.stderr and "12 threads" in done.stderr and not requests
@@ -602,7 +603,7 @@ def test_side_dispatch_checks_memory_after_waiting_for_the_daemon(state: Path, t
 
     monkeypatch.setattr(warmd, "wait_for_daemon", wait)
     requests: list[list[str]] = []
-    with serve(state, 12, repo_hash(repo), requests, daemon="toy:side"), pytest.raises(SystemExit) as stopped:
+    with serve(state, 12, repo_hash(repo), requests, daemon="toy-side"), pytest.raises(SystemExit) as stopped:
         warmd.main(command)
     assert stopped.value.code == 80 and requests == []
 
@@ -1145,14 +1146,14 @@ def test_install_on_a_linux_unit_box_starts_the_side_instance_at_its_thread_coun
     systemctl.write_text('#!/bin/sh\nprintf "%s\\n" "$*" >> "$HOME/unit-calls"\n' + original)
     subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), "3"], env=env,
                    check=True, capture_output=True, text=True, timeout=30)
-    dropin = home / ".config/systemd/user/warmd@toy:side.service.d/threads.conf"
+    dropin = home / ".config/systemd/user/warmd@toy-side.service.d/threads.conf"
     assert dropin.read_text() == "[Service]\nEnvironment=WARMD_THREADS=3\n"
     assert (home / "unit-calls").read_text().splitlines() == [
-        "--user is-system-running", "--user daemon-reload", "--user stop warmd@toy:side",
-        "--user enable warmd@toy:side", "--user restart warmd@toy:side",
+        "--user is-system-running", "--user daemon-reload", "--user stop warmd@toy-side",
+        "--user enable warmd@toy-side", "--user restart warmd@toy-side",
     ]
     trees = home / ".local/state/warmd"
-    assert (trees / "toy:side/tree/warmd.toml").read_text() == CONFIG and not (trees / "toy").exists()
+    assert (trees / "toy-side/tree/warmd.toml").read_text() == CONFIG and not (trees / "toy").exists()
 
 
 @pytest.mark.parametrize("remote_contents", [None, "remote = 2\n"])
@@ -1389,7 +1390,7 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
             os.killpg(int(pid), signal.SIGKILL)
 
 
-@pytest.mark.parametrize(("daemon", "thread_counts"), [("toy", ()), ("toy:side", ("3", "4"))])
+@pytest.mark.parametrize(("daemon", "thread_counts"), [("toy", ()), ("toy-side", ("3", "4"))])
 def test_install_without_systemd_ends_a_loop_that_lost_its_flock(tmp_path: Path, daemon: str, thread_counts: tuple[str, ...]) -> None:
     """Regression: an orphaned restart loop kept the old daemon, and install reported success."""
     code, repo, env = install_fixture(tmp_path, systemd="offline")

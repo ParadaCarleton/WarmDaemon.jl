@@ -20,7 +20,7 @@ its stamp names the tree's files as they are and the daemon's Julia build; READM
 Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 69 no running daemon; 70 daemon lost; 73 wait timed out; 74 no state directory; 75 the run hung (no output past its stall bound); 76 daemon busy;
 77 the daemon needed a cold restart twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start or to load the tree; 80 a side-lane run found under 8 GiB of memory available.
 
-Lanes: `WARMD_LANE=side` sends `run`, `test` and `stop` to the daemon NAME:side, which install.sh starts with a fixed thread count
+Lanes: `WARMD_LANE=side` sends `run`, `test` and `stop` to the daemon NAME-side, which install.sh starts with a fixed thread count
 (`install.sh BOX REPO SIDE_THREADS`). A job on the side lane reserves exactly that many CPUs (`boxrun start --cpus N`), so it runs
 beside a job that holds the other CPUs. The default lane is the daemon NAME on every core.
 """
@@ -105,6 +105,8 @@ def read_config(root: Path) -> Config:
         raise ConfigError(f"{CONFIG_FILE} test.mode must be one of {', '.join(MODE_KEYS)}")
     required, types = MODE_KEYS[mode]
     check_keys(test, {**types, "mode": str}, required | {"mode"}, f"{CONFIG_FILE} test")
+    if table["name"].endswith(LANES["side"]):
+        raise ConfigError(f"{CONFIG_FILE} name {table['name']!r} must not end with {LANES['side']!r}: that daemon name is the side lane's")
     if not NAME.fullmatch(table["name"]):
         raise ConfigError(f"{CONFIG_FILE} name {table['name']!r} must match {NAME.pattern}")
     return Config(name=table["name"], package=table["package"], project=table["project"], julia=table.get("julia"),
@@ -154,7 +156,7 @@ class Home:
         return self.root / files[name]
 
 
-LANES = {"main": "", "side": ":side"}
+LANES = {"main": "", "side": "-side"}
 SIDE_MINIMUM_MEMORY = 8 << 30
 
 
@@ -758,7 +760,7 @@ def main(argv: list[str]) -> int:
         return run("test", "", rest)
     if command == "stop" and not rest:
         return stop()
-    if command == "daemon" and len(rest) == 1 and NAME.fullmatch(rest[0].removesuffix(LANES["side"])):
+    if command == "daemon" and len(rest) == 1 and NAME.fullmatch(rest[0]):
         return daemon(rest[0])
     die(USAGE, 64)
 
