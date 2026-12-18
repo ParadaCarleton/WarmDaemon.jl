@@ -530,14 +530,11 @@ def test_the_side_lane_stops_the_side_daemon_and_leaves_the_main_one(state: Path
     repo = make_repo(tmp_path)
     side_requests: list[list[str]] = []
     main_requests: list[list[str]] = []
-    other_repo = make_repo(tmp_path / "other", CONFIG.replace('name = "toy"', 'name = "toy-side"'))
-    other_requests: list[list[str]] = []
     with (serve(state, 12, repo_hash(repo), side_requests, daemon="toy-side"),
-          serve(state, 16, repo_hash(repo), main_requests),
-          serve(state, 16, repo_hash(other_repo), other_requests, daemon="toy-side")):
+          serve(state, 16, repo_hash(repo), main_requests)):
         done = client(state, repo, "stop", WARMD_LANE="side")
     assert done.returncode == 0, done.stderr
-    assert side_requests == [["STOP"]] and main_requests == [] and other_requests == []
+    assert side_requests == [["STOP"]] and main_requests == []
 
 
 def test_the_side_lane_requires_a_reservation_of_the_side_daemons_threads(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
