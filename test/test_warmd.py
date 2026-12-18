@@ -455,7 +455,9 @@ def test_a_failed_daemon_start_fails_the_waiting_client_at_once(state: Path, tmp
     assert time.monotonic() - started < 30
 
 
-def test_a_client_without_a_daemon_stops_waiting(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize(("lane", "daemon", "install_args"), [("main", "toy", "BOX REPO"), ("side", "toy:side", "BOX REPO SIDE_THREADS")])
+def test_a_client_without_a_daemon_stops_waiting(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+                                                lane: str, daemon: str, install_args: str) -> None:
     elapsed = 0
 
     def advance(seconds: int) -> None:
@@ -465,14 +467,15 @@ def test_a_client_without_a_daemon_stops_waiting(state: Path, tmp_path: Path, mo
     monkeypatch.setattr(warmd, "time", SimpleNamespace(monotonic=lambda: elapsed, time=time.time, sleep=advance))
     monkeypatch.setattr(warmd, "STATE", state)
     monkeypatch.setattr(warmd, "WAIT_SECONDS", 7200)
+    monkeypatch.setenv("WARMD_LANE", lane)
     monkeypatch.chdir(make_repo(tmp_path))
 
     with pytest.raises(SystemExit) as stopped:
         warmd.main(["run", SCRIPT])
     assert stopped.value.code == 69
     assert elapsed == 90
-    assert "Check its supervisor or install it with install.sh BOX REPO" in capsys.readouterr().err
-    assert not (state / "toy" / "daemon.lock").exists()
+    assert f"Check its supervisor or install it with install.sh {install_args}." in capsys.readouterr().err
+    assert not (state / daemon / "daemon.lock").exists()
 
 
 def test_the_client_can_probe_a_read_only_daemon_lock(state: Path) -> None:

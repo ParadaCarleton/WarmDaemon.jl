@@ -6,7 +6,7 @@
                                  run the repository's suite, or the named test files, in the daemon
                                  `--gpu-only` selects GPU items in testitems suites
   warmd stop                     end the daemon unless a client runs a job (exit 76); its supervisor restarts it
-  warmd daemon NAME              start daemon NAME on every core, unloaded; its systemd unit or shell loop calls this after every exit
+  warmd daemon NAME              start daemon NAME unloaded; its systemd unit or shell loop calls this after every exit
                                  with WARMD_SUPERVISED=1; a start without it, or beside a running daemon NAME, fails
 
 Call `run`, `test` and `stop` from a boxrun job directory that holds a warmd.toml, or from a subdirectory of it (the job
@@ -287,8 +287,9 @@ def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None, *, i
         if found or daemon_alive(home):
             alive_at = time.monotonic()
         elif time.monotonic() - alive_at >= DAEMON_ABSENCE_SECONDS:
+            install_args = "BOX REPO SIDE_THREADS" if home.root.name.endswith(LANES["side"]) else "BOX REPO"
             die(f"no running daemon {home.root.name} observed in {DAEMON_ABSENCE_SECONDS} s. "
-                "Check its supervisor or install it with install.sh BOX REPO.", 69)
+                f"Check its supervisor or install it with install.sh {install_args}.", 69)
         if time.monotonic() - announced > 60:
             announced = time.monotonic()
             print("warmd: waiting for the daemon to start", file=sys.stderr, flush=True)
