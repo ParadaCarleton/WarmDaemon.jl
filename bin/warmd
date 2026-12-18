@@ -103,8 +103,9 @@ def read_config(root: Path) -> Config:
     check_keys(test, {**types, "mode": str}, required | {"mode"}, f"{CONFIG_FILE} test")
     if not NAME.fullmatch(table["name"]):
         raise ConfigError(f"{CONFIG_FILE} name {table['name']!r} must match {NAME.pattern}")
-    return Config(table["name"], table["package"], table["project"], table.get("julia"), tuple(table["hashed"]),
-                  tuple(table.get("preload", [])), tuple(table.get("image_ignores", [])))
+    return Config(name=table["name"], package=table["package"], project=table["project"], julia=table.get("julia"),
+                  hashed=tuple(table["hashed"]), preload=tuple(table.get("preload", [])),
+                  image_ignores=tuple(table.get("image_ignores", [])))
 
 
 def config_or_exit(root: Path) -> Config:
@@ -230,9 +231,8 @@ def lacks_image(published: str, identity: str) -> bool:
     return identity != "none" and (published == "none" or published.startswith("rejected:") and published != f"rejected:{identity}")
 
 
-def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> Status:
+def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None, *, ignored: tuple[str, ...]) -> Status:
     """Wait for a daemon with the requested launch settings; restart one on the default image that could use the tree's."""
-    ignored = config_or_exit(home.tree).image_ignores
     deadline, announced, since = time.monotonic() + WAIT_SECONDS, time.monotonic(), time.time()
     alive_at = time.monotonic()
     while time.monotonic() < deadline:
@@ -240,7 +240,7 @@ def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> S
         if found and found.pid != not_pid:
             if found.hash == want_hash:
                 require_matching_threads(found.threads)
-                if not lacks_image(found.image, find_image(home, home.tree, ignored).identity):
+                if not lacks_image(found.image, find_image(home, home.tree, ignored=ignored).identity):
                     return found
                 reason = "the daemon runs without this tree's system image"
             else:
@@ -473,13 +473,13 @@ def run(kind: str, script: str, args: list[str]) -> int:
     with take_lock(home.sync_lock, "the daemon's start"):
         sync_tree(home.tree, files, root)
         want_hash = config_hash(home.tree)
-    found = wait_for_daemon(home, want_hash)
+    found = wait_for_daemon(home, want_hash, ignored=config.image_ignores)
     retried: set[str] = set()
     while (outcome := send_run(home, found, kind, script, args)) in RETRIED and outcome not in retried:
         retried.add(outcome)
         # The daemon exits after its REVISE reply, or was exiting when the run came; its supervisor starts the next.
         print(f"warmd: {RETRIED[outcome]}; waiting for the next daemon", file=sys.stderr, flush=True)
-        found = wait_for_daemon(home, want_hash, not_pid=found.pid)
+        found = wait_for_daemon(home, want_hash, not_pid=found.pid, ignored=config.image_ignores)
     lock.close()
     if isinstance(outcome, int):
         return outcome
@@ -532,7 +532,7 @@ def image_digest(data: bytes, ignored: tuple[str, ...]) -> str:
     return hashlib.sha256("".join(kept).encode()).hexdigest()
 
 
-def find_image(home: Home, tree: Path, ignored: tuple[str, ...] = ()) -> Image:
+def find_image(home: Home, tree: Path, *, ignored: tuple[str, ...]) -> Image:
     """The image in `home` when its stamp names `tree`'s files as they are, less the `ignored` packages; else identity `none` and the reason."""
     try:
         text = (home.image / "stamp.toml").read_bytes()
@@ -667,7 +667,7 @@ def daemon(name: str) -> int:
             fail("warmd.toml asks for the Julia channel fork, which has no macOS build; run this repository on a Linux box")
         project = home.tree / config.package / config.project
         load_path = ["@", *(str(home.tree / config.package / env) for env in config.preload), str(CODE), "@stdlib"]
-        image = find_image(home, home.tree, config.image_ignores)
+        image = find_image(home, home.tree, ignored=config.image_ignores)
         environment = {**os.environ, "WARMD_HASH": config_hash(home.tree), "WARMD_CODE_HASH": code_hash(), "WARMD_CODE": str(CODE),
                        "WARMD_PROJECT": str(project), "WARMD_TREE": str(home.tree), "WARMD_SOCKET": str(home.sock),
                        "WARMD_STATUS": str(home.status), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),

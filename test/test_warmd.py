@@ -290,12 +290,12 @@ def install(state: Path, stamp: str) -> Path:
 
 def test_an_image_serves_a_tree_whose_files_its_stamp_names(state: Path, tmp_path: Path) -> None:
     tree, home = make_repo(tmp_path / "tree"), warmd.Home(state / "toy")
-    assert warmd.find_image(home, tree) == warmd.Image("none", None, "", "no system image installed")
+    assert warmd.find_image(home, tree, ignored=()) == warmd.Image("none", None, "", "no system image installed")
     folder = install(state, stamp_for(tree))
     identity = hashlib.sha1(stamp_for(tree).encode()).hexdigest()
-    assert warmd.find_image(home, tree) == warmd.Image(identity, folder / "sysimage.so", BUILD, "")
+    assert warmd.find_image(home, tree, ignored=()) == warmd.Image(identity, folder / "sysimage.so", BUILD, "")
     (tree / HASHED[0]).write_text("another Project")
-    assert warmd.find_image(home, tree) == warmd.Image("none", None, BUILD, f"the image was built for another {HASHED[0]}")
+    assert warmd.find_image(home, tree, ignored=()) == warmd.Image("none", None, BUILD, f"the image was built for another {HASHED[0]}")
 
 
 PROJECT_WITH_REVISE = """[deps]
@@ -346,15 +346,15 @@ def test_an_image_survives_a_moved_pin_of_an_ignored_package(state: Path, tmp_pa
     digest = warmd.image_digest(PROJECT_WITH_REVISE.encode(), ("Revise",))
     install(state, f'julia = "{BUILD}"\n\n[files]\n"{HASHED[0]}" = "{digest}"\n')
     (tree / HASHED[0]).write_text(moved_pin(PROJECT_WITH_REVISE))
-    assert warmd.find_image(home, tree, ("Revise",)).path is not None
-    assert warmd.find_image(home, tree).path is None
+    assert warmd.find_image(home, tree, ignored=("Revise",)).path is not None
+    assert warmd.find_image(home, tree, ignored=()).path is None
 
 
 @pytest.mark.parametrize("stamp", ["julia = 1\n[files]\n", "[files]\n", 'julia = "x"\n[files]\na = 1\n', "not toml =", "\xff"])
 def test_a_malformed_stamp_serves_no_tree(state: Path, tmp_path: Path, stamp: str) -> None:
     tree = make_repo(tmp_path / "tree")
     install(state, stamp)
-    found = warmd.find_image(warmd.Home(state / "toy"), tree)
+    found = warmd.find_image(warmd.Home(state / "toy"), tree, ignored=())
     assert found.identity == "none" and found.path is None and "malformed image stamp" in found.problem
 
 
@@ -477,7 +477,7 @@ def test_a_start_fault_takes_priority_over_the_daemon_absence_timeout(state: Pat
     monkeypatch.setattr(warmd, "time", SimpleNamespace(monotonic=lambda: elapsed, time=time.time, sleep=after_start_failure))
     monkeypatch.setattr(warmd, "WAIT_SECONDS", 100)
     with pytest.raises(SystemExit) as stopped:
-        warmd.wait_for_daemon(home, "unused")
+        warmd.wait_for_daemon(home, "unused", ignored=())
     assert stopped.value.code == 79
 
 
@@ -542,10 +542,18 @@ def test_the_client_stops_a_daemon_with_old_launch_settings(state: Path, tmp_pat
     assert requests == [["STOP"]]
 
 
-def test_the_client_restarts_a_daemon_without_an_image_once_the_trees_files_match_it(state: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("ignored", [(), ("Revise",)])
+def test_the_client_restarts_a_daemon_without_an_image_once_the_trees_files_match_it(state: Path, tmp_path: Path,
+                                                                                   ignored: tuple[str, ...]) -> None:
     """Regression: a daemon that started on another branch's files served later jobs cold, on Julia's default image."""
-    repo = make_repo(tmp_path)
-    folder = install(state, stamp_for(repo))
+    config = 'image_ignores = ["Revise"]\n' + CONFIG if ignored else CONFIG
+    repo = make_repo(tmp_path, config)
+    if ignored:
+        (repo / HASHED[0]).write_text(moved_pin(PROJECT_WITH_REVISE))
+        digest = warmd.image_digest(PROJECT_WITH_REVISE.encode(), ignored)
+        folder = install(state, f'julia = "{BUILD}"\n\n[files]\n"{HASHED[0]}" = "{digest}"\n')
+    else:
+        folder = install(state, stamp_for(repo))
     image = hashlib.sha1((folder / "stamp.toml").read_bytes()).hexdigest()
     requests: list[list[str]] = []
 
