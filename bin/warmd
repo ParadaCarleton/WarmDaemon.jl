@@ -548,7 +548,19 @@ def find_image(home: Home, tree: Path, *, ignored: tuple[str, ...]) -> Image:
     path = home.image / "sysimage.so"
     if not path.is_file():
         return Image("none", None, julia, f"the system image file is missing: {path}")
-    changed = [name for name, digest in files.items() if not (tree / name).is_file() or image_digest((tree / name).read_bytes(), ignored) != digest]
+    changed: list[str] = []
+    for name, digest in files.items():
+        source = tree / name
+        if not source.is_file():
+            changed.append(name)
+            continue
+        environment = source.name in {"Project.toml", "JuliaProject.toml"} or MANIFEST.fullmatch(source.name) is not None
+        try:
+            current = image_digest(source.read_bytes(), ignored if environment else ())
+        except UnicodeDecodeError:
+            return Image("none", None, julia, f"the image input is not valid UTF-8: {name}")
+        if current != digest:
+            changed.append(name)
     if changed:
         return Image("none", None, julia, f"the image was built for another {', '.join(changed)}")
     return Image(hashlib.sha1(text).hexdigest(), path, julia, "")

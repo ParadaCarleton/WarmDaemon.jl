@@ -350,6 +350,26 @@ def test_an_image_survives_a_moved_pin_of_an_ignored_package(state: Path, tmp_pa
     assert warmd.find_image(home, tree, ignored=()).path is None
 
 
+@pytest.mark.parametrize("contents", [b"\xff", b"Revise = build option\n"])
+def test_an_image_hashes_other_inputs_verbatim_with_ignored_packages(state: Path, tmp_path: Path, contents: bytes) -> None:
+    source = tmp_path / "image-input"
+    source.write_bytes(contents)
+    digest = hashlib.sha256(contents).hexdigest()
+    install(state, f'julia = "{BUILD}"\n\n[files]\n"{source.name}" = "{digest}"\n')
+    home = warmd.Home(state / "toy")
+    assert warmd.find_image(home, tmp_path, ignored=("Revise",)).path is not None
+    source.write_bytes(contents + b"\n")
+    assert warmd.find_image(home, tmp_path, ignored=("Revise",)).path is None
+
+
+def test_an_image_declines_a_non_utf8_environment_input(state: Path, tmp_path: Path) -> None:
+    tree = make_repo(tmp_path / "tree")
+    install(state, stamp_for(tree))
+    (tree / HASHED[0]).write_bytes(b"\xff")
+    found = warmd.find_image(warmd.Home(state / "toy"), tree, ignored=("Revise",))
+    assert found.path is None and f"not valid UTF-8: {HASHED[0]}" in found.problem
+
+
 @pytest.mark.parametrize("stamp", ["julia = 1\n[files]\n", "[files]\n", 'julia = "x"\n[files]\na = 1\n', "not toml =", "\xff"])
 def test_a_malformed_stamp_serves_no_tree(state: Path, tmp_path: Path, stamp: str) -> None:
     tree = make_repo(tmp_path / "tree")
