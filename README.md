@@ -45,7 +45,7 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 
 | Key | Meaning |
 |---|---|
-| `name` | Daemon name; letters, digits, `_`, `.`, `-` |
+| `name` | Repository daemon name. Use letters, digits, `_`, `.`, or `-`. The side lane reserves the `-side` suffix. |
 | `package` | Package directory, from the repository root |
 | `project` | Environment the daemon runs, from `package` |
 | `julia` | Optional juliaup channel, such as `fork` |

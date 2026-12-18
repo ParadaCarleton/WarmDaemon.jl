@@ -33,6 +33,7 @@ installed=$(cd "$here" && jj log --no-graph -r main -T 'commit_id.short(8) ++ " 
 echo "install: warmd $installed on $box"
 name=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["name"])' "$repo/warmd.toml")
 [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || refuse "invalid repository name in $repo/warmd.toml"
+[[ $name != *-side ]] || refuse "repository name $name in $repo/warmd.toml must not end with '-side'"
 [ -z "$side_threads" ] || name=$name-side
 code=.local/share/warmd
 state=.local/state/warmd/$name

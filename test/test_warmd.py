@@ -1135,6 +1135,16 @@ def test_install_refuses_a_bad_side_thread_count_before_changing_the_box(tmp_pat
     assert not (Path(env["HOME"]) / ".local").exists()
 
 
+@pytest.mark.parametrize("threads", [[], ["3"]])
+def test_install_refuses_a_repository_using_the_reserved_suffix(tmp_path: Path, threads: list[str]) -> None:
+    code, repo, env = install_fixture(tmp_path)
+    (repo / "warmd.toml").write_text(CONFIG.replace('name = "toy"', 'name = "toy-side"'))
+    done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), *threads], env=env,
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 1 and "must not end with '-side'" in done.stderr
+    assert not (Path(env["HOME"]) / ".local").exists()
+
+
 def test_install_on_a_linux_unit_box_starts_the_side_instance_at_its_thread_count(tmp_path: Path) -> None:
     code, repo, env = install_fixture(tmp_path)
     home = Path(env["HOME"])
