@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# usage: install.sh BOX REPO   (BOX is an ssh host or localhost; REPO is a jj workspace with a warmd.toml)
+# usage: install.sh BOX REPO [SIDE_THREADS]   (BOX is an ssh host or localhost; REPO is a jj workspace with a warmd.toml)
+# With SIDE_THREADS (a positive integer) install the side lane instead: daemon NAME-side on exactly that many threads, for
+# jobs that reserve that many CPUs (`boxrun start --cpus N`) and run with WARMD_LANE=side. Linux boxes only. It leaves the
+# daemon NAME alone; install it with the command without SIDE_THREADS.
 # Needs bash 4's coproc on this machine.
 # Install warmd on BOX and restart the daemon of REPO there. Copies the tracked files of this checkout to
 # BOX:~/.local/share/warmd, and those of REPO to the daemon's tree, so the daemon never starts on a tree that lacks a
@@ -8,9 +11,11 @@
 # Refuses while a client holds the daemon's lock.
 # Refuses unless this checkout's files equal main's and main equals GitHub's, and prints the main commit it installs.
 set -euo pipefail
-[ $# -eq 2 ] || { echo "usage: install.sh BOX REPO" >&2; exit 64; }
+{ [ $# -eq 2 ] || [ $# -eq 3 ]; } || { echo "usage: install.sh BOX REPO [SIDE_THREADS]" >&2; exit 64; }
 box=$1
 repo=$(cd "$2" && pwd)
+side_threads=${3:-}
+[[ -z $side_threads || $side_threads =~ ^[1-9][0-9]*$ ]] || { echo "install: SIDE_THREADS must be a positive integer" >&2; exit 64; }
 here=$(cd "$(dirname "$0")" && pwd)
 # Regression: a default workspace left on an old commit put that old warmd on every box. A stale local main is the same fault.
 # Each jj call refuses on failure: `set -e` ignores a failed `$(...)` inside `[ ]` or `echo` arguments.
@@ -24,6 +29,7 @@ changes=$(cd "$here" && jj diff --from main --to @ --summary) || refuse "jj diff
 installed=$(cd "$here" && jj log --no-graph -r main -T 'commit_id.short(8) ++ " " ++ description.first_line()') || refuse "jj log failed in $here"
 echo "install: warmd $installed on $box"
 name=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["name"])' "$repo/warmd.toml")
+[ -z "$side_threads" ] || name=$name-side
 code=.local/share/warmd
 state=.local/state/warmd/$name
 run() { if [ "$box" = localhost ]; then bash -c "$1"; else ssh "$box" "$1"; fi; }
@@ -34,6 +40,7 @@ unit_box=false
 [[ $manager =~ ^(running|degraded|starting|initializing)$ ]] && unit_box=true
 mac_box=false
 [ "$system" = Darwin ] && mac_box=true
+{ [ -z "$side_threads" ] || ! $mac_box; } || refuse "the side lane runs on Linux boxes only; $box is a Mac"
 agent_path='$HOME/.local/share/mise/shims:$HOME/.local/bin:$HOME/.juliaup/bin:/usr/local/bin:/usr/bin:/bin'
 # The agent finds python3 as the daemon's shebang does, by its PATH; the daemon needs tomllib (Python 3.11 or later).
 # Checked before install changes anything.
@@ -41,7 +48,8 @@ agent_path='$HOME/.local/share/mise/shims:$HOME/.local/bin:$HOME/.juliaup/bin:/u
 # Regression: a shell without the user bus read "offline" and started a loop outside the unit's memory cap.
 $unit_box || $mac_box || run 'test ! -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/private"' ||
     refuse "$box runs a systemd user manager this shell cannot reach; install from a shell with the user bus"
-loop_command="while :; do WARMD_SUPERVISED=1 ~/$code/bin/warmd daemon $name; sleep 20; done"
+threads_setting=${side_threads:+WARMD_THREADS=$side_threads }
+loop_command="while :; do ${threads_setting}WARMD_SUPERVISED=1 ~/$code/bin/warmd daemon $name; sleep 20; done"
 # End loops from this install home. A shell without its flock parent still has its original HOME.
 end_loops="python3 - '$state/loop.lock' '$code/bin/warmd' '$name' '$loop_command' <<'PY'
 import os
@@ -135,7 +143,11 @@ if $mac_box; then
 else
     if $unit_box; then
         unit=$(cat "$here/systemd/warmd@.service")
-        run "printf '%s\n' '$unit' > ~/.config/systemd/user/warmd@.service && systemctl --user daemon-reload && systemctl --user stop warmd@$name"
+        run "printf '%s\n' '$unit' > ~/.config/systemd/user/warmd@.service"
+        if [ -n "$side_threads" ]; then
+            run "mkdir -p ~/.config/systemd/user/warmd@$name.service.d && printf '[Service]\nEnvironment=WARMD_THREADS=$side_threads\n' > ~/.config/systemd/user/warmd@$name.service.d/threads.conf"
+        fi
+        run "systemctl --user daemon-reload && systemctl --user stop warmd@$name"
     fi
     run "$end_loops" || refuse "could not retire earlier warmd loops for $name on $box"
     wait_free daemon.lock

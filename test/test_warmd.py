@@ -132,20 +132,20 @@ def repo_hash(repo: Path) -> str:
     return warmd.config_hash(repo)
 
 
-def write_status(state: Path, tree_hash: str, threads: int, pid: int | None = None, image: str = "none") -> None:
-    home = state / "toy"
+def write_status(state: Path, tree_hash: str, threads: int, pid: int | None = None, image: str = "none", daemon: str = "toy") -> None:
+    home = state / daemon
     home.mkdir(parents=True, exist_ok=True)
     (home / "status").write_text(f'hash = "{tree_hash}"\ncode_hash = "{warmd.code_hash()}"\npid = {pid or os.getpid()}\n'
                                  f'threads = {threads}\nimage = "{image}"\n')
 
 
-def serve(state: Path, threads: int, tree_hash: str, requests: list[list[str]], replies: tuple[bytes, ...] = ()) -> socket.socket:
+def serve(state: Path, threads: int, tree_hash: str, requests: list[list[str]], replies: tuple[bytes, ...] = (), daemon: str = "toy") -> socket.socket:
     """A fake daemon: it writes a status file and speaks DaemonMode. An end request is recorded as ["STOP"]; a runfile
     request as its lines, answered with the next of `replies`, then with an ACK, `hi` and exit code 0."""
     pending = list(replies)
-    write_status(state, tree_hash, threads)
+    write_status(state, tree_hash, threads, daemon=daemon)
     server = socket.socket(socket.AF_UNIX)
-    server.bind(str(state / "toy" / "sock"))
+    server.bind(str(state / daemon / "sock"))
     server.listen()
 
     def loop() -> None:
@@ -518,7 +518,55 @@ def test_the_client_requires_a_reservation_of_the_daemons_threads(state: Path, t
     server = serve(state, 6, repo_hash(repo), requests)
     done = client(state, repo, "test", **({} if reserved is None else {"OMP_NUM_THREADS": reserved}))
     server.close()
-    assert done.returncode == 78 and message in done.stderr and "all 6" in done.stderr and "a boxrun job" in done.stderr and not requests
+    assert done.returncode == 78 and message in done.stderr and "6 threads" in done.stderr and "a boxrun job" in done.stderr and not requests
+
+
+def test_the_side_lane_stops_the_side_daemon_and_leaves_the_main_one(state: Path, tmp_path: Path) -> None:
+    """WARMD_LANE=side sends the client to NAME-side; its status file names the thread count a job must reserve."""
+    repo = make_repo(tmp_path)
+    side_requests: list[list[str]] = []
+    main_requests: list[list[str]] = []
+    side = serve(state, 12, repo_hash(repo), side_requests, daemon="toy-side")
+    main = serve(state, 16, repo_hash(repo), main_requests)
+    done = client(state, repo, "stop", WARMD_LANE="side")
+    side.close()
+    main.close()
+    assert done.returncode == 0, done.stderr
+    assert side_requests == [["STOP"]] and main_requests == []
+
+
+def test_the_side_lane_requires_a_reservation_of_the_side_daemons_threads(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A job that reserves every CPU of the box (the default lane's count) does not run on a 12-thread side daemon."""
+    monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
+    repo = make_repo(tmp_path)
+    requests: list[list[str]] = []
+    server = serve(state, 12, repo_hash(repo), requests, daemon="toy-side")
+    done = client(state, repo, "test", WARMD_LANE="side", OMP_NUM_THREADS="16")
+    server.close()
+    assert done.returncode == 78 and "reserved 16 CPUs" in done.stderr and "12 threads" in done.stderr and not requests
+
+
+def test_an_unknown_lane_fails(state: Path, tmp_path: Path) -> None:
+    done = client(state, make_repo(tmp_path), "stop", WARMD_LANE="cheap")
+    assert done.returncode == 64 and "WARMD_LANE 'cheap'" in done.stderr
+
+
+@pytest.mark.parametrize(("available", "exits"), [(8 << 30, False), ((8 << 30) - 1, True)])
+def test_a_side_lane_run_needs_eight_gib_available(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], available: int, exits: bool) -> None:
+    monkeypatch.setenv("WARMD_LANE", "side")
+    monkeypatch.setattr(warmd, "available_memory", lambda: available)
+    if not exits:
+        warmd.require_side_memory()
+        return
+    with pytest.raises(SystemExit) as stopped:
+        warmd.require_side_memory()
+    assert stopped.value.code == 80 and "8 GiB" in capsys.readouterr().err
+
+
+def test_the_default_lane_ignores_available_memory(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("WARMD_LANE", raising=False)
+    monkeypatch.setattr(warmd, "available_memory", lambda: 0)
+    warmd.require_side_memory()
 
 
 def test_the_client_runs_the_script_with_its_arguments_and_environment(state: Path, tmp_path: Path) -> None:

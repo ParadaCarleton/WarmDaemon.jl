@@ -18,7 +18,11 @@ scripts and test files load from the daemon's tree. The first run after a start 
 what it calls; later runs reuse it. A start runs on the system image in STATE/NAME/image (sysimage.so, stamp.toml) when
 its stamp names the tree's files as they are and the daemon's Julia build; README.md says how a repository installs one.
 Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 69 no running daemon; 70 daemon lost; 73 wait timed out; 74 no state directory; 75 the run hung (no output past its stall bound); 76 daemon busy;
-77 the daemon needed a cold restart twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start or to load the tree.
+77 the daemon needed a cold restart twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start or to load the tree; 80 a side-lane run found under 8 GiB of memory available.
+
+Lanes: `WARMD_LANE=side` sends `run`, `test` and `stop` to the daemon NAME-side, which install.sh starts with a fixed thread count
+(`install.sh BOX REPO SIDE_THREADS`). A job on the side lane reserves exactly that many CPUs (`boxrun start --cpus N`), so it runs
+beside a job that holds the other CPUs. The default lane is the daemon NAME on every core.
 """
 import contextlib
 import fcntl
@@ -148,6 +152,31 @@ class Home:
         if name not in files:
             raise AttributeError(name)
         return self.root / files[name]
+
+
+LANES = {"main": "", "side": "-side"}
+SIDE_MINIMUM_MEMORY = 8 << 30
+
+
+def daemon_name(config: Config) -> str:
+    """The daemon that serves this client: the repository's name, plus the suffix of the lane in WARMD_LANE (default `main`)."""
+    lane = os.environ.get("WARMD_LANE", "main")
+    if lane not in LANES:
+        die(f"WARMD_LANE {lane!r} must be one of {', '.join(LANES)}", 64)
+    if lane == "side" and sys.platform != "linux":
+        die("the side lane runs on Linux boxes only", 64)
+    return config.name + LANES[lane]
+
+
+def available_memory() -> int:
+    """Bytes of `MemAvailable` in /proc/meminfo (Linux)."""
+    return next(int(line.split()[1]) * 1024 for line in Path("/proc/meminfo").read_text().splitlines() if line.startswith("MemAvailable:"))
+
+
+def require_side_memory() -> None:
+    """A side-lane job starts beside another job on the box; start it only with room for both (exit 80)."""
+    if os.environ.get("WARMD_LANE") == "side" and (free := available_memory()) < SIDE_MINIMUM_MEMORY:
+        die(f"the side lane needs {SIDE_MINIMUM_MEMORY >> 30} GiB of memory available; the box has {free / (1 << 30):.1f} GiB", 80)
 
 
 def writable_home(name: str) -> Home:
@@ -326,7 +355,8 @@ def require_matching_threads(threads: int) -> None:
     """Require a boxrun reservation equal to the daemon's thread count."""
     reserved = os.environ.get("OMP_NUM_THREADS")
     if reserved is None or not reserved.isdecimal() or int(reserved) != threads:
-        die(f"this job reserved {reserved} CPUs but the daemon runs on all {threads} of the box; run it in a boxrun job, which holds every CPU of its box", 78)
+        die(f"this job reserved {reserved} CPUs but the daemon runs on {threads} threads; run it in a boxrun job that reserves exactly {threads} CPUs "
+            f"(no --cpus for the default lane, which holds every CPU of its box)", 78)
 
 
 def quote_arguments(args: list[str]) -> str:
@@ -467,7 +497,8 @@ def run(kind: str, script: str, args: list[str]) -> int:
     files = copied_files(root)
     if kind == "run":
         script, files = script_request(script, files, root)
-    home = writable_home(config.name)
+    require_side_memory()
+    home = writable_home(daemon_name(config))
     lock = take_lock(home.lock, "another warmd client")
     home.tree.mkdir(exist_ok=True)
     with take_lock(home.sync_lock, "the daemon's start"):
@@ -492,7 +523,7 @@ def run(kind: str, script: str, args: list[str]) -> int:
 
 def stop() -> int:
     """End the daemon of the repository at the cwd; refuse with 76 while a client runs a job."""
-    home = writable_home(config_or_exit(job_root()).name)
+    home = writable_home(daemon_name(config_or_exit(job_root())))
     with open(home.lock, "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

@@ -60,6 +60,16 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 | `test.cpu_use_floor` | Optional CPU use below which a warm whole-suite run prints a warning; a cold run reruns its CPU items to measure it |
 | `test.test_suffixes`, `test.setup_suffixes` | Optional file suffixes of test and setup files |
 
+## Side lane
+
+The default daemon runs on every CPU of its box, so a job that reserves fewer CPUs cannot use it (exit 78).
+A second daemon, `NAME-side`, runs on a fixed thread count and serves jobs that reserve exactly that count.
+Install it with `install.sh BOX REPO SIDE_THREADS` (Linux boxes only).
+It runs beside the default daemon with its own tree, lock and loaded packages, so it uses its own memory.
+Start a job with `boxrun start BOX DIR --from WORKSPACE --cpus SIDE_THREADS` and `WARMD_LANE=side` in its command.
+`warmd run` exits 80 on the side lane when the box has under 8 GiB of memory available.
+A box holds one side lane per repository.
+
 ## Commands
 
 Run the commands from a boxrun job directory or a subdirectory of it. `bin/warmd` lists the commands and exit codes.
