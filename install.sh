@@ -34,6 +34,7 @@ echo "install: warmd $installed on $box"
 name=$(python3 -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["name"])' "$repo/warmd.toml")
 [[ $name =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*$ ]] || refuse "invalid repository name in $repo/warmd.toml"
 [[ $name != *-side ]] || refuse "repository name $name in $repo/warmd.toml must not end with '-side'"
+repo_name=$name
 [ -z "$side_threads" ] || name=$name-side
 code=.local/share/warmd
 state=.local/state/warmd/$name
@@ -113,6 +114,23 @@ trap '[ -z "${HOLDER_PID:-}" ] || kill "$HOLDER_PID" 2>/dev/null || true' EXIT
 read -r held <&"${HOLDER[0]}" || true
 [ "${held:-}" = held ] || [ "${held:-}" != busy ] || { echo "install: a warmd client holds ~/$state/lock; rerun install after its job" >&2; exit 1; }
 [ "${held:-}" = held ] || { echo "install: the lock holder on $box failed; its error is above" >&2; exit 1; }
+if [ -n "$side_threads" ]; then
+    run "PATH=\"$agent_path\" python3 - ~/$state/tree/warmd.toml '$repo_name' <<'PY'
+import sys
+import tomllib
+from pathlib import Path
+
+path = Path(sys.argv[1])
+try:
+    owner = tomllib.loads(path.read_text()).get('name')
+except FileNotFoundError:
+    sys.exit(0)
+except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as problem:
+    sys.exit(f'install: cannot check the side lane owner in {path}: {problem}')
+if owner != sys.argv[2]:
+    sys.exit(f'install: the side lane at {path.parent.parent} belongs to {owner!r}; use a different repository name or migrate that daemon first')
+PY"
+fi
 # A daemon holds daemon.lock for its life, so a free lock proves that each old daemon has exited, even one that never
 # served. A daemon that survives keeps its old code, and clients keep using it. A restart loop holds loop.lock, and a
 # new loop beside it exits at once.

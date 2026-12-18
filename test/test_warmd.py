@@ -537,6 +537,19 @@ def test_the_side_lane_stops_the_side_daemon_and_leaves_the_main_one(state: Path
     assert side_requests == [["STOP"]] and main_requests == []
 
 
+@pytest.mark.parametrize("command", [["test"], ["stop"]])
+def test_a_side_client_refuses_a_daemon_with_a_legacy_repository_name(state: Path, tmp_path: Path, command: list[str]) -> None:
+    repo = make_repo(tmp_path)
+    daemon = "toy-side"
+    legacy = CONFIG.replace('name = "toy"', f'name = "{daemon}"')
+    tree = make_repo(state / daemon / "tree", legacy)
+    requests: list[list[str]] = []
+    with serve(state, 6, repo_hash(tree), requests, daemon=daemon):
+        done = client(state, repo, *command, WARMD_LANE="side", OMP_NUM_THREADS="6")
+    assert done.returncode == 64 and "belongs to 'toy-side'" in done.stderr
+    assert (tree / "warmd.toml").read_text() == legacy and requests == []
+
+
 def test_the_side_lane_requires_a_reservation_of_the_side_daemons_threads(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A job that reserves every CPU of the box (the default lane's count) does not run on a 12-thread side daemon."""
     monkeypatch.delenv("OMP_NUM_THREADS", raising=False)
@@ -1143,6 +1156,18 @@ def test_install_refuses_a_repository_using_the_reserved_suffix(tmp_path: Path, 
                           capture_output=True, text=True, timeout=30)
     assert done.returncode == 1 and "must not end with '-side'" in done.stderr
     assert not (Path(env["HOME"]) / ".local").exists()
+
+
+def test_install_refuses_to_replace_a_legacy_daemon_with_a_side_lane(tmp_path: Path) -> None:
+    code, repo, env = install_fixture(tmp_path)
+    home = Path(env["HOME"])
+    legacy = CONFIG.replace('name = "toy"', 'name = "toy-side"')
+    tree = make_repo(home / ".local/state/warmd/toy-side/tree", legacy)
+    done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), "3"], env=env,
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 1 and "belongs to 'toy-side'" in done.stderr
+    assert (tree / "warmd.toml").read_text() == legacy
+    assert not (home / ".local/share/warmd").exists() and not (tmp_path / "at_restart").exists()
 
 
 def test_install_on_a_linux_unit_box_starts_the_side_instance_at_its_thread_count(tmp_path: Path) -> None:

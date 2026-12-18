@@ -181,6 +181,21 @@ def require_side_memory(lane: str) -> None:
         die(f"the side lane needs {SIDE_MINIMUM_MEMORY >> 30} GiB of memory available; the box has {free / (1 << 30):.1f} GiB", 80)
 
 
+def require_side_owner(home: Home, lane: str, repository: str) -> None:
+    """Refuse to reuse a side directory owned by a repository with a legacy name."""
+    if lane != "side":
+        return
+    path = home.tree / CONFIG_FILE
+    try:
+        owner = tomllib.loads(path.read_text()).get("name")
+    except FileNotFoundError:
+        return
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as problem:
+        die(f"cannot check the side lane's owner in {path}: {problem}", 64)
+    if owner != repository:
+        die(f"the side lane at {home.root} belongs to {owner!r}; use a different repository name or migrate that daemon first", 64)
+
+
 def writable_home(name: str) -> Home:
     """The state directory of daemon `name`, created; exit 74 when it cannot be."""
     home = Home(STATE / name)
@@ -503,6 +518,7 @@ def run(kind: str, script: str, args: list[str]) -> int:
     lane = client_lane()
     home = writable_home(config.name + LANES[lane])
     with take_lock(home.lock, "another warmd client"):
+        require_side_owner(home, lane, config.name)
         home.tree.mkdir(exist_ok=True)
         with take_lock(home.sync_lock, "the daemon's start"):
             sync_tree(home.tree, files, root)
@@ -530,12 +546,14 @@ def run(kind: str, script: str, args: list[str]) -> int:
 def stop() -> int:
     """End the daemon of the repository at the cwd; refuse with 76 while a client runs a job."""
     config = config_or_exit(job_root())
-    home = writable_home(config.name + LANES[client_lane()])
+    lane = client_lane()
+    home = writable_home(config.name + LANES[lane])
     with open(home.lock, "a") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             die("a client runs a job in the daemon; stop refused", 76)
+        require_side_owner(home, lane, config.name)
         if read_status(home) is None:
             die("no daemon answers", 70)
         send_stop(home)
