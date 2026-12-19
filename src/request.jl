@@ -224,6 +224,10 @@ function run_request(script_module::Module, args::AbstractVector{<:AbstractStrin
                 journal("warmd: the job left work running that did not end in ", INTERRUPT_SECONDS, " s; exiting")
                 hard_exit(4)
             end
+        catch problem
+            CLIENT_LEFT[] || rethrow()
+            journal("warmd: cleanup after the client left failed; exiting: ", Base.invokelatest(sprint, showerror, problem))
+            hard_exit(4)
         finally
             busy[] = false
         end

@@ -1749,6 +1749,22 @@ def test_a_client_that_leaves_a_waiting_job_interrupts_it_and_the_daemon_stays(l
 
 
 @JULIA_TESTS
+def test_a_cancelled_request_with_failed_cleanup_retires_the_daemon(live: tuple[Path, Path]) -> None:
+    state, repo = live
+    (repo / "arm-cleanup.jl").write_text('import WarmDaemon\n'
+                                        '@eval WarmDaemon release_memory() = isfile("fail-cleanup") && error("injected cleanup failure")\n')
+    armed = live_client(live, "run", "arm-cleanup.jl")
+    assert armed.returncode == 0, armed.stdout + armed.stderr
+    (repo / "fail-cleanup").touch()
+    pid, log = leave_a_running_job(live, "wait.jl")
+    assert "cleanup after the client left failed; exiting: injected cleanup failure" in log, log
+    deadline = time.monotonic() + 10
+    while running(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not running(pid), (state / "loop.log").read_text()[-4000:]
+
+
+@JULIA_TESTS
 def test_a_live_client_that_leaves_during_the_load_ends_it_and_its_precompile(tmp_path: Path) -> None:
     """A job cancelled during the load must leave no precompile to run on outside it."""
     # A new package each run: its precompile never finishes, so no cache of it from an earlier run can skip it.
