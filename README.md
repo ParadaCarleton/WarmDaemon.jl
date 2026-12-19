@@ -67,7 +67,7 @@ A second daemon, `NAME-side`, runs on a fixed thread count and serves jobs that 
 Install it with `install.sh BOX REPO SIDE_THREADS` (Linux boxes only).
 It runs beside the default daemon with its own tree, lock and loaded packages, so it uses its own memory.
 Start a job with `boxrun start BOX DIR --from WORKSPACE --cpus SIDE_THREADS` and `WARMD_LANE=side` in its command.
-`warmd run` and `warmd test` exit 80 when the box has under 8 GiB available before side-lane dispatch.
+`warmd run` and `warmd test` exit 80 when the box has under 4 GiB available before side-lane dispatch.
 A box holds one side lane per repository.
 Install while no job runs on either lane: an install replaces the shared code directory.
 
