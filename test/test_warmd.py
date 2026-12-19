@@ -1711,6 +1711,7 @@ def leave_a_running_job(live: tuple[Path, Path], script: str) -> tuple[int, str]
     after the daemon says what it does with the job."""
     state, repo = live
     pid = daemon_pid(state)
+    earlier = len((state / "loop.log").read_text())  # the log of this daemon holds the events of every earlier test
     output = state / "cancelling-client.log"
     with output.open("w") as stream:
         leaving = subprocess.Popen([str(CLIENT), "run", script], cwd=repo, stdout=stream, stderr=subprocess.STDOUT,
@@ -1726,11 +1727,11 @@ def leave_a_running_job(live: tuple[Path, Path], script: str) -> tuple[int, str]
             leaving.wait(timeout=10)
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
-        log = (state / "loop.log").read_text()
-        if "the job ended; the daemon stays" in log or "exiting" in log.rsplit("the client left a running job", 1)[-1]:
+        log = (state / "loop.log").read_text()[earlier:]
+        if any(outcome in log for outcome in ("the job ended; the daemon stays", "exiting")):
             break
         time.sleep(0.2)
-    return pid, (state / "loop.log").read_text()[-4000:]
+    return pid, (state / "loop.log").read_text()[earlier:][-4000:]
 
 
 @JULIA_TESTS
