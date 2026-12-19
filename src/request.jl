@@ -52,8 +52,8 @@ function job_exit_code(job::Task)::Int
         thrown = DaemonMode.script_exception(job.exception)
         thrown isa DaemonMode.SystemExit && return thrown.code
         if CLIENT_LEFT[]  # nobody reads the reply, and its stream is closed
-            journal("warmd: the job ended after its client left: ", sprint(showerror, thrown))
-            return INTERRUPTED_CODE
+            journal("warmd: the job ended after its client left: ", Base.invokelatest(sprint, showerror, thrown))
+            return thrown isa InterruptException ? INTERRUPTED_CODE : 1
         end
         Base.invokelatest(Base.display_error, stderr, Base.current_exceptions(job))
         return 1
@@ -228,11 +228,16 @@ function run_request(script_module::Module, args::AbstractVector{<:AbstractStrin
             busy[] = false
         end
     end
-    ended > 0 && println(stderr, "warmd: ended ", ended, " process(es) the run left running")
     # The next request retries any extension that failed during this job.
     failed = setdiff(extension_problems(), failed_before)
-    foreach(problem -> println(stderr, "warmd: the run fails: ", problem), failed)
     isempty(failed) || code != 0 || (code = 1)
+    if CLIENT_LEFT[]
+        ended > 0 && journal("warmd: ended ", ended, " process(es) the run left running")
+        foreach(problem -> journal("warmd: the run fails: ", problem), failed)
+        return code
+    end
+    ended > 0 && println(stderr, "warmd: ended ", ended, " process(es) the run left running")
+    foreach(problem -> println(stderr, "warmd: the run fails: ", problem), failed)
     flush(stdout)
     flush(stderr)
     return code

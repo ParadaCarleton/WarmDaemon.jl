@@ -1509,7 +1509,7 @@ LIVE_FILES = {
     "fail.jl": 'println("before")\nlength(ARGS) > 0 ? exit(parse(Int, ARGS[1])) : error("asked to fail")\n',
     "modify.jl": 'ENV["WARMD_LEAK"] = "leaked"\ndelete!(ENV, "WARMD_TREE")\nempty!(ARGS)\n',
     "write.jl": 'write("relative_output.txt", "out")\n',
-    "wait.jl": 'println("WAITING")\nflush(stdout)\nwait(Condition())\n',
+    "wait.jl": 'run(`sleep 60`; wait = false)\nprintln("WAITING")\nflush(stdout)\nwait(Condition())\n',
     "orphan.jl": 'task = Threads.@spawn (stop = time() + 5; while time() < stop; end)\nprintln("WAITING")\nflush(stdout)\nwait(task)\n',
     "check.jl": 'println("ENV-CHECK ", get(ENV, "WARMD_LEAK", "absent"), " ", haskey(ENV, "WARMD_TREE"), " ", get(ENV, "WARMD_FIRST", "absent"))\n',
 }
@@ -1733,6 +1733,8 @@ def test_a_client_that_leaves_a_waiting_job_interrupts_it_and_the_daemon_stays(l
     """`boxrun stop` ends the client; the job ends with an interrupt and the warm daemon serves the next run."""
     pid, log = leave_a_running_job(live, script)
     assert "the client left a running job; interrupting it" in log and "the job ended; the daemon stays" in log, log
+    if script == "wait.jl":
+        assert re.search(r"ended [1-9]\d* process\(es\) the run left running", log) and not children(pid), log
     assert running(pid) and daemon_pid(live[0]) == pid, log
     after = live_client(live, "run", "args.jl")
     assert after.returncode == 0 and after.stdout.startswith("ARGS "), after.stdout + after.stderr + log

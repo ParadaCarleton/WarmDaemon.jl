@@ -65,6 +65,8 @@ end
         @test isempty(read(errors, String))
         @test occursin("the job ended after its client left: InterruptException", String(take!(log)))
         @test W.job_exit_code(Threads.@spawn throw(DaemonMode.SystemExit(3))) == 3
+        @test W.job_exit_code(Threads.@spawn error("cleanup failed")) == 1
+        @test occursin("the job ended after its client left: cleanup failed", String(take!(log)))
     finally
         W.CLIENT_LEFT[] = false
         W.JOURNAL[] = saved
