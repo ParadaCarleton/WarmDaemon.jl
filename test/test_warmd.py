@@ -299,6 +299,15 @@ def test_an_image_serves_a_tree_whose_files_its_stamp_names(state: Path, tmp_pat
     assert warmd.find_image(home, tree, ignored=()) == warmd.Image("none", None, BUILD, f"the image was built for another {HASHED[0]}")
 
 
+def test_the_side_lane_runs_on_the_main_lanes_image(state: Path, tmp_path: Path) -> None:
+    tree = make_repo(tmp_path / "tree")
+    folder = install(state, stamp_for(tree))
+    identity = hashlib.sha1(stamp_for(tree).encode()).hexdigest()
+    side = warmd.Home(state / "toy-side")
+    assert side.image == folder
+    assert warmd.find_image(side, tree, ignored=()) == warmd.Image(identity, folder / "sysimage.so", BUILD, "")
+
+
 PROJECT_WITH_REVISE = """[deps]
 JET = "c3a5"
 Revise = "295a"

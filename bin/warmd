@@ -153,6 +153,8 @@ class Home:
                  "daemon_lock": "daemon.lock", "image": "image"}
         if name not in files:
             raise AttributeError(name)
+        if name == "image":  # both lanes of a repository run one image; the image installer writes the main lane's folder
+            return self.root.with_name(self.root.name.removesuffix(LANES["side"])) / "image"
         return self.root / files[name]
 
 
