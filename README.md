@@ -116,7 +116,13 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - The first run precompiles and loads the tree. Its client gets the output.
 - The load fails when the tree's package, a preload package, an extension or the startup code fails. That run exits 79 and names the problem, then the daemon exits.
 - A start that fails before it serves fails the waiting client with exit 79.
-- A client that leaves during a load or a run ends the daemon and its child processes.
+- A client that leaves during a load ends the daemon and its child processes.
+- When a client leaves during a run, the daemon tries to send an `InterruptException` to the job's waiting task.
+- When the job ends, the daemon ends its child processes and releases memory.
+- The daemon accepts the next request after a one-second sample below 0.25 cores of CPU use.
+- The daemon exits if it cannot interrupt the job or complete cleanup and obtain that sample within 120 s.
+- A task that the job started can sleep through that sample and wake during the next request.
+- A lost race between the wait check and the interrupt can end the daemon, as every stop did before.
 - Revise redefines structs, constants and types in the running daemon. A source edit that applies never restarts it.
 - A run fails when Revise cannot apply an edit, or when it leaves an extension failed to load.
 - A revision that fails after it began applying edits leaves definitions half-applied. The next request restarts the daemon cold.

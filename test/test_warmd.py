@@ -1509,6 +1509,9 @@ LIVE_FILES = {
     "fail.jl": 'println("before")\nlength(ARGS) > 0 ? exit(parse(Int, ARGS[1])) : error("asked to fail")\n',
     "modify.jl": 'ENV["WARMD_LEAK"] = "leaked"\ndelete!(ENV, "WARMD_TREE")\nempty!(ARGS)\n',
     "write.jl": 'write("relative_output.txt", "out")\n',
+    "wait.jl": 'run(`sleep 60`; wait = false)\n@async (println("WAITING"); flush(stdout))\nwait(Condition())\n',
+    "orphan.jl": ('task = Threads.@spawn (stop = time() + 5; while time() < stop; GC.safepoint(); end)\n'
+                  '@async (println("WAITING"); flush(stdout))\nwait(task)\n'),
     "check.jl": 'println("ENV-CHECK ", get(ENV, "WARMD_LEAK", "absent"), " ", haskey(ENV, "WARMD_TREE"), " ", get(ENV, "WARMD_FIRST", "absent"))\n',
 }
 
@@ -1701,6 +1704,65 @@ def test_a_live_first_run_loads_the_tree_in_the_daemon_that_took_it(tmp_path: Pa
         after = daemon_pid(state)
     assert done.returncode == 0 and done.stdout.endswith("ARGS 78 args.jl\n"), done.stdout + done.stderr + log
     assert after == pid and log.count("warmd loaded") == 1 and "restarting" not in done.stderr, done.stderr + log
+
+
+def leave_a_running_job(live: tuple[Path, Path], script: str) -> tuple[int, str]:
+    """Start `script` through the client, kill the client once the job prints WAITING, and return the daemon's pid and the log
+    after the daemon says what it does with the job."""
+    state, repo = live
+    pid = daemon_pid(state)
+    earlier = len((state / "loop.log").read_text())  # the log of this daemon holds the events of every earlier test
+    output = state / "cancelling-client.log"
+    with output.open("w") as stream:
+        leaving = subprocess.Popen([str(CLIENT), "run", script], cwd=repo, stdout=stream, stderr=subprocess.STDOUT,
+                                   env={**os.environ, "WARMD_STATE": str(state), "WARMD_WAIT_SECONDS": "900", "OMP_NUM_THREADS": "2"})
+        try:
+            deadline = time.monotonic() + 60
+            while "WAITING" not in (reply := output.read_text(errors="replace")):
+                assert leaving.poll() is None and time.monotonic() < deadline, reply
+                time.sleep(0.05)
+        finally:
+            if leaving.poll() is None:
+                leaving.kill()
+            leaving.wait(timeout=10)
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        log = (state / "loop.log").read_text()[earlier:]
+        if any(outcome in log for outcome in ("the job ended; the daemon stays", "exiting")):
+            break
+        time.sleep(0.2)
+    return pid, (state / "loop.log").read_text()[earlier:][-4000:]
+
+
+@JULIA_TESTS
+@pytest.mark.parametrize("script", ["wait.jl", "orphan.jl"])
+def test_a_client_that_leaves_a_waiting_job_interrupts_it_and_the_daemon_stays(live: tuple[Path, Path], script: str) -> None:
+    """`boxrun stop` ends the client; the job ends with an interrupt and the warm daemon serves the next run."""
+    pid, log = leave_a_running_job(live, script)
+    assert "the client left a running job; interrupting it" in log and "the job ended; the daemon stays" in log, log
+    assert running(pid) and daemon_pid(live[0]) == pid, log
+    after = live_client(live, "run", "args.jl")
+    assert after.returncode == 0 and after.stdout.startswith("ARGS "), after.stdout + after.stderr + log
+    assert daemon_pid(live[0]) == pid
+    if script == "wait.jl":
+        log = (live[0] / "loop.log").read_text()
+        assert re.search(r"ended [1-9]\d* process\(es\) the run left running", log) and not children(pid), log
+
+
+@JULIA_TESTS
+def test_a_cancelled_request_with_failed_cleanup_retires_the_daemon(live: tuple[Path, Path]) -> None:
+    state, repo = live
+    (repo / "arm-cleanup.jl").write_text('import WarmDaemon\n'
+                                        '@eval WarmDaemon release_memory() = isfile("fail-cleanup") && error("injected cleanup failure")\n')
+    armed = live_client(live, "run", "arm-cleanup.jl")
+    assert armed.returncode == 0, armed.stdout + armed.stderr
+    (repo / "fail-cleanup").touch()
+    pid, log = leave_a_running_job(live, "wait.jl")
+    assert "cleanup after the client left failed; exiting: injected cleanup failure" in log, log
+    deadline = time.monotonic() + 10
+    while running(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not running(pid), (state / "loop.log").read_text()[-4000:]
 
 
 @JULIA_TESTS

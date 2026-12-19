@@ -35,6 +35,114 @@ end
     @test occursin("asked to fail", read(path, String))
 end
 
+"""Use one worker until the test releases it or ten seconds pass."""
+function spin_for_interrupt_test(stop::Threads.Atomic{Bool})::Nothing
+    started = time_ns()
+    while !stop[] && time_ns() - started < 10_000_000_000
+        GC.safepoint()
+    end
+    return nothing
+end
+
+@testset "a job that waits takes an interrupt; one that computes does not" begin
+    waiting = Threads.@spawn wait(Condition())
+    @test timedwait(() -> waiting.queue !== nothing, 10) === :ok
+    @test W.interrupt_job!(waiting)
+    @test timedwait(() -> istaskdone(waiting), 10) === :ok
+    @test istaskfailed(waiting) && waiting.result isa InterruptException
+    @test W.interrupt_job!(waiting)  # an ended job needs none
+    @test !W.interrupt_job!(nothing)  # a load has no job
+    if Threads.nthreads() > 1
+        stop = Threads.Atomic{Bool}(false)
+        computing = Threads.@spawn spin_for_interrupt_test(stop)
+        try
+            @test timedwait(() -> istaskstarted(computing), 5) === :ok
+            @test !W.interrupt_job!(computing)
+        finally
+            stop[] = true
+            wait(computing)
+        end
+    end
+end
+
+@testset "interrupts that land as a job wakes leave the scheduler intact" begin
+    # The check of the wait queue and the `schedule` are two steps; a timer that fires between them is the race.
+    for _ in 1:300
+        job = Threads.@spawn begin
+            try
+                sleep(rand() / 100)
+            catch problem
+                problem isa InterruptException || rethrow()
+            end
+            0
+        end
+        sleep(rand() / 100)
+        try
+            W.interrupt_job!(job)
+        catch problem
+            @test occursin("not runnable", sprint(showerror, problem))  # the scheduler refused the second wakeup
+        end
+        @test timedwait(() -> istaskdone(job), 10) === :ok
+        @test fetch(job) == 0
+    end
+end
+
+@testset "a job that its departed client interrupted ends silently with code 130" begin
+    saved, log = W.JOURNAL[], IOBuffer()
+    W.JOURNAL[] = log
+    W.CLIENT_LEFT[] = true
+    try
+        waiting = Threads.@spawn wait(Condition())
+        @test timedwait(() -> waiting.queue !== nothing, 10) === :ok
+        @test W.interrupt_job!(waiting)
+        errors = tempname()
+        code = open(io -> redirect_stderr(() -> W.job_exit_code(waiting), io), errors, "w")
+        @test code == W.INTERRUPTED_CODE == 130
+        @test isempty(read(errors, String))
+        @test occursin("the job ended after its client left: InterruptException", String(take!(log)))
+        @test W.job_exit_code(Threads.@spawn throw(DaemonMode.SystemExit(3))) == 3
+        @test W.job_exit_code(Threads.@spawn error("cleanup failed")) == 1
+        @test occursin("the job ended after its client left: cleanup failed", String(take!(log)))
+    finally
+        W.CLIENT_LEFT[] = false
+        W.JOURNAL[] = saved
+    end
+end
+
+@testset "the daemon is quiet when no task computes, and not while one does" begin
+    @test W.await_quiet(time_ns(); seconds = 30, window = 0.5)
+    if Threads.nthreads() > 1
+        stop = Threads.Atomic{Bool}(false)
+        computing = Threads.@spawn spin_for_interrupt_test(stop)
+        try
+            @test timedwait(() -> istaskstarted(computing), 5) === :ok
+            @test !W.await_quiet(time_ns(); seconds = 1, window = 0.5)
+        finally
+            stop[] = true
+            wait(computing)
+        end
+    end
+    @test W.await_quiet(time_ns(); seconds = 30, window = 0.5)
+end
+
+@testset "a quiet sample needs enough time before the cancellation deadline" begin
+    @test !W.await_quiet(time_ns(); seconds = 0, window = 0.1)
+    @test !W.await_quiet(time_ns(); seconds = 0.05, window = 0.1)
+end
+
+struct FailedClientRead{Problem <: Exception} <: IO
+    problem::Problem
+end
+
+Base.eof(io::FailedClientRead) = throw(io.problem)
+
+@testset "a client disconnect is distinct from another monitor failure" begin
+    @test W.client_disconnected(IOBuffer())
+    @test !W.client_disconnected(IOBuffer("message"))
+    @test W.client_disconnected(FailedClientRead(Base.IOError("reset", Base.UV_ECONNRESET)))
+    @test_throws ErrorException W.client_disconnected(FailedClientRead(ErrorException("monitor failed")))
+end
+
 @testset "the client's environment and arguments leave with the run" begin
     # `run_request` needs a client socket; this checks the restore that wraps every run.
     script_module = Module(:Script)
