@@ -121,6 +121,8 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - When the job ends, the daemon ends its child processes and releases memory.
 - The daemon accepts the next request after a one-second sample below 0.25 cores of CPU use.
 - The daemon exits if it cannot interrupt the job or complete cleanup and obtain that sample within 120 s.
+- A task that the job started can sleep through that sample and wake during the next request.
+- A lost race between the wait check and the interrupt can end the daemon, as every stop did before.
 - Revise redefines structs, constants and types in the running daemon. A source edit that applies never restarts it.
 - A run fails when Revise cannot apply an edit, or when it leaves an extension failed to load.
 - A revision that fails after it began applying edits leaves definitions half-applied. The next request restarts the daemon cold.

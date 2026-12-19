@@ -65,6 +65,28 @@ end
     end
 end
 
+@testset "interrupts that land as a job wakes leave the scheduler intact" begin
+    # The check of the wait queue and the `schedule` are two steps; a timer that fires between them is the race.
+    for _ in 1:300
+        job = Threads.@spawn begin
+            try
+                sleep(rand() / 100)
+            catch problem
+                problem isa InterruptException || rethrow()
+            end
+            0
+        end
+        sleep(rand() / 100)
+        try
+            W.interrupt_job!(job)
+        catch problem
+            @test occursin("not runnable", sprint(showerror, problem))  # the scheduler refused the second wakeup
+        end
+        @test timedwait(() -> istaskdone(job), 10) === :ok
+        @test fetch(job) == 0
+    end
+end
+
 @testset "a job that its departed client interrupted ends silently with code 130" begin
     saved, log = W.JOURNAL[], IOBuffer()
     W.JOURNAL[] = log
