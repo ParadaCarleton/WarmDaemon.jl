@@ -18,7 +18,7 @@ scripts and test files load from the daemon's tree. The first run after a start 
 what it calls; later runs reuse it. A start runs on the system image in STATE/NAME/image (sysimage.so, stamp.toml) when
 its stamp names the tree's files as they are and the daemon's Julia build; README.md says how a repository installs one.
 Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 69 no running daemon; 70 daemon lost; 73 wait timed out; 74 no state directory; 75 the run hung (no output past its stall bound); 76 daemon busy;
-77 the daemon needed a cold restart twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start or to load the tree; 80 a side-lane run found under 8 GiB of memory available.
+77 the daemon needed a cold restart twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start or to load the tree; 80 a side-lane run found under 4 GiB of memory available.
 
 Lanes: `WARMD_LANE=side` sends `run`, `test` and `stop` to the daemon NAME-side, which install.sh starts with a fixed thread count
 (`install.sh BOX REPO SIDE_THREADS`). A job on the side lane reserves exactly that many CPUs (`boxrun start --cpus N`), so it runs
@@ -157,7 +157,7 @@ class Home:
 
 
 LANES = {"main": "", "side": "-side"}
-SIDE_MINIMUM_MEMORY = 8 << 30
+SIDE_MINIMUM_MEMORY = 4 << 30
 
 
 def client_lane() -> str:

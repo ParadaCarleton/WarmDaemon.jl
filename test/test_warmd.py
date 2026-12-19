@@ -576,7 +576,7 @@ def test_a_mac_rejects_side_jobs_before_reading_proc(tmp_path: Path, monkeypatch
     assert stopped.value.code == 64 and "Linux boxes only" in capsys.readouterr().err
 
 
-@pytest.mark.parametrize(("available", "exits"), [(8 << 30, False), ((8 << 30) - 1, True)])
+@pytest.mark.parametrize(("available", "exits"), [(4 << 30, False), ((4 << 30) - 1, True)])
 def test_a_side_lane_run_needs_eight_gib_available(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], available: int, exits: bool) -> None:
     monkeypatch.setattr(warmd, "available_memory", lambda: available)
     if not exits:
@@ -584,7 +584,7 @@ def test_a_side_lane_run_needs_eight_gib_available(monkeypatch: pytest.MonkeyPat
         return
     with pytest.raises(SystemExit) as stopped:
         warmd.require_side_memory("side")
-    assert stopped.value.code == 80 and "8 GiB" in capsys.readouterr().err
+    assert stopped.value.code == 80 and "4 GiB" in capsys.readouterr().err
 
 
 def test_the_default_lane_ignores_available_memory(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -600,7 +600,7 @@ def test_side_dispatch_checks_memory_after_waiting_for_the_daemon(state: Path, t
     monkeypatch.setenv("WARMD_LANE", "side")
     monkeypatch.setenv("OMP_NUM_THREADS", "12")
     monkeypatch.setattr(warmd, "STATE", state)
-    available = 9 << 30
+    available = 5 << 30
     monkeypatch.setattr(warmd, "available_memory", lambda: available)
     wait_for_daemon = warmd.wait_for_daemon
 
@@ -608,7 +608,7 @@ def test_side_dispatch_checks_memory_after_waiting_for_the_daemon(state: Path, t
         """Simulate a drop in available memory during the wait."""
         nonlocal available
         found = wait_for_daemon(home, want_hash, ignored=ignored)
-        available = 7 << 30
+        available = 3 << 30
         return found
 
     monkeypatch.setattr(warmd, "wait_for_daemon", wait)
