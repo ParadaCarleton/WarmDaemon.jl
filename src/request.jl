@@ -3,6 +3,19 @@ const ACK_MARK = "\x1eWARMD-ACK"
 """The first reply line when the daemon exits for a cold restart; the reason follows."""
 const REVISE_MARK = "\x1eWARMD-REVISE"
 
+"""Seconds a client's departure may take to end its job and leave the daemon quiet, before the daemon exits."""
+const INTERRUPT_SECONDS = 120.0
+"""Cores of CPU time per second that a daemon with no job left uses at most (an idle one uses about 0.003)."""
+const QUIET_CORES = 0.25
+"""The exit code of a job that its departed client interrupted: the shell's code for SIGINT."""
+const INTERRUPTED_CODE = 130
+"""Whether the client of the running request left. Set by `watch_client`, cleared at the start of each request."""
+const CLIENT_LEFT = Threads.Atomic{Bool}(false)
+"""When the client left, in `time()` seconds."""
+const LEFT_AT = Ref(0.0)
+"""The task of the running job, or `nothing` outside a job: during a load, or between requests."""
+const JOB = Ref{Union{Task, Nothing}}(nothing)
+
 """A client's request: run a script, or the suite, with the client's environment and arguments."""
 struct Request
     kind::Symbol
@@ -38,6 +51,10 @@ function job_exit_code(job::Task)::Int
         problem isa TaskFailedException || rethrow()
         thrown = DaemonMode.script_exception(job.exception)
         thrown isa DaemonMode.SystemExit && return thrown.code
+        if CLIENT_LEFT[]  # nobody reads the reply, and its stream is closed
+            journal("warmd: the job ended after its client left: ", sprint(showerror, thrown))
+            return INTERRUPTED_CODE
+        end
         Base.invokelatest(Base.display_error, stderr, Base.current_exceptions(job))
         return 1
     end
@@ -73,8 +90,40 @@ function end_leftover_children!(before::Vector{String}; grace::Real = 2)::Int
 end
 
 """
-End the process when the client leaves while `busy`, as during a load or a job: no API stops a running task, and nobody
-reads its output.
+Throw an `InterruptException` into `job` when it waits (on a task, a channel, a timer): the only state of a Julia task that
+takes an exception. A task that computes cannot take one, and scheduling it corrupts the runtime. Return whether the job
+is over or got the exception. Tasks that the job started go on until they end.
+"""
+function interrupt_job!(job::Union{Task, Nothing})::Bool
+    job isa Task || return false
+    istaskdone(job) && return true
+    job.queue === nothing && return false
+    try
+        schedule(job, InterruptException(); error = true)
+        return true
+    catch
+        return false
+    end
+end
+
+"""
+Whether the process stays quiet: each window of `window` seconds up to `deadline` (in `time()` seconds) spends less than
+`cores` CPU seconds per second. Work a job's tasks left behind shows as CPU use here.
+"""
+function await_quiet(deadline::Real; cores::Real = QUIET_CORES, window::Real = 1.0)::Bool
+    while true
+        cpu_before, started = process_cpu_seconds(), time()
+        sleep(window)
+        (process_cpu_seconds() - cpu_before) / (time() - started) < cores && return true
+        time() > deadline && return false
+    end
+end
+
+"""
+Handle the client's departure while `busy`, as during a load or a job. A job that waits gets an `InterruptException`, and
+`run_request` ends it, ends its child processes and waits for the process to go quiet, all within `INTERRUPT_SECONDS`.
+The process exits when the client leaves during a load, when the job computes and takes no exception, or when that time
+runs out: no API stops a running task, and nobody reads its output.
 """
 function watch_client(client::IO, busy::Threads.Atomic{Bool})::Task
     return @async begin
@@ -83,7 +132,19 @@ function watch_client(client::IO, busy::Threads.Atomic{Bool})::Task
         catch
             # DaemonMode closed the connection after the reply.
         end
-        busy[] && (journal("warmd: the client left a running job; exiting"); hard_exit(4))
+        busy[] || return
+        LEFT_AT[] = time()
+        CLIENT_LEFT[] = true
+        if !interrupt_job!(JOB[])
+            journal("warmd: the client left a running job; exiting")
+            hard_exit(4)
+        end
+        journal("warmd: the client left a running job; interrupting it")
+        if timedwait(() -> !busy[], INTERRUPT_SECONDS) !== :ok
+            journal("warmd: the job did not end and leave the daemon quiet in ", INTERRUPT_SECONDS, " s; exiting")
+            hard_exit(4)
+        end
+        journal("warmd: the job ended; the daemon stays")
     end
 end
 
@@ -122,6 +183,7 @@ function run_request(script_module::Module, args::AbstractVector{<:AbstractStrin
     client = stdout
     client isa Base.LibuvStream || error("warmd: stdout is a $(typeof(client)), not the client's socket")
     busy = Threads.Atomic{Bool}(true)
+    CLIENT_LEFT[] = false
     watch_client(client, busy)
     # The load reads the daemon's environment: a client's would set what every later run's packages saw at their start.
     loaded || load_for_first_run()
@@ -139,17 +201,29 @@ function run_request(script_module::Module, args::AbstractVector{<:AbstractStrin
         merge!(ENV, request.environment)
         set_arguments!(script_module, request.args)
         Governor.governed() do
-            job_exit_code(Threads.@spawn :default perform(request, script_module))
+            JOB[] = Threads.@spawn :default perform(request, script_module)
+            job_exit_code(JOB[])
         end
     finally
-        busy[] = false
-        ended = end_leftover_children!(children_before)
-        set_arguments!(script_module, String[])
-        Core.eval(Base, :(PROGRAM_FILE = $program))
-        foreach(key -> delete!(ENV, key), setdiff(keys(ENV), keys(saved)))
-        merge!(ENV, saved)
-        Base.ACTIVE_PROJECT[] == active_project || Base.set_active_project(active_project)
-        release_memory()
+        JOB[] = nothing
+        # A client that stays gets no exit for its own end; one that left keeps the daemon busy until it is clean.
+        CLIENT_LEFT[] || (busy[] = false)
+        try
+            ended = end_leftover_children!(children_before)
+            set_arguments!(script_module, String[])
+            Core.eval(Base, :(PROGRAM_FILE = $program))
+            foreach(key -> delete!(ENV, key), setdiff(keys(ENV), keys(saved)))
+            merge!(ENV, saved)
+            Base.ACTIVE_PROJECT[] == active_project || Base.set_active_project(active_project)
+            release_memory()
+            # Tasks the job started may still run: the daemon serves the next request only once it is quiet.
+            if CLIENT_LEFT[] && !await_quiet(LEFT_AT[] + INTERRUPT_SECONDS)
+                journal("warmd: the job left work running that did not end in ", INTERRUPT_SECONDS, " s; exiting")
+                hard_exit(4)
+            end
+        finally
+            busy[] = false
+        end
     end
     ended > 0 && println(stderr, "warmd: ended ", ended, " process(es) the run left running")
     # The next request retries any extension that failed during this job.

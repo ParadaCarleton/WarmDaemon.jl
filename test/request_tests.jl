@@ -35,6 +35,53 @@ end
     @test occursin("asked to fail", read(path, String))
 end
 
+@testset "a job that waits takes an interrupt; one that computes does not" begin
+    waiting = Threads.@spawn wait(Condition())
+    timedwait(() -> waiting.queue !== nothing, 10) === :ok  # the task reached its wait
+    @test W.interrupt_job!(waiting)
+    @test timedwait(() -> istaskdone(waiting), 10) === :ok
+    @test istaskfailed(waiting) && waiting.result isa InterruptException
+    @test W.interrupt_job!(waiting)  # an ended job needs none
+    @test !W.interrupt_job!(nothing)  # a load has no job
+    stop = Threads.Atomic{Bool}(false)
+    computing = Threads.@spawn (while !stop[]; end)
+    sleep(0.2)
+    @test !W.interrupt_job!(computing)
+    stop[] = true
+    @test fetch(computing) === nothing
+end
+
+@testset "a job that its departed client interrupted ends silently with code 130" begin
+    saved, log = W.JOURNAL[], IOBuffer()
+    W.JOURNAL[] = log
+    W.CLIENT_LEFT[] = true
+    try
+        waiting = Threads.@spawn wait(Condition())
+        timedwait(() -> waiting.queue !== nothing, 10) === :ok
+        @test W.interrupt_job!(waiting)
+        errors = tempname()
+        code = open(io -> redirect_stderr(() -> W.job_exit_code(waiting), io), errors, "w")
+        @test code == W.INTERRUPTED_CODE == 130
+        @test isempty(read(errors, String))
+        @test occursin("the job ended after its client left: InterruptException", String(take!(log)))
+        @test W.job_exit_code(Threads.@spawn throw(DaemonMode.SystemExit(3))) == 3
+    finally
+        W.CLIENT_LEFT[] = false
+        W.JOURNAL[] = saved
+    end
+end
+
+@testset "the daemon is quiet when no task computes, and not while one does" begin
+    @test W.await_quiet(time() + 30; window = 0.5)
+    stop = Threads.Atomic{Bool}(false)
+    computing = [Threads.@spawn (while !stop[]; end) for _ in 1:2]
+    sleep(0.2)
+    @test !W.await_quiet(time() + 1; window = 0.5)
+    stop[] = true
+    foreach(wait, computing)
+    @test W.await_quiet(time() + 30; window = 0.5)
+end
+
 @testset "the client's environment and arguments leave with the run" begin
     # `run_request` needs a client socket; this checks the restore that wraps every run.
     script_module = Module(:Script)

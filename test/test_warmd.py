@@ -1509,6 +1509,8 @@ LIVE_FILES = {
     "fail.jl": 'println("before")\nlength(ARGS) > 0 ? exit(parse(Int, ARGS[1])) : error("asked to fail")\n',
     "modify.jl": 'ENV["WARMD_LEAK"] = "leaked"\ndelete!(ENV, "WARMD_TREE")\nempty!(ARGS)\n',
     "write.jl": 'write("relative_output.txt", "out")\n',
+    "wait.jl": 'println("WAITING")\nflush(stdout)\nwait(Condition())\n',
+    "orphan.jl": 'task = Threads.@spawn (stop = time() + 5; while time() < stop; end)\nprintln("WAITING")\nflush(stdout)\nwait(task)\n',
     "check.jl": 'println("ENV-CHECK ", get(ENV, "WARMD_LEAK", "absent"), " ", haskey(ENV, "WARMD_TREE"), " ", get(ENV, "WARMD_FIRST", "absent"))\n',
 }
 
@@ -1701,6 +1703,40 @@ def test_a_live_first_run_loads_the_tree_in_the_daemon_that_took_it(tmp_path: Pa
         after = daemon_pid(state)
     assert done.returncode == 0 and done.stdout.endswith("ARGS 78 args.jl\n"), done.stdout + done.stderr + log
     assert after == pid and log.count("warmd loaded") == 1 and "restarting" not in done.stderr, done.stderr + log
+
+
+def leave_a_running_job(live: tuple[Path, Path], script: str) -> tuple[int, str]:
+    """Start `script` through the client, kill the client once the job prints WAITING, and return the daemon's pid and the log
+    after the daemon says what it does with the job."""
+    state, repo = live
+    pid = daemon_pid(state)
+    leaving = subprocess.Popen([str(CLIENT), "run", script], cwd=repo, stdout=subprocess.PIPE, text=True,
+                               env={**os.environ, "WARMD_STATE": str(state), "WARMD_WAIT_SECONDS": "900", "OMP_NUM_THREADS": "2"})
+    assert leaving.stdout is not None
+    for line in leaving.stdout:
+        if "WAITING" in line:
+            break
+    leaving.kill()
+    leaving.wait()
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        log = (state / "loop.log").read_text()
+        if "the job ended; the daemon stays" in log or "exiting" in log.rsplit("the client left a running job", 1)[-1]:
+            break
+        time.sleep(0.2)
+    return pid, (state / "loop.log").read_text()[-4000:]
+
+
+@JULIA_TESTS
+@pytest.mark.parametrize("script", ["wait.jl", "orphan.jl"])
+def test_a_client_that_leaves_a_waiting_job_interrupts_it_and_the_daemon_stays(live: tuple[Path, Path], script: str) -> None:
+    """`boxrun stop` ends the client; the job ends with an interrupt and the warm daemon serves the next run."""
+    pid, log = leave_a_running_job(live, script)
+    assert "the client left a running job; interrupting it" in log and "the job ended; the daemon stays" in log, log
+    assert running(pid) and daemon_pid(live[0]) == pid, log
+    after = live_client(live, "run", "args.jl")
+    assert after.returncode == 0 and after.stdout.startswith("ARGS "), after.stdout + after.stderr + log
+    assert daemon_pid(live[0]) == pid
 
 
 @JULIA_TESTS
