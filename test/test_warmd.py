@@ -1509,8 +1509,9 @@ LIVE_FILES = {
     "fail.jl": 'println("before")\nlength(ARGS) > 0 ? exit(parse(Int, ARGS[1])) : error("asked to fail")\n',
     "modify.jl": 'ENV["WARMD_LEAK"] = "leaked"\ndelete!(ENV, "WARMD_TREE")\nempty!(ARGS)\n',
     "write.jl": 'write("relative_output.txt", "out")\n',
-    "wait.jl": 'run(`sleep 60`; wait = false)\nprintln("WAITING")\nflush(stdout)\nwait(Condition())\n',
-    "orphan.jl": 'task = Threads.@spawn (stop = time() + 5; while time() < stop; end)\nprintln("WAITING")\nflush(stdout)\nwait(task)\n',
+    "wait.jl": 'run(`sleep 60`; wait = false)\n@async (println("WAITING"); flush(stdout))\nwait(Condition())\n',
+    "orphan.jl": ('task = Threads.@spawn (stop = time() + 5; while time() < stop; GC.safepoint(); end)\n'
+                  '@async (println("WAITING"); flush(stdout))\nwait(task)\n'),
     "check.jl": 'println("ENV-CHECK ", get(ENV, "WARMD_LEAK", "absent"), " ", haskey(ENV, "WARMD_TREE"), " ", get(ENV, "WARMD_FIRST", "absent"))\n',
 }
 
@@ -1710,14 +1711,19 @@ def leave_a_running_job(live: tuple[Path, Path], script: str) -> tuple[int, str]
     after the daemon says what it does with the job."""
     state, repo = live
     pid = daemon_pid(state)
-    leaving = subprocess.Popen([str(CLIENT), "run", script], cwd=repo, stdout=subprocess.PIPE, text=True,
-                               env={**os.environ, "WARMD_STATE": str(state), "WARMD_WAIT_SECONDS": "900", "OMP_NUM_THREADS": "2"})
-    assert leaving.stdout is not None
-    for line in leaving.stdout:
-        if "WAITING" in line:
-            break
-    leaving.kill()
-    leaving.wait()
+    output = state / "cancelling-client.log"
+    with output.open("w") as stream:
+        leaving = subprocess.Popen([str(CLIENT), "run", script], cwd=repo, stdout=stream, stderr=subprocess.STDOUT,
+                                   env={**os.environ, "WARMD_STATE": str(state), "WARMD_WAIT_SECONDS": "900", "OMP_NUM_THREADS": "2"})
+        try:
+            deadline = time.monotonic() + 60
+            while "WAITING" not in (reply := output.read_text(errors="replace")):
+                assert leaving.poll() is None and time.monotonic() < deadline, reply
+                time.sleep(0.05)
+        finally:
+            if leaving.poll() is None:
+                leaving.kill()
+            leaving.wait(timeout=10)
     deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
         log = (state / "loop.log").read_text()
@@ -1733,12 +1739,13 @@ def test_a_client_that_leaves_a_waiting_job_interrupts_it_and_the_daemon_stays(l
     """`boxrun stop` ends the client; the job ends with an interrupt and the warm daemon serves the next run."""
     pid, log = leave_a_running_job(live, script)
     assert "the client left a running job; interrupting it" in log and "the job ended; the daemon stays" in log, log
-    if script == "wait.jl":
-        assert re.search(r"ended [1-9]\d* process\(es\) the run left running", log) and not children(pid), log
     assert running(pid) and daemon_pid(live[0]) == pid, log
     after = live_client(live, "run", "args.jl")
     assert after.returncode == 0 and after.stdout.startswith("ARGS "), after.stdout + after.stderr + log
     assert daemon_pid(live[0]) == pid
+    if script == "wait.jl":
+        log = (live[0] / "loop.log").read_text()
+        assert re.search(r"ended [1-9]\d* process\(es\) the run left running", log) and not children(pid), log
 
 
 @JULIA_TESTS
