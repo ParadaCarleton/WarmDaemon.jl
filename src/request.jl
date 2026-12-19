@@ -90,9 +90,8 @@ function end_leftover_children!(before::Vector{String}; grace::Real = 2)::Int
 end
 
 """
-Throw an `InterruptException` into `job` when it waits (on a task, a channel, a timer): the only state of a Julia task that
-takes an exception. A task that computes cannot take one, and scheduling it corrupts the runtime. Return whether the job
-is over or got the exception. Tasks that the job started go on until they end.
+Try to send `InterruptException` to a job with a nonempty queue field.
+Return true if the job is done or the scheduler accepted the exception.
 """
 function interrupt_job!(job::Union{Task, Nothing})::Bool
     job isa Task || return false
@@ -130,10 +129,9 @@ function client_disconnected(client::IO)::Bool
 end
 
 """
-Handle the client's departure while `busy`, as during a load or a job. A job that waits gets an `InterruptException`, and
-`run_request` ends it, ends its child processes and waits for the process to go quiet, all within `INTERRUPT_SECONDS`.
-The process exits when the client leaves during a load, when the job computes and takes no exception, or when that time
-runs out: no API stops a running task, and nobody reads its output.
+Wait for the client to disconnect.
+If the request is busy, try to interrupt its job and wait up to `INTERRUPT_SECONDS` for cleanup.
+Exit the daemon if the interrupt fails or cleanup takes too long.
 """
 function watch_client(client::IO, busy::Threads.Atomic{Bool})::Task
     return @async begin
