@@ -108,6 +108,19 @@ end
     @test !W.await_quiet(time_ns(); seconds = 0.05, window = 0.1)
 end
 
+struct FailedClientRead{Problem <: Exception} <: IO
+    problem::Problem
+end
+
+Base.eof(io::FailedClientRead) = throw(io.problem)
+
+@testset "a client disconnect is distinct from another monitor failure" begin
+    @test W.client_disconnected(IOBuffer())
+    @test !W.client_disconnected(IOBuffer("message"))
+    @test W.client_disconnected(FailedClientRead(Base.IOError("reset", Base.UV_ECONNRESET)))
+    @test_throws ErrorException W.client_disconnected(FailedClientRead(ErrorException("monitor failed")))
+end
+
 @testset "the client's environment and arguments leave with the run" begin
     # `run_request` needs a client socket; this checks the restore that wraps every run.
     script_module = Module(:Script)

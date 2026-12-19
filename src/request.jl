@@ -98,12 +98,8 @@ function interrupt_job!(job::Union{Task, Nothing})::Bool
     job isa Task || return false
     istaskdone(job) && return true
     job.queue === nothing && return false
-    try
-        schedule(job, InterruptException(); error = true)
-        return true
-    catch
-        return false
-    end
+    schedule(job, InterruptException(); error = true)
+    return true
 end
 
 """
@@ -122,6 +118,17 @@ function await_quiet(since::Integer; seconds::Real = INTERRUPT_SECONDS, cores::R
     end
 end
 
+"""Check for client EOF or a connection reset. Propagate other read failures."""
+function client_disconnected(client::IO)::Bool
+    try
+        return eof(client)
+    catch problem
+        problem isa EOFError && return true
+        problem isa Base.IOError && problem.code == Base.UV_ECONNRESET && return true
+        rethrow()
+    end
+end
+
 """
 Handle the client's departure while `busy`, as during a load or a job. A job that waits gets an `InterruptException`, and
 `run_request` ends it, ends its child processes and waits for the process to go quiet, all within `INTERRUPT_SECONDS`.
@@ -130,15 +137,23 @@ runs out: no API stops a running task, and nobody reads its output.
 """
 function watch_client(client::IO, busy::Threads.Atomic{Bool})::Task
     return @async begin
-        try
-            eof(client)
-        catch
-            # DaemonMode closed the connection after the reply.
+        disconnected = try
+            client_disconnected(client)
+        catch problem
+            busy[] || return
+            journal("warmd: the client monitor failed; exiting: ", sprint(showerror, problem))
+            hard_exit(4)
         end
-        busy[] || return
+        disconnected && busy[] || return
         LEFT_AT[] = time_ns()
         CLIENT_LEFT[] = true
-        if !interrupt_job!(JOB[])
+        interrupted = try
+            interrupt_job!(JOB[])
+        catch problem
+            journal("warmd: could not interrupt the job; exiting: ", sprint(showerror, problem))
+            hard_exit(4)
+        end
+        if !interrupted
             journal("warmd: the client left a running job; exiting")
             hard_exit(4)
         end
