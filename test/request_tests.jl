@@ -35,20 +35,34 @@ end
     @test occursin("asked to fail", read(path, String))
 end
 
+"""Use one worker until the test releases it or ten seconds pass."""
+function spin_for_interrupt_test(stop::Threads.Atomic{Bool})::Nothing
+    started = time_ns()
+    while !stop[] && time_ns() - started < 10_000_000_000
+        GC.safepoint()
+    end
+    return nothing
+end
+
 @testset "a job that waits takes an interrupt; one that computes does not" begin
     waiting = Threads.@spawn wait(Condition())
-    timedwait(() -> waiting.queue !== nothing, 10) === :ok  # the task reached its wait
+    @test timedwait(() -> waiting.queue !== nothing, 10) === :ok
     @test W.interrupt_job!(waiting)
     @test timedwait(() -> istaskdone(waiting), 10) === :ok
     @test istaskfailed(waiting) && waiting.result isa InterruptException
     @test W.interrupt_job!(waiting)  # an ended job needs none
     @test !W.interrupt_job!(nothing)  # a load has no job
-    stop = Threads.Atomic{Bool}(false)
-    computing = Threads.@spawn (while !stop[]; end)
-    sleep(0.2)
-    @test !W.interrupt_job!(computing)
-    stop[] = true
-    @test fetch(computing) === nothing
+    if Threads.nthreads() > 1
+        stop = Threads.Atomic{Bool}(false)
+        computing = Threads.@spawn spin_for_interrupt_test(stop)
+        try
+            @test timedwait(() -> istaskstarted(computing), 5) === :ok
+            @test !W.interrupt_job!(computing)
+        finally
+            stop[] = true
+            wait(computing)
+        end
+    end
 end
 
 @testset "a job that its departed client interrupted ends silently with code 130" begin
@@ -57,7 +71,7 @@ end
     W.CLIENT_LEFT[] = true
     try
         waiting = Threads.@spawn wait(Condition())
-        timedwait(() -> waiting.queue !== nothing, 10) === :ok
+        @test timedwait(() -> waiting.queue !== nothing, 10) === :ok
         @test W.interrupt_job!(waiting)
         errors = tempname()
         code = open(io -> redirect_stderr(() -> W.job_exit_code(waiting), io), errors, "w")
@@ -75,12 +89,17 @@ end
 
 @testset "the daemon is quiet when no task computes, and not while one does" begin
     @test W.await_quiet(time_ns(); seconds = 30, window = 0.5)
-    stop = Threads.Atomic{Bool}(false)
-    computing = [Threads.@spawn (while !stop[]; end) for _ in 1:2]
-    sleep(0.2)
-    @test !W.await_quiet(time_ns(); seconds = 1, window = 0.5)
-    stop[] = true
-    foreach(wait, computing)
+    if Threads.nthreads() > 1
+        stop = Threads.Atomic{Bool}(false)
+        computing = Threads.@spawn spin_for_interrupt_test(stop)
+        try
+            @test timedwait(() -> istaskstarted(computing), 5) === :ok
+            @test !W.await_quiet(time_ns(); seconds = 1, window = 0.5)
+        finally
+            stop[] = true
+            wait(computing)
+        end
+    end
     @test W.await_quiet(time_ns(); seconds = 30, window = 0.5)
 end
 
