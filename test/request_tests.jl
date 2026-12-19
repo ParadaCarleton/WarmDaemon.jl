@@ -72,14 +72,19 @@ end
 end
 
 @testset "the daemon is quiet when no task computes, and not while one does" begin
-    @test W.await_quiet(time() + 30; window = 0.5)
+    @test W.await_quiet(time_ns(); seconds = 30, window = 0.5)
     stop = Threads.Atomic{Bool}(false)
     computing = [Threads.@spawn (while !stop[]; end) for _ in 1:2]
     sleep(0.2)
-    @test !W.await_quiet(time() + 1; window = 0.5)
+    @test !W.await_quiet(time_ns(); seconds = 1, window = 0.5)
     stop[] = true
     foreach(wait, computing)
-    @test W.await_quiet(time() + 30; window = 0.5)
+    @test W.await_quiet(time_ns(); seconds = 30, window = 0.5)
+end
+
+@testset "a quiet sample needs enough time before the cancellation deadline" begin
+    @test !W.await_quiet(time_ns(); seconds = 0, window = 0.1)
+    @test !W.await_quiet(time_ns(); seconds = 0.05, window = 0.1)
 end
 
 @testset "the client's environment and arguments leave with the run" begin

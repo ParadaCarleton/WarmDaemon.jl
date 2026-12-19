@@ -11,8 +11,8 @@ const QUIET_CORES = 0.25
 const INTERRUPTED_CODE = 130
 """Whether the client of the running request left. Set by `watch_client`, cleared at the start of each request."""
 const CLIENT_LEFT = Threads.Atomic{Bool}(false)
-"""When the client left, in `time()` seconds."""
-const LEFT_AT = Ref(0.0)
+"""When the client left, from the monotonic clock."""
+const LEFT_AT = Ref(UInt64(0))
 """The task of the running job, or `nothing` outside a job: during a load, or between requests."""
 const JOB = Ref{Union{Task, Nothing}}(nothing)
 
@@ -107,15 +107,18 @@ function interrupt_job!(job::Union{Task, Nothing})::Bool
 end
 
 """
-Whether the process stays quiet: each window of `window` seconds up to `deadline` (in `time()` seconds) spends less than
-`cores` CPU seconds per second. Work a job's tasks left behind shows as CPU use here.
+Check for one window below `cores` CPU seconds per second.
+Require the entire window to fit within `seconds` of the monotonic start time.
 """
-function await_quiet(deadline::Real; cores::Real = QUIET_CORES, window::Real = 1.0)::Bool
+function await_quiet(since::Integer; seconds::Real = INTERRUPT_SECONDS, cores::Real = QUIET_CORES, window::Real = 1.0)::Bool
     while true
-        cpu_before, started = process_cpu_seconds(), time()
+        started = time_ns()
+        (started - since) / 1e9 + window < seconds || return false
+        cpu_before = process_cpu_seconds()
         sleep(window)
-        (process_cpu_seconds() - cpu_before) / (time() - started) < cores && return true
-        time() > deadline && return false
+        finished = time_ns()
+        (finished - since) / 1e9 < seconds || return false
+        (process_cpu_seconds() - cpu_before) / ((finished - started) / 1e9) < cores && return true
     end
 end
 
@@ -133,7 +136,7 @@ function watch_client(client::IO, busy::Threads.Atomic{Bool})::Task
             # DaemonMode closed the connection after the reply.
         end
         busy[] || return
-        LEFT_AT[] = time()
+        LEFT_AT[] = time_ns()
         CLIENT_LEFT[] = true
         if !interrupt_job!(JOB[])
             journal("warmd: the client left a running job; exiting")
@@ -217,7 +220,7 @@ function run_request(script_module::Module, args::AbstractVector{<:AbstractStrin
             Base.ACTIVE_PROJECT[] == active_project || Base.set_active_project(active_project)
             release_memory()
             # Tasks the job started may still run: the daemon serves the next request only once it is quiet.
-            if CLIENT_LEFT[] && !await_quiet(LEFT_AT[] + INTERRUPT_SECONDS)
+            if CLIENT_LEFT[] && !await_quiet(LEFT_AT[])
                 journal("warmd: the job left work running that did not end in ", INTERRUPT_SECONDS, " s; exiting")
                 hard_exit(4)
             end
