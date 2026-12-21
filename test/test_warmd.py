@@ -1703,7 +1703,10 @@ def test_a_live_first_run_loads_the_tree_in_the_daemon_that_took_it(tmp_path: Pa
         done = live_client((state, repo), "run", "args.jl", "x")
         log = (state / "loop.log").read_text()
         after = daemon_pid(state)
-    assert done.returncode == 0 and done.stdout.endswith("ARGS 78 args.jl\n"), done.stdout + done.stderr + log
+    stdout_lines = done.stdout.splitlines()
+    assert done.returncode == 0 and "ARGS 78 args.jl" in stdout_lines, done.stdout + done.stderr + log
+    report = stdout_lines[stdout_lines.index("ARGS 78 args.jl") + 1:]
+    assert report and report[0].startswith("WARMD-USE wall "), done.stdout
     assert after == pid and log.count("warmd loaded") == 1 and "restarting" not in done.stderr, done.stderr + log
 
 
