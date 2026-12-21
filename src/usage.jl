@@ -1,6 +1,7 @@
 """
 Report how each `warmd run` used the box, so that no script has to measure it.
-A slow sampling profiler (`DELAY`) splits the default threads' time into idle, collector, CUDA and work.
+A slow sampling profiler (`DELAY`) splits the default threads' time into idle, collector, CUDA and work, by file and
+function (`steps.jl`). A second sampler (`task_samples.jl`) reads the stacks of the tasks that wait.
 Julia threads without a task spin, so the box's CPU use counts them as busy; this report counts them as idle.
 Exact counters give the collector's seconds, the wait for threads to stop, compile seconds and allocated bytes.
 """
@@ -8,6 +9,8 @@ module Usage
 
 using Base.StackTraces: StackFrame
 using Profile: Profile
+using TOML: TOML
+using Random: shuffle!
 
 using ..WarmDaemon: JOURNAL, journal
 
@@ -80,13 +83,70 @@ const STOPPED = (:jl_safepoint_wait_gc, :ijl_safepoint_wait_gc)
 """`number` with one decimal."""
 tenths(number::Real)::String = string(round(float(number); digits = 1))
 
-"""Whether `frame` is Julia code below the directory `tree`."""
-function in_tree(frame::StackFrame, tree::AbstractString)::Bool
-    frame.from_c && return false
+"""A directory, or one file, of the code of the project that runs, and the prefix of its files' names in the report."""
+struct Source
+    path::String
+    prefix::String
+end
+
+"""The code of the project that runs."""
+const Sources = Vector{Source}
+
+"""`path` as given and with its links resolved, as frames can name it either way."""
+spellings(path::AbstractString)::Vector{String} = unique!([abspath(path), ispath(path) ? realpath(path) : abspath(path)])
+
+"""Whether `path` is `directory` or lies below it."""
+below(path::AbstractString, directory::AbstractString)::Bool =
+    path == directory || startswith(path, endswith(directory, '/') ? directory : directory * '/')
+
+"""
+The directories of the packages that the project at `project` takes by path: those in its manifest, and its own when it
+is a package. A project without a manifest, or with a broken one, gives none.
+"""
+function path_packages(project::AbstractString)::Vector{String}
+    isfile(project) || return String[]
+    found = String[]
+    try
+        haskey(TOML.parsefile(project), "uuid") && push!(found, dirname(abspath(project)))
+        manifest = Base.project_file_manifest_path(project)
+        (isnothing(manifest) || !isfile(manifest)) && return found
+        for entries in values(get(TOML.parsefile(manifest), "deps", Dict{String, Any}())), entry in entries
+            haskey(entry, "path") && push!(found, abspath(dirname(manifest), entry["path"]))
+        end
+    catch problem
+        problem isa Union{Base.TOML.ParserError, SystemError} || rethrow()
+        journal("warmd: cannot read the project's packages: ", Base.invokelatest(sprint, showerror, problem))
+    end
+    return found
+end
+
+"""
+The code of a run: the directory `tree`, the packages that `project` takes by path from elsewhere, and `script` when
+it lies outside `tree`. Julia's own depots and this package do not count, unless they are in `tree`.
+"""
+function sources(tree::AbstractString, project::Union{Nothing, AbstractString}, script::Union{Nothing, AbstractString})::Sources
+    roots = spellings(tree)
+    found = [Source(path, "") for path in roots]
+    outside(path::AbstractString)::Bool = !any(root -> below(path, root), roots)
+    skipped = [Base.DEPOT_PATH; dirname(@__DIR__)]
+    packages = isnothing(project) ? String[] : path_packages(project)
+    for package in packages, path in spellings(package)
+        outside(path) && !any(directory -> below(path, directory), skipped) && push!(found, Source(path, basename(path) * "/"))
+    end
+    isnothing(script) || foreach(path -> outside(path) && push!(found, Source(path, basename(path))), spellings(script))
+    return found
+end
+
+"""The name in the report of the file of `frame` when it is Julia code of `own`, else `nothing`."""
+function own_file(frame::StackFrame, own::Sources)::Union{Nothing, String}
+    frame.from_c && return nothing
     file = string(frame.file)
-    length_in_bytes = ncodeunits(tree)
-    return startswith(file, tree) && ncodeunits(file) > length_in_bytes &&
-           (endswith(tree, '/') || codeunit(file, length_in_bytes + 1) == UInt8('/'))
+    for source in own
+        below(file, source.path) || continue
+        file == source.path && return isempty(source.prefix) ? nothing : source.prefix
+        return source.prefix * relpath(file, source.path)
+    end
+    return nothing
 end
 
 """Whether `frame` is Julia code of CUDA.jl."""
@@ -96,14 +156,12 @@ in_cuda(frame::StackFrame)::Bool = !frame.from_c && occursin(r"[/\\]CUDA(Core|)[
 The state of a thread whose stack is `frames`, innermost first, with the source file of its work, or `nothing`.
 A task that waits runs the scheduler on top of its own stack, so read the frames above the tree's innermost one first.
 """
-function thread_state(frames::Frames, asleep::Bool, tree::AbstractString)::@NamedTuple{state::Symbol, file::Union{Nothing, String}} where {Frames}
+function thread_state(frames::Frames, asleep::Bool, own::Sources)::@NamedTuple{state::Symbol, file::Union{Nothing, String}} where {Frames}
     asleep && return (; state = :idle, file = nothing)
     idle, cuda, owner = false, false, nothing
     for frame in frames
-        if in_tree(frame, tree)
-            owner = frame
-            break
-        end
+        owner = own_file(frame, own)
+        isnothing(owner) || break
         frame.func in STOPPED && return (; state = :collector, file = nothing)
         idle |= frame.func in SCHEDULER
         cuda |= in_cuda(frame)
@@ -111,24 +169,53 @@ function thread_state(frames::Frames, asleep::Bool, tree::AbstractString)::@Name
     idle && return (; state = :idle, file = nothing)
     cuda && return (; state = :cuda, file = nothing)
     isnothing(owner) && return (; state = :other, file = nothing)
-    return (; state = :work, file = relpath(string(owner.file), tree))
+    return (; state = :work, file = owner)
 end
 
-"""The samples of the default threads in each state, and of the working ones by source file. `data` and `lookup` come from `Profile.retrieve`."""
-function thread_counts(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, tree::AbstractString)::NamedTuple
+include("steps.jl")
+include("task_samples.jl")
+
+"""
+The samples of the default threads in each state, of the working ones by source file, and each tick of the sampler.
+`data` and `lookup` come from `Profile.retrieve`. A tick ends when a thread comes a second time.
+"""
+function thread_counts(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, own::Sources)::NamedTuple
     states, files, first_word = Dict{Symbol, Int}(), Dict{String, Int}(), firstindex(data)
     pool = Threads.threadpooltids(:default)
+    ticks, seen, stacks, busy, last_end = ThreadTick[], Set{Int}(), Stack[], 0, 0
+    parked = Dict{UInt, BlockedTask}()
+    function close_tick!()::Nothing
+        isempty(seen) || push!(ticks, ThreadTick(last_end, busy, copy(stacks), copy(parked)))
+        empty!(parked)
+        empty!(seen)
+        empty!(stacks)
+        busy = 0
+        return nothing
+    end
     for index in eachindex(data)
         Profile.is_block_end(data, index) || continue
         words = view(data, first_word:(index - Profile.nmeta - 2))
         first_word = index + 1
-        Int(data[index - Profile.META_OFFSET_THREADID]) in pool || continue
-        frames = Iterators.flatten(get(lookup, word, ()) for word in words)
-        (; state, file) = thread_state(frames, data[index - Profile.META_OFFSET_SLEEPSTATE] == 2, tree)
+        thread = Int(data[index - Profile.META_OFFSET_THREADID])
+        thread in seen && close_tick!()
+        push!(seen, thread)
+        last_end = index
+        thread in pool || continue
+        frames = collect(StackFrame, Iterators.flatten(get(lookup, word, ()) for word in words))
+        (; state, file) = thread_state(frames, data[index - Profile.META_OFFSET_SLEEPSTATE] == 2, own)
         states[state] = get(states, state, 0) + 1
         isnothing(file) || (files[file] = get(files, file, 0) + 1)
+        if state === :idle
+            functions = own_functions(frames, own)
+            id = UInt(data[index - Profile.META_OFFSET_TASKID])
+            isempty(functions) || (parked[id] = BlockedTask(wait_kind(frames, own), functions))
+            continue
+        end
+        busy += 1
+        push!(stacks, own_functions(frames, own))
     end
-    return (; states, files)
+    close_tick!()
+    return (; states, files, ticks)
 end
 
 """Lines that give the mean number of the `threads` default threads in each state, and the files with the most work."""
@@ -148,16 +235,21 @@ end
 
 """The mean of `nvidia-smi`'s GPU readings in `text`, one percentage per line, as a line of the report, or `nothing` without readings."""
 function gpu_line(text::AbstractString)::Union{Nothing, String}
-    total, samples = 0, 0
+    total, samples, idle, stretch, longest = 0, 0, 0, 0, 0
     for line in eachsplit(text, '\n')
         reading = tryparse(Int, line)
         isnothing(reading) && continue
         0 <= reading <= 100 || continue
         total += reading
         samples += 1
+        stretch = reading == 0 ? stretch + 1 : 0
+        idle += reading == 0
+        longest = max(longest, stretch)
     end
     samples == 0 && return nothing
-    return "GPU: mean box-wide device utilization $(round(Int, total / samples))% ($samples device samples)"
+    line = "GPU: mean box-wide device utilization $(round(Int, total / samples))% ($samples device samples)"
+    idle == 0 && return line
+    return "$line, idle in $idle of them, the longest stretch $longest s"
 end
 
 """
@@ -198,26 +290,40 @@ function counters()::NamedTuple
     return (; clock = wall_ns, collector, compile_ns)
 end
 
+"""The lines about functions, serial steps and waiting tasks. `samples` is the reason when the tasks have no samples."""
+function step_lines(ticks::Vector{ThreadTick}, samples::Union{TaskSamples, String}, own::Sources, threads::Integer)::Vector{String}
+    isempty(ticks) && return String[]
+    cache = Dict{UInt, Vector{StackFrame}}()
+    lookup!(word::UInt)::Vector{StackFrame} = get!(() -> Base.StackTraces.lookup(Ptr{Cvoid}(word)), cache, word)
+    tasks = samples isa TaskSamples ? task_ticks(samples, ticks, own, lookup!) : TaskTick[]
+    lines = [function_line(ticks); serial_lines(moments(ticks, tasks), threads); waiting_line(tasks); queued_line(ticks, tasks, threads)]
+    samples isa String && push!(lines, "waiting tasks: not sampled, $samples")
+    return String[line for line in lines if !isnothing(line)]
+end
+
 """
 Start the slow sampler. Return a function that stops it, restores the profiler settings and returns the report's thread lines.
 A script that reached the profiler anyway keeps its own samples, and the lines say so.
 """
-function start_samples(tree::AbstractString)::Function
+function start_samples(own::Sources)::Function
     previous_words, previous_delay = Profile.init()
     Profile.init(; n = BUFFER_WORDS, delay = DELAY)
     sample_words, sample_delay = Profile.init()
     Profile.clear()
     Profile.start_timer()
+    finish_tasks = start_task_samples()
     function finish()::Vector{String}
+        task_samples = finish_tasks()
         full = Profile.is_buffer_full()  # Julia stops the timer when the buffer fills
         current_words, current_delay = Profile.init()
-        own = current_words == sample_words && current_delay == sample_delay && (full || Profile.is_running())
+        ours = current_words == sample_words && current_delay == sample_delay && (full || Profile.is_running())
         Profile.stop_timer()
         lines = full ? ["threads: the sample buffer filled, so the samples miss the end of the run"] : String[]
-        if own
+        if ours
             data, lookup = Profile.retrieve()
-            (; states, files) = thread_counts(data, lookup, tree)
+            (; states, files, ticks) = thread_counts(data, lookup, own)
             append!(lines, thread_lines(states, files, Threads.nthreads(:default)))
+            append!(lines, step_lines(ticks, task_samples, own, Threads.nthreads(:default)))
             Profile.clear()
         else
             lines = ["threads: not sampled, since the script used the profiler"]
@@ -229,21 +335,27 @@ function start_samples(tree::AbstractString)::Function
 end
 
 """
-    reported(work, output, tree; sample)
+    reported(work, output, own; sample)
 
 Return `work()`, and write its usage report to `output` when it ends, also when it throws.
 Pass `sample = false` for a script that runs `Profile` itself (`uses_profiler`): the profiler stays the script's, and the report has no thread lines.
 """
-function reported(work::F, output::IO, tree::AbstractString; sample::Bool)::Any where {F}
+function reported(work::F, output::IO, own::Sources; sample::Bool)::Any where {F}
     gpu_log = tempname()
-    finish_samples = sample ? start_samples(tree) : () -> ["threads: not sampled, since the script uses the profiler"]
+    finish_samples = sample ? start_samples(own) : () -> ["threads: not sampled, since the script uses the profiler"]
     Base.cumulative_compile_timing(true)
     meter, before = start_gpu_meter(gpu_log), counters()
     try
         return work()
     finally
         after = counters()
-        thread_report = finish_samples()
+        thread_report = try
+            finish_samples()
+        catch problem
+            problem isa InterruptException && rethrow()
+            journal("warmd: the usage report failed: ", Base.invokelatest(sprint, showerror, problem, catch_backtrace()))
+            ["threads: the report failed; read the daemon log"]
+        end
         Base.cumulative_compile_timing(false)
         isnothing(meter) || (kill(meter); wait(meter))
         lines = [counter_line(before, after)]

@@ -69,7 +69,8 @@ function perform(request::Request, script_module::Module)::Int
     script = joinpath(SETTINGS[].tree, request.script)
     Core.eval(Base, :(PROGRAM_FILE = $script))
     Usage.with_report(Usage.REPORT_PATH[]::String) do report
-        Usage.reported(() -> Base.include(script_module, script), report, SETTINGS[].tree; sample = Usage.samples_threads(script))
+        own = Usage.sources(SETTINGS[].tree, Base.active_project(), script)
+        Usage.reported(() -> Base.include(script_module, script), report, own; sample = Usage.samples_threads(script))
     end
     return 0
 end
