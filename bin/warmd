@@ -667,18 +667,19 @@ def usable_cpus() -> int | None:
     return os.cpu_count()
 
 
-def memory_budget() -> int:
-    """Bytes of the tightest memory limit: RAM, or memory.high or memory.max of this cgroup and its parents (Linux)."""
+def memory_budget(membership: Path = Path("/proc/self/cgroup"), mount: Path = Path("/sys/fs/cgroup")) -> int:
+    """Bytes of the tightest hard memory limit: RAM, or memory.max of this cgroup and its parents (Linux).
+    Leave out memory.high: a memory watchdog lowers it for seconds, and Julia keeps the heap size it starts with.
+    The governor reads memory.high throughout each job (`free_bytes`)."""
     budget = total_memory()
     if sys.platform == "darwin":
         return budget
-    entry = next((line[3:] for line in Path("/proc/self/cgroup").read_text().splitlines() if line.startswith("0::")), None)
-    root = Path("/sys/fs/cgroup")
-    cgroup = root / entry.strip().lstrip("/") if entry else root
-    while cgroup != root and cgroup.is_relative_to(root):
-        for limit in (cgroup / "memory.high", cgroup / "memory.max"):
-            if limit.is_file() and (text := limit.read_text().strip()) != "max":
-                budget = min(budget, int(text))
+    entry = next((line[3:] for line in membership.read_text().splitlines() if line.startswith("0::")), None)
+    cgroup = mount / entry.strip().lstrip("/") if entry else mount
+    while cgroup != mount and cgroup.is_relative_to(mount):
+        limit = cgroup / "memory.max"
+        if limit.is_file() and (text := limit.read_text().strip()) != "max":
+            budget = min(budget, int(text))
         cgroup = cgroup.parent
     return budget
 
@@ -749,7 +750,6 @@ def daemon(name: str) -> int:
         print(f"warmd daemon {name}: starting without a system image: {problem}", file=sys.stderr, flush=True)
     # Julia's `Base.julia_cmd()` names the image, so precompile workers and children run on it too.
     sysimage = [] if problem else [f"--sysimage={image.path}"]
-    # Julia's GC reads memory.max but not memory.high, which throttles every thread once passed.
     # Julia marks on half of `-t` by default, which idles cores in allocation-heavy jobs; mark on all of them.
     heap = memory_budget() * 3 // 4 // 2**20
     # Keep the lock in the server until it exits. A slow shutdown can still unlink its socket after the launcher exits.

@@ -2122,6 +2122,22 @@ def test_the_darwin_branches_of_the_memory_and_cpu_readings(monkeypatch: pytest.
     assert warmd.usable_cpus() == os.cpu_count()
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="cgroups are a Linux feature")
+def test_a_passing_squeeze_leaves_the_heap_size_of_a_new_daemon_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A watchdog lowers memory.high for seconds. A hard limit on the unit or on a parent still counts."""
+    ram, unit, membership = 32 * 2**30, tmp_path / "jobs.slice" / "daemon.service", tmp_path / "membership"
+    unit.mkdir(parents=True)
+    membership.write_text("0::/jobs.slice/daemon.service\n")
+    monkeypatch.setattr(warmd, "total_memory", lambda: ram)
+    (unit / "memory.high").write_text(f"{400 * 2**20}\n")
+    (unit / "memory.max").write_text("max\n")
+    assert warmd.memory_budget(membership, tmp_path) == ram
+    (unit.parent / "memory.max").write_text(f"{ram // 2}\n")
+    assert warmd.memory_budget(membership, tmp_path) == ram // 2
+    (unit / "memory.max").write_text(f"{ram // 4}\n")
+    assert warmd.memory_budget(membership, tmp_path) == ram // 4
+
+
 def stalled_reply(sock: socket.socket, lines: list[bytes], gap: float, end: bool) -> None:
     """A daemon side that sends the ACK, then `lines` `gap` seconds apart; then, if `end`, the end token and a close, as
     DaemonMode ends a reply. Without `end` the connection stays open, as a hung run leaves it."""
