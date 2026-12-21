@@ -1,5 +1,7 @@
 """
 The governor sets Julia's `--heap-target-increment` from the headroom under the tightest cgroup limit.
+The step counts memory that the process holds and its next allocations reuse as free (`reusable_bytes`): glibc's free
+lists and the empty cells of Julia's small-object pages. Releases still read the headroom the kernel sees.
 A nonzero increment sets the next collection target relative to the heap left after a collection.
 Each reading caps the increment at the room below the heap hint, unless `heap_cap` is false.
 The governor uses a zero increment during detected swap bursts.
@@ -170,6 +172,81 @@ function free_bytes(mount::AbstractString, group::AbstractString, available::Int
     return free
 end
 
+"""`struct mallinfo2` of glibc 2.33 and later (`malloc.h`): byte and chunk counts over all of glibc's arenas."""
+struct MallInfo2
+    arena::Csize_t
+    ordblks::Csize_t
+    smblks::Csize_t
+    hblks::Csize_t
+    hblkhd::Csize_t
+    usmblks::Csize_t
+    fsmblks::Csize_t
+    uordblks::Csize_t
+    fordblks::Csize_t
+    keepcost::Csize_t
+end
+
+"""glibc's `mallinfo2`, or `C_NULL` off Linux and on a C library without it."""
+const MALLINFO2 = OncePerProcess{Ptr{Cvoid}}() do
+    Sys.islinux() || return C_NULL
+    libc = Base.Libc.Libdl.dlopen("libc.so.6"; throw_error = false)
+    libc === nothing && return C_NULL
+    return Base.Libc.Libdl.dlsym_e(libc, :mallinfo2)
+end
+
+"""Bytes on glibc's free lists (`fordblks`), which later `malloc` calls take before they ask the system for more; 0 without glibc."""
+function glibc_free_bytes()::Int
+    mallinfo2 = MALLINFO2()
+    mallinfo2 == C_NULL && return 0
+    return Int(ccall(mallinfo2, MallInfo2, ()).fordblks)
+end
+
+"""Size classes of Julia's small-object pools on 64-bit Julia (`JL_GC_N_POOLS` in Julia's `src/julia_internal.h`)."""
+const POOL_CLASSES = 49
+
+"""Bytes of a pool page with Julia's default pages (`GC_PAGE_SZ` in Julia's `src/gc-stock.h`)."""
+const POOL_PAGE = 2^14
+
+"""Julia's per-class counts of the pages its last sweep kept (`jl_gc_page_fragmentation_stats`), or `C_NULL` where Julia lacks them."""
+const POOL_STATS = OncePerProcess{Ptr{NTuple{2, Csize_t}}}() do
+    Sys.WORD_SIZE == 64 || return Ptr{NTuple{2, Csize_t}}(C_NULL)
+    try
+        cglobal(:jl_gc_pool_live_bytes)  # `pool_free_bytes` calls it too
+        return cglobal(:jl_gc_page_fragmentation_stats, NTuple{2, Csize_t})
+    catch
+        return Ptr{NTuple{2, Csize_t}}(C_NULL)
+    end
+end
+
+"""
+Bytes in empty cells of the small-object pages that Julia's last sweep kept: their pages' bytes less the live small objects.
+New objects of the same sizes fill them before Julia takes another page. 0 where Julia lacks the page counts.
+"""
+function pool_free_bytes()::Int
+    stats = POOL_STATS()
+    stats == C_NULL && return 0
+    pages = sum((class::Int) -> Int(unsafe_load(stats, class)[2]), 1:POOL_CLASSES)
+    return pages * POOL_PAGE - Int(ccall(:jl_gc_pool_live_bytes, Int64, ()))
+end
+
+"""This process's resident bytes, from Linux's `/proc/self/statm`; 0 elsewhere."""
+function resident_bytes()::Int
+    Sys.islinux() || return 0
+    pages = parse(Int, split(read("/proc/self/statm", String))[2])
+    return pages * Int(ccall(:getpagesize, Cint, ()))
+end
+
+"""
+Bytes the process holds that its next allocations reuse: glibc's free lists (`glibc`) and empty cells in Julia's pages
+(`pool`), at most the `resident` bytes past the `live` heap. glibc keeps counting the free bytes that `malloc_trim` gave back,
+so only resident bytes count.
+"""
+reusable_bytes(glibc::Integer, pool::Integer, resident::Integer, live::Integer)::Int =
+    clamp(Int(glibc) + max(0, Int(pool)), 0, max(0, Int(resident) - Int(live)))
+
+"""This process's reusable bytes beside its `live` heap (`reusable_bytes`)."""
+host_reusable_bytes(live::Integer)::Int = reusable_bytes(glibc_free_bytes(), pool_free_bytes(), resident_bytes(), live)
+
 """The cgroup v2 path in the text of `/proc/self/cgroup`, or `""` without one."""
 function cgroup_path(text::AbstractString)::String
     found = match(r"^0::(.*)$"m, text)
@@ -205,13 +282,15 @@ end
 Choose a step and action, then record the next reading's memory. `largest` is the largest step that may stand behind
 the collector's target. Collect when it no longer fits: past the free memory, past the heap room by the smallest step
 (so a growing heap does not collect at every reading), or while the box swaps. When heap room forces the step to zero,
-discard a target that exceeds that room.
+discard a target that exceeds that room. `free` counts the process's reusable memory; `headroom`, the free memory the
+kernel sees, decides releases, since a trim gives that memory back.
 """
-function decide(free::Integer, room::Integer, swapping::Bool, memory::NamedTuple, now::Integer, limits::Limits)::NamedTuple
+function decide(free::Integer, room::Integer, swapping::Bool, memory::NamedTuple, now::Integer, limits::Limits;
+                headroom::Integer = free)::NamedTuple
     bound = limits.heap_cap ? room : typemax(Int)
     step = bounded_step(free, bound, swapping, limits)
     largest = max(memory.largest, step)
-    release_due(free, memory.released, now, limits) && return (; step, wanted = :release, memory = (released = now, largest = step))
+    release_due(headroom, memory.released, now, limits) && return (; step, wanted = :release, memory = (released = now, largest = step))
     past_hint = largest - limits.smallest > bound || (iszero(step) && largest > bound)
     excess = !iszero(largest) && (swapping || largest > free || past_hint)
     excess && return (; step, wanted = :collect, memory = (; memory.released, largest = step))
@@ -221,9 +300,12 @@ end
 """Ignore a reading: the default `report` of a turn."""
 discard(::NamedTuple)::Nothing = nothing
 
-"""Read the free memory, store its step and do what `decide` asks, passing each decision to `report`; return the next memory."""
+"""
+Read the free memory, store its step and do what `decide` asks, passing each decision to `report`; return the next memory.
+`reusable` gives the bytes the process holds and will reuse, from its live heap (`host_reusable_bytes`).
+"""
 function turn!(mount::AbstractString, group::AbstractString, set_increment::Setter, release::Release, memory::NamedTuple,
-               limits::Limits; report::Report = discard)::NamedTuple where {Setter, Release, Report}
+               limits::Limits; report::Report = discard, reusable::Reusable = host_reusable_bytes)::NamedTuple where {Setter, Release, Report, Reusable}
     started = time_ns()
     host = host_memory()
     now = time_ns()
@@ -231,17 +313,19 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     # Without a v2 path, retain libuv's cgroup v1 bound.
     process_available = Sys.islinux() && isempty(group) ? Int(Sys.free_memory()) : typemax(Int)
     available = above_guard(host.available, Sys.total_physical_memory(), limits; process_available)
-    free = free_bytes(mount, group, available)
+    headroom = free_bytes(mount, group, available)
     live = ccall(:jl_gc_live_bytes, Int64, ())
+    held = reusable(live)::Int
+    free = headroom + held
     room = heap_room(Base.JLOptions().heap_size_hint, live)
     previous_largest = memory.largest
-    (; step, wanted, memory) = decide(free, room, swapping, memory, now, limits)
+    (; step, wanted, memory) = decide(free, room, swapping, memory, now, limits; headroom)
     set_increment(step)
     if wanted === :collect || (wanted === :release && previous_largest > step)
         collect_for_target()
     end
     wanted === :release && release()
-    report((; at = now, free, room, live = Int(live), swapping, step, wanted))
+    report((; at = now, free, reusable = held, room, live = Int(live), swapping, step, wanted))
     return (; memory..., swapped, read_at, swapped_at)
 end
 
@@ -295,7 +379,7 @@ clock_text(time::Real)::String = Libc.strftime("%H:%M:%S", time)
 """The log line of `reading`, tagged `why`, at the wall-clock `time` (Unix seconds)."""
 function decision_line(time::Real, why::Symbol, reading::NamedTuple)::String
     return string(clock_text(time), " ", why, " step=", gib_text(reading.step), " free=", gib_text(reading.free),
-                  " room=", gib_text(reading.room), " live=", gib_text(reading.live), " swap=", reading.swapping ? "yes" : "no",
+                  " reusable=", gib_text(reading.reusable), " room=", gib_text(reading.room), " live=", gib_text(reading.live), " swap=", reading.swapping ? "yes" : "no",
                   " act=", reading.wanted)
 end
 

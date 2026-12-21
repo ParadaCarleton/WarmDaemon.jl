@@ -231,7 +231,7 @@ end
     mktempdir() do mount
         readings = NamedTuple[]
         G.turn!(mount, "", Returns(nothing), Returns(nothing), G.fresh_memory(), G.Limits(; guard_share = 1);
-                report = Base.Fix1(push!, readings))
+                report = Base.Fix1(push!, readings), reusable = Returns(0))
         all_guarded = only(readings)
         @test all_guarded.free <= 0 && all_guarded.step == 0 && all_guarded.wanted === :release
     end
@@ -259,15 +259,56 @@ end
         readings = NamedTuple[]
         report = Base.Fix1(push!, readings)
         release() = releases[] += 1
-        first_turn = G.turn!(mount, "", Base.Fix1(push!, writes), release, G.fresh_memory(), defaults; report)
-        G.turn!(mount, "", Base.Fix1(push!, writes), release, first_turn, defaults; report)
+        first_turn = G.turn!(mount, "", Base.Fix1(push!, writes), release, G.fresh_memory(), defaults; report, reusable = Returns(0))
+        G.turn!(mount, "", Base.Fix1(push!, writes), release, first_turn, defaults; report, reusable = Returns(0))
         @test writes == [0, 0]
         @test releases[] == 1  # the second turn falls within the gap
         @test length(readings) == 2
         reading = first(readings)
         @test reading.step == 0 && reading.wanted === :release && reading.free < 0 && !reading.swapping
-        @test Set(keys(reading)) == Set((:at, :free, :room, :live, :swapping, :step, :wanted))
+        @test Set(keys(reading)) == Set((:at, :free, :reusable, :room, :live, :swapping, :step, :wanted))
         @test last(readings).wanted === :none
+    end
+end
+
+@testset "reusable memory is glibc's free lists and Julia's empty cells, at most what stays resident past the live heap" begin
+    @test G.reusable_bytes(4gib, 3gib, 12gib, gib) == 7gib
+    @test G.reusable_bytes(4gib, 3gib, 6gib, gib) == 5gib  # a trim left glibc counting bytes it gave back
+    @test G.reusable_bytes(4gib, 3gib, gib, 2gib) == 0
+    @test G.reusable_bytes(0, -gib, 12gib, gib) == 0  # a sweep's page counts can trail the live bytes
+    if Sys.islinux()
+        GC.gc()
+        live = Int(ccall(:jl_gc_live_bytes, Int64, ()))
+        @test G.glibc_free_bytes() >= 0
+        @test G.resident_bytes() > live
+        @test 0 <= G.host_reusable_bytes(live) <= G.resident_bytes() - live
+        # Keeping one small object in four leaves the other cells of their pages empty, and the page counts show it.
+        made = [Ref(index) for index in 1:2^22]
+        kept = made[1:4:end]
+        made = nothing
+        GC.gc()
+        @test G.pool_free_bytes() > 2^20 * 2sizeof(Int)
+        @test length(kept) == 2^20
+    end
+end
+
+@testset "a turn steps by memory the process will reuse, and releases by the kernel's headroom" begin
+    mktempdir() do mount
+        write(joinpath(mount, "memory.max"), string(10gib, "\n"))
+        write(joinpath(mount, "memory.current"), string(10gib - gib ÷ 2, "\n"))
+        write(joinpath(mount, "memory.stat"), "inactive_file 0\n")
+        limits = G.Limits(; guard_share = 0, heap_cap = false)
+        readings = NamedTuple[]
+        G.turn!(mount, "", Returns(nothing), Returns(nothing), G.fresh_memory(), limits;
+                report = Base.Fix1(push!, readings), reusable = Returns(6gib))
+        reading = only(readings)
+        @test reading.reusable == 6gib && reading.free == gib ÷ 2 + 6gib
+        @test reading.step == (gib ÷ 2 + 6gib - limits.reserve) ÷ 2
+        @test reading.wanted === :release  # half a GiB of headroom is below the pressure line
+        empty!(readings)
+        G.turn!(mount, "", Returns(nothing), Returns(nothing), G.fresh_memory(), limits;
+                report = Base.Fix1(push!, readings), reusable = Returns(0))
+        @test only(readings).step == 0
     end
 end
 
@@ -322,14 +363,14 @@ end
     """Make a governor reading for the log."""
     function reading(; at::Integer = 0, step::Integer = 2gib, wanted::Symbol = :none,
                      swapping::Bool = false, room::Integer = 3gib)::NamedTuple
-        return (; at, free = 5gib, room, live = 18gib, swapping, step, wanted)
+        return (; at, free = 5gib, reusable = 4gib, room, live = 18gib, swapping, step, wanted)
     end
     stream = IOBuffer()
     log = G.DecisionLog(stream, "governor.log")
     G.record!(log, reading(); time = 0)
     G.record!(log, reading(; at = 5second, step = 3gib); time = 5)  # same class, inside the heartbeat
     initial_line = only(readlines(seekstart(copy(stream))))
-    @test occursin(" first step=2.0GiB free=5.0GiB room=3.0GiB live=18.0GiB swap=no act=none", initial_line)
+    @test occursin(" first step=2.0GiB free=5.0GiB reusable=4.0GiB room=3.0GiB live=18.0GiB swap=no act=none", initial_line)
     G.record!(log, reading(; at = 6second, step = 0, swapping = true); time = 6)
     G.record!(log, reading(; at = 7second, step = 0, swapping = true); time = 7)
     G.record!(log, reading(; at = 8second, step = 0, wanted = :collect, room = typemax(Int)); time = 8)
