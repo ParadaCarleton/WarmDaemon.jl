@@ -94,4 +94,19 @@ end
     @test occursin("the script ran the profiler itself", String(take!(output)))
 end
 
+@testset "a disconnected usage stream preserves the script exit code" begin
+    output = Pipe()
+    Base.link_pipe!(output)
+    close(output)
+    saved, log = W.JOURNAL[], IOBuffer()
+    W.JOURNAL[] = log
+    try
+        @test U.reported(() -> 7, output, @__DIR__) == 7
+        @test_throws W.DaemonMode.SystemExit(7) U.reported(() -> throw(W.DaemonMode.SystemExit(7)), output, @__DIR__)
+        @test occursin("cannot send the usage report", String(take!(log)))
+    finally
+        W.JOURNAL[] = saved
+    end
+end
+
 end

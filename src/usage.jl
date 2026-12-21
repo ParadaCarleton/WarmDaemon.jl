@@ -9,6 +9,8 @@ module Usage
 using Base.StackTraces: StackFrame
 using Profile: Profile
 
+using ..WarmDaemon: journal
+
 const DELAY = 0.1  # seconds between samples: each one stops every thread for a moment, so a fast profiler would slow the run it measures
 const BUFFER_WORDS = 40_000_000  # an hour of samples of 32 threads with stacks of about 30 frames
 const TOP_FILES = 6
@@ -163,8 +165,13 @@ function reported(work::F, output::IO, tree::AbstractString)::Any where {F}
         end
         rm(gpu_log; force = true)
         Profile.init(; n = first(settings), delay = last(settings))
-        foreach(line -> println(output, "WARMD-USE ", line), lines)
-        flush(output)
+        try
+            foreach(line -> println(output, "WARMD-USE ", line), lines)
+            flush(output)
+        catch problem
+            problem isa Base.IOError || rethrow()
+            journal("warmd: cannot send the usage report: ", Base.invokelatest(sprint, showerror, problem))
+        end
     end
 end
 
