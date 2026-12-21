@@ -38,8 +38,22 @@ end
         "work by file: a.jl 4.0, b.jl 2.0",
     ]
     @test only(U.thread_lines(Dict{Symbol, Int}(), Dict{String, Int}(), 8)) == "threads: no samples (the run was shorter than 0.1 s)"
-    @test U.gpu_line("50\n100\n") == "GPU: a kernel ran in 75% of the time (2 readings)"
+    @test U.gpu_line("50\n100\nNaN\n-1\n101\n") == "GPU: mean box-wide device utilization 75% (2 device samples)"
     @test isnothing(U.gpu_line("NVIDIA-SMI has failed\n"))
+end
+
+@testset "a run without a GPU reservation skips the GPU meter" begin
+    mktempdir() do directory
+        executable = joinpath(directory, "nvidia-smi")
+        write(executable, "#!/bin/sh\nprintf '100\\n'\n")
+        chmod(executable, 0o755)
+        output = joinpath(directory, "gpu.log")
+        withenv("PATH" => directory, "HQ_RESOURCE_REQUEST_gpus" => nothing) do
+            @test Sys.which("nvidia-smi") == executable
+            @test isnothing(U.start_gpu_meter(output))
+            @test !ispath(output)
+        end
+    end
 end
 
 """Keep the calling thread busy for `seconds`."""

@@ -84,7 +84,7 @@ Pass `--gpus 1` to Boxrun for GPU jobs.
 Each `warmd run` ends with `WARMD-USE` lines, so no script has to measure its own use of the box:
 
 - wall, collector and compile seconds, the wait for threads to stop, and allocated bytes
-- the share of the time in which the GPU ran a kernel
+- mean box-wide NVIDIA device utilization for jobs with a GPU reservation
 - the mean number of threads that worked, sat in CUDA calls, stopped for the collector, or were idle
 - the source files of the repository with the most work
 

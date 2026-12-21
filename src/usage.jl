@@ -84,13 +84,24 @@ end
 
 """The mean of `nvidia-smi`'s GPU readings in `text`, one percentage per line, as a line of the report, or `nothing` without readings."""
 function gpu_line(text::AbstractString)::Union{Nothing, String}
-    readings = filter(!isnothing, tryparse.(Float64, split(text, '\n')))
-    isempty(readings) && return nothing
-    return "GPU: a kernel ran in $(round(Int, sum(readings) / length(readings)))% of the time ($(length(readings)) readings)"
+    total, samples = 0, 0
+    for line in eachsplit(text, '\n')
+        reading = tryparse(Int, line)
+        isnothing(reading) && continue
+        0 <= reading <= 100 || continue
+        total += reading
+        samples += 1
+    end
+    samples == 0 && return nothing
+    return "GPU: mean box-wide device utilization $(round(Int, total / samples))% ($samples device samples)"
 end
 
-"""A process that writes the GPU's use to `output` once a second, or `nothing` on a box without `nvidia-smi`."""
+"""
+Start logging utilization of the box's NVIDIA GPUs to `output` once a second.
+Return `nothing` without a GPU reservation or `nvidia-smi`.
+"""
 function start_gpu_meter(output::AbstractString)::Union{Nothing, Base.Process}
+    haskey(ENV, "HQ_RESOURCE_REQUEST_gpus") || return nothing
     program = findfirst(name -> !isnothing(Sys.which(name)), NVIDIA_SMI)
     isnothing(program) && return nothing
     command = `$(NVIDIA_SMI[program]) --query-gpu=utilization.gpu --format=csv,noheader,nounits -l 1`
