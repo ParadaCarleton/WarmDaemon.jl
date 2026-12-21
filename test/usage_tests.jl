@@ -56,6 +56,25 @@ end
     end
 end
 
+@testset "a broken GPU meter does not stop a script" begin
+    mktempdir() do directory
+        executable = joinpath(directory, "nvidia-smi")
+        write(executable, "#!$directory/missing-interpreter\n")
+        chmod(executable, 0o755)
+        saved, log = W.JOURNAL[], IOBuffer()
+        W.JOURNAL[] = log
+        try
+            withenv("PATH" => directory, "HQ_RESOURCE_REQUEST_gpus" => "1") do
+                @test Sys.which("nvidia-smi") == executable
+                @test U.reported(() -> 7, IOBuffer(), @__DIR__) == 7
+            end
+            @test occursin("cannot start the GPU meter", String(take!(log)))
+        finally
+            W.JOURNAL[] = saved
+        end
+    end
+end
+
 """Keep the calling thread busy for `seconds`."""
 function spin(seconds::Real)::Float64
     total, stop = 0.0, time() + seconds

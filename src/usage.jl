@@ -9,7 +9,7 @@ module Usage
 using Base.StackTraces: StackFrame
 using Profile: Profile
 
-using ..WarmDaemon: journal
+using ..WarmDaemon: JOURNAL, journal
 
 const DELAY = 0.1  # seconds between samples: each one stops every thread for a moment, so a fast profiler would slow the run it measures
 const BUFFER_WORDS = 40_000_000  # an hour of samples of 32 threads with stacks of about 30 frames
@@ -100,14 +100,20 @@ end
 
 """
 Start logging utilization of the box's NVIDIA GPUs to `output` once a second.
-Return `nothing` without a GPU reservation or `nvidia-smi`.
+Return `nothing` if the meter is unavailable. Log failures to start it.
 """
 function start_gpu_meter(output::AbstractString)::Union{Nothing, Base.Process}
     haskey(ENV, "HQ_RESOURCE_REQUEST_gpus") || return nothing
     program = findfirst(name -> !isnothing(Sys.which(name)), NVIDIA_SMI)
     isnothing(program) && return nothing
     command = `$(NVIDIA_SMI[program]) --query-gpu=utilization.gpu --format=csv,noheader,nounits -l 1`
-    return run(pipeline(command; stdout = output, stderr = devnull); wait = false)
+    try
+        return run(pipeline(command; stdout = output, stderr = JOURNAL[]); wait = false)
+    catch problem
+        problem isa Union{Base.IOError, SystemError} || rethrow()
+        journal("warmd: cannot start the GPU meter: ", Base.invokelatest(sprint, showerror, problem))
+        return nothing
+    end
 end
 
 """The line of exact counters between two readings of `counters`."""
@@ -151,7 +157,7 @@ function reported(work::F, output::IO, tree::AbstractString)::Any where {F}
         isnothing(meter) || (kill(meter); wait(meter))
         lines = [counter_line(before, after)]
         gpu = isfile(gpu_log) ? gpu_line(read(gpu_log, String)) : nothing
-        isnothing(gpu) || push!(lines, gpu)
+        isnothing(meter) || push!(lines, something(gpu, "GPU: no device samples"))
         if !profiled
             push!(lines, "threads: not sampled, since the script ran the profiler itself")
         elseif full
