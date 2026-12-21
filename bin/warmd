@@ -668,18 +668,24 @@ def usable_cpus() -> int | None:
 
 
 def memory_budget(membership: Path = Path("/proc/self/cgroup"), mount: Path = Path("/sys/fs/cgroup")) -> int:
-    """Bytes of the tightest hard memory limit: RAM, or memory.max of this cgroup and its parents (Linux).
-    Leave out memory.high: a memory watchdog lowers it for seconds, and Julia keeps the heap size it starts with.
-    The governor reads memory.high throughout each job (`free_bytes`)."""
+    """Return the lower of RAM and the tightest visible cgroup v2 memory.max limit.
+
+    The governor reads memory.high during each job and can adapt to watchdog squeezes.
+    Julia keeps its startup heap hint for the life of the process.
+    """
     budget = total_memory()
     if sys.platform == "darwin":
         return budget
     entry = next((line[3:] for line in membership.read_text().splitlines() if line.startswith("0::")), None)
-    cgroup = mount / entry.strip().lstrip("/") if entry else mount
-    while cgroup != mount and cgroup.is_relative_to(mount):
+    if entry is None:
+        return budget
+    cgroup = mount / entry.strip().lstrip("/")
+    while cgroup.is_relative_to(mount):
         limit = cgroup / "memory.max"
         if limit.is_file() and (text := limit.read_text().strip()) != "max":
             budget = min(budget, int(text))
+        if cgroup == mount:
+            break
         cgroup = cgroup.parent
     return budget
 

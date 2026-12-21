@@ -2136,6 +2136,10 @@ def test_a_passing_squeeze_leaves_the_heap_size_of_a_new_daemon_alone(tmp_path: 
     assert warmd.memory_budget(membership, tmp_path) == ram // 2
     (unit / "memory.max").write_text(f"{ram // 4}\n")
     assert warmd.memory_budget(membership, tmp_path) == ram // 4
+    (tmp_path / "memory.max").write_text(f"{ram // 8}\n")
+    assert warmd.memory_budget(membership, tmp_path) == ram // 8
+    membership.write_text("0::/\n")
+    assert warmd.memory_budget(membership, tmp_path) == ram // 8
 
 
 def stalled_reply(sock: socket.socket, lines: list[bytes], gap: float, end: bool) -> None:
