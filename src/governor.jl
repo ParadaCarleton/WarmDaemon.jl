@@ -306,12 +306,13 @@ function decide(free::Integer, room::Integer, swapping::Bool, memory::NamedTuple
     bound = limits.heap_cap ? room : typemax(Int)
     step = bounded_step(free, bound, swapping, limits)
     largest = max(memory.largest, step)
-    release_due(headroom, memory.released, now, limits; gap = release_gap(memory.fruitless)) &&
-        return (; step, wanted = :release, memory = (released = now, largest = step, memory.fruitless))
+    fruitless = headroom < limits.pressure ? memory.fruitless : 0
+    release_due(headroom, memory.released, now, limits; gap = release_gap(fruitless)) &&
+        return (; step, wanted = :release, memory = (; released = now, largest = step, fruitless))
     past_hint = largest - limits.smallest > bound || (iszero(step) && largest > bound)
     excess = !iszero(largest) && (swapping || largest > free || past_hint)
-    excess && return (; step, wanted = :collect, memory = (; memory.released, largest = step, memory.fruitless))
-    return (; step, wanted = :none, memory = (; memory.released, largest, memory.fruitless))
+    excess && return (; step, wanted = :collect, memory = (; memory.released, largest = step, fruitless))
+    return (; step, wanted = :none, memory = (; memory.released, largest, fruitless))
 end
 
 """Ignore a reading: the default `report` of a turn."""

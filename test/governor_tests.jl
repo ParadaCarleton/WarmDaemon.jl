@@ -296,6 +296,17 @@ end
     end
 end
 
+@testset "a recovery clears the backoff before the next pressure episode" begin
+    backed_off = (; released = 0, largest = 0, fruitless = G.MAX_BACKOFF)
+    held_room = 10gib
+    still_low = G.decide(held_room, typemax(Int), false, backed_off, 5second, defaults; headroom = gib - 1)
+    @test still_low.memory.fruitless == G.MAX_BACKOFF
+    recovered = G.decide(held_room, typemax(Int), false, still_low.memory, 6second, defaults; headroom = gib)
+    @test recovered.memory.fruitless == 0
+    @test G.decide(held_room, typemax(Int), false, recovered.memory, 9second, defaults; headroom = 0).wanted !== :release
+    @test G.decide(held_room, typemax(Int), false, recovered.memory, 11second, defaults; headroom = 0).wanted === :release
+end
+
 @testset "a release counts only a drop in resident memory" begin
     @test G.resident_bytes() > 0
     unchanged = [gib, gib]
