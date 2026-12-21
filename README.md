@@ -79,6 +79,18 @@ For a `testitems` suite, run `warmd test --gpu-only` to select items with import
 The selection checks imports in item bodies and their setups.
 Pass `--gpus 1` to Boxrun for GPU jobs.
 
+## Usage report
+
+Each `warmd run` ends with `WARMD-USE` lines, so no script has to measure its own use of the box:
+
+- wall, collector and compile seconds, the wait for threads to stop, and allocated bytes
+- the share of the time in which the GPU ran a kernel
+- the mean number of threads that worked, sat in CUDA calls, stopped for the collector, or were idle
+- the source files of the repository with the most work
+
+Julia threads without a task spin, so the box's CPU use counts them as busy. The report counts them as idle.
+The report samples the threads every 0.1 s. A script that runs `Profile` itself gets no thread lines.
+
 ## Collector
 
 The daemon adjusts Julia's heap target increment based on available memory on Linux and macOS.

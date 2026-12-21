@@ -1,0 +1,154 @@
+"""
+Report how each `warmd run` used the box, so that no script has to measure it.
+A slow sampling profiler (`DELAY`) splits the default threads' time into idle, collector, CUDA and work.
+Julia threads without a task spin, so the box's CPU use counts them as busy; this report counts them as idle.
+Exact counters give the collector's seconds, the wait for threads to stop, compile seconds and allocated bytes.
+"""
+module Usage
+
+using Base.StackTraces: StackFrame
+using Profile: Profile
+
+const DELAY = 0.1  # seconds between samples: each one stops every thread for a moment, so a fast profiler would slow the run it measures
+const BUFFER_WORDS = 40_000_000  # an hour of samples of 32 threads with stacks of about 30 frames
+const TOP_FILES = 6
+const NVIDIA_SMI = ("nvidia-smi", "/usr/lib/wsl/lib/nvidia-smi")  # WSL keeps it off the PATH
+
+"""Functions of Julia's scheduler that run while a thread looks for a task."""
+const SCHEDULER = (:multiq_deletemin, :multiq_check_empty, :yield_os_thread, :trypoptask, :poptask, :jl_task_get_next, :ijl_task_get_next)
+
+"""Functions in which a thread waits for a collection to end."""
+const STOPPED = (:jl_safepoint_wait_gc, :ijl_safepoint_wait_gc)
+
+"""`number` with one decimal."""
+tenths(number::Real)::String = string(round(Float64(number); digits = 1))
+
+"""Whether `frame` is Julia code from a file under `tree`."""
+in_tree(frame::StackFrame, tree::AbstractString)::Bool = !frame.from_c && startswith(string(frame.file), tree)
+
+"""Whether `frame` is Julia code of CUDA.jl."""
+in_cuda(frame::StackFrame)::Bool = !frame.from_c && occursin(r"[/\\]CUDA(Core|)[/\\]", string(frame.file))
+
+"""
+The state of a thread whose stack is `frames`, innermost first, with the source file of its work, or `nothing`.
+A task that waits runs the scheduler on top of its own stack, so read the frames above the tree's innermost one first.
+"""
+function thread_state(frames::AbstractVector{StackFrame}, asleep::Bool, tree::AbstractString)::@NamedTuple{state::Symbol, file::Union{Nothing, String}}
+    asleep && return (; state = :idle, file = nothing)
+    owner = findfirst(frame -> in_tree(frame, tree), frames)
+    above = isnothing(owner) ? frames : view(frames, 1:(owner - 1))
+    any(frame -> frame.func in STOPPED, above) && return (; state = :collector, file = nothing)
+    any(frame -> frame.func in SCHEDULER, above) && return (; state = :idle, file = nothing)
+    any(in_cuda, above) && return (; state = :cuda, file = nothing)
+    isnothing(owner) && return (; state = :other, file = nothing)
+    return (; state = :work, file = basename(string(frames[owner].file)))
+end
+
+"""The samples of the default threads in each state, and of the working ones by source file. `data` and `lookup` come from `Profile.retrieve`."""
+function thread_counts(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, tree::AbstractString)::NamedTuple
+    states, files, first_word = Dict{Symbol, Int}(), Dict{String, Int}(), firstindex(data)
+    pool = Threads.threadpooltids(:default)
+    for index in eachindex(data)
+        Profile.is_block_end(data, index) || continue
+        words = view(data, first_word:(index - Profile.nmeta - 2))
+        first_word = index + 1
+        Int(data[index - Profile.META_OFFSET_THREADID]) in pool || continue
+        frames = StackFrame[frame for word in words for frame in get(lookup, word, ())]
+        (; state, file) = thread_state(frames, data[index - Profile.META_OFFSET_SLEEPSTATE] == 2, tree)
+        states[state] = get(states, state, 0) + 1
+        isnothing(file) || (files[file] = get(files, file, 0) + 1)
+    end
+    return (; states, files)
+end
+
+"""Lines that give the mean number of the `threads` default threads in each state, and the files with the most work."""
+function thread_lines(states::AbstractDict{Symbol, <:Integer}, files::AbstractDict{String, <:Integer}, threads::Integer)::Vector{String}
+    samples = sum(values(states); init = 0)
+    samples == 0 && return ["threads: no samples (the run was shorter than $DELAY s)"]
+    mean_threads(count::Integer)::String = tenths(threads * count / samples)
+    part(label::AbstractString, state::Symbol)::String = "$label $(mean_threads(get(states, state, 0)))"
+    line = "threads (mean of $threads, $samples samples): " * join([
+        part("working", :work), part("in CUDA calls or waits", :cuda), part("stopped for the collector", :collector),
+        part("idle", :idle), part("other", :other),
+    ], ", ")
+    isempty(files) && return [line]
+    busiest = first(sort!(collect(files); by = last, rev = true), TOP_FILES)
+    return [line, "work by file: " * join(["$file $(mean_threads(count))" for (file, count) in busiest], ", ")]
+end
+
+"""The mean of `nvidia-smi`'s GPU readings in `text`, one percentage per line, as a line of the report, or `nothing` without readings."""
+function gpu_line(text::AbstractString)::Union{Nothing, String}
+    readings = filter(!isnothing, tryparse.(Float64, split(text, '\n')))
+    isempty(readings) && return nothing
+    return "GPU: a kernel ran in $(round(Int, sum(readings) / length(readings)))% of the time ($(length(readings)) readings)"
+end
+
+"""A process that writes the GPU's use to `output` once a second, or `nothing` on a box without `nvidia-smi`."""
+function start_gpu_meter(output::AbstractString)::Union{Nothing, Base.Process}
+    program = findfirst(name -> !isnothing(Sys.which(name)), NVIDIA_SMI)
+    isnothing(program) && return nothing
+    command = `$(NVIDIA_SMI[program]) --query-gpu=utilization.gpu --format=csv,noheader,nounits -l 1`
+    return run(pipeline(command; stdout = output, stderr = devnull); wait = false)
+end
+
+"""The line of exact counters between two readings of `counters`."""
+function counter_line(before::NamedTuple, after::NamedTuple)::String
+    collector = Base.GC_Diff(after.collector, before.collector)
+    seconds(nanoseconds::Real)::String = "$(tenths(nanoseconds / 1.0e9)) s"
+    return join([
+        "wall $(seconds(after.clock - before.clock))",
+        "collector $(seconds(collector.total_time)) in $(collector.pause) pauses",
+        "waiting for threads to stop $(seconds(after.collector.total_time_to_safepoint - before.collector.total_time_to_safepoint))",
+        "compiling $(seconds(first(after.compiling) - first(before.compiling))) summed over threads",
+        "allocated $(tenths(collector.allocd / 2^30)) GiB",
+    ], ", ")
+end
+
+"""The clock and the process's exact counters now."""
+counters()::NamedTuple = (; clock = time_ns(), collector = Base.gc_num(), compiling = Base.cumulative_compile_time_ns())
+
+"""
+    reported(work, output, tree)
+
+Return `work()`, and write its usage report to `output` when it ends, also when it throws.
+A script that runs `Profile` itself takes over the profiler, so its report has no thread lines.
+"""
+function reported(work::F, output::IO, tree::AbstractString)::Any where {F}
+    settings, gpu_log = Profile.init(), tempname()
+    Profile.init(; n = BUFFER_WORDS, delay = DELAY)
+    own = Profile.init()
+    Profile.clear()
+    Base.cumulative_compile_timing(true)
+    meter, before = start_gpu_meter(gpu_log), counters()
+    Profile.start_timer()
+    try
+        return work()
+    finally
+        after = counters()
+        full = Profile.is_buffer_full()  # Julia stops the timer when the buffer fills
+        profiled = Profile.init() == own && (full || Profile.is_running())
+        Profile.stop_timer()
+        Base.cumulative_compile_timing(false)
+        isnothing(meter) || (kill(meter); wait(meter))
+        lines = [counter_line(before, after)]
+        gpu = isfile(gpu_log) ? gpu_line(read(gpu_log, String)) : nothing
+        isnothing(gpu) || push!(lines, gpu)
+        if !profiled
+            push!(lines, "threads: not sampled, since the script ran the profiler itself")
+        elseif full
+            push!(lines, "threads: the sample buffer filled, so the samples miss the end of the run")
+        end
+        if profiled
+            data, lookup = Profile.retrieve()
+            (; states, files) = thread_counts(data, lookup, tree)
+            append!(lines, thread_lines(states, files, Threads.nthreads(:default)))
+            Profile.clear()
+        end
+        rm(gpu_log; force = true)
+        Profile.init(; n = first(settings), delay = last(settings))
+        foreach(line -> println(output, "WARMD-USE ", line), lines)
+        flush(output)
+    end
+end
+
+end

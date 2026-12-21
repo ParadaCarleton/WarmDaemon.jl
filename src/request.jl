@@ -62,13 +62,13 @@ end
 
 """
 Run `request` in `script_module`: the script (a path from the tree root, or absolute), or the tree's suite. The cwd is
-the client's job directory. Returns the exit code.
+the client's job directory. A script's run ends with its usage report (`Usage`). Returns the exit code.
 """
 function perform(request::Request, script_module::Module)::Int
     request.kind === :test && return run_tests(SETTINGS[].suite, request.args, script_module)
     script = joinpath(SETTINGS[].tree, request.script)
     Core.eval(Base, :(PROGRAM_FILE = $script))
-    Base.include(script_module, script)
+    Usage.reported(() -> Base.include(script_module, script), stdout, SETTINGS[].tree)
     return 0
 end
 

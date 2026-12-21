@@ -1,0 +1,77 @@
+using Base.StackTraces: StackFrame
+using Profile: Profile
+using Test
+using WarmDaemon: WarmDaemon as W
+
+const U = W.Usage
+const TREE = "/box/tree"
+
+"""A stack frame of `name` in `file`."""
+frame(name::Symbol, file::AbstractString; from_c::Bool = false)::StackFrame = StackFrame(name, Symbol(file), 1, nothing, from_c, false, 0)
+
+@testset "a thread's stack gives its state and the file of its work" begin
+    own, package = frame(:solve, "$TREE/src/solve.jl"), frame(:mul!, "/depot/LinearAlgebra/src/matmul.jl")
+    scheduler, stopped = frame(:multiq_deletemin, "./partr.jl"), frame(:ijl_safepoint_wait_gc, "safepoint.c"; from_c = true)
+    device = frame(:synchronize, "/depot/packages/CUDACore/ab1/lib/synchronization.jl")
+    state(frames...; asleep::Bool = false) = U.thread_state(StackFrame[frames...], asleep, TREE)
+    @test state(own) == (; state = :work, file = "solve.jl")
+    @test state(package, own).file == "solve.jl"
+    @test state(own; asleep = true).state === :idle
+    # A task that waits runs the scheduler on top of its own stack.
+    @test state(scheduler, own).state === :idle
+    @test state(stopped, own).state === :collector
+    @test state(device, own).state === :cuda
+    @test state(package).state === :other
+    @test state().state === :other
+    # The frames below the tree's innermost one say who called it, not what it does.
+    @test state(own, device).state === :work
+end
+
+@testset "the report turns samples into threads" begin
+    lines = U.thread_lines(Dict(:work => 30, :idle => 10), Dict("a.jl" => 20, "b.jl" => 10), 8)
+    @test lines == [
+        "threads (mean of 8, 40 samples): working 6.0, in CUDA calls or waits 0.0, stopped for the collector 0.0, idle 2.0, other 0.0",
+        "work by file: a.jl 4.0, b.jl 2.0",
+    ]
+    @test only(U.thread_lines(Dict{Symbol, Int}(), Dict{String, Int}(), 8)) == "threads: no samples (the run was shorter than 0.1 s)"
+    @test U.gpu_line("50\n100\n") == "GPU: a kernel ran in 75% of the time (2 readings)"
+    @test isnothing(U.gpu_line("NVIDIA-SMI has failed\n"))
+end
+
+"""Keep the calling thread busy for `seconds`."""
+function spin(seconds::Real)::Float64
+    total, stop = 0.0, time() + seconds
+    while time() < stop
+        total += sin(total)
+    end
+    return total
+end
+
+@testset "a run reports its use, also when it throws, and leaves the profiler as it was" begin
+    settings, output = Profile.init(), IOBuffer()
+    # On a default thread, as the daemon runs its jobs: the report leaves the interactive threads out.
+    @test U.reported(() -> fetch(Threads.@spawn :default (spin(1.5); 7)), output, @__DIR__) == 7
+    text = String(take!(output))
+    @test all(startswith("WARMD-USE "), eachline(IOBuffer(text)))
+    @test occursin(r"wall 1\.[5-9] s, collector", text)
+    working = match(r"working ([0-9.]+)", text)
+    @test 0.5 < parse(Float64, only(working)) < 1.5
+    @test occursin("work by file: usage_tests.jl", text)
+    @test Profile.init() == settings
+    @test !Profile.is_running()
+    @test_throws ErrorException("broken script") U.reported(() -> error("broken script"), output, @__DIR__)
+    @test occursin("WARMD-USE wall", String(take!(output)))
+    @test !Profile.is_running()
+end
+
+@testset "a script that runs the profiler itself keeps its samples" begin
+    output, own = IOBuffer(), Ref(0)
+    U.reported(function ()
+        Profile.clear()
+        Profile.init(; n = 10^7, delay = 0.01)
+        Profile.@profile spin(0.5)
+        own[] = length(Profile.fetch())
+    end, output, @__DIR__)
+    @test own[] > 0
+    @test occursin("the script ran the profiler itself", String(take!(output)))
+end
