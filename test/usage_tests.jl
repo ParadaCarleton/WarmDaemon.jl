@@ -7,6 +7,8 @@ using WarmDaemon: WarmDaemon as W
 
 const U = W.Usage
 const TREE = "/box/tree"
+const OWN = [U.Source(TREE, "")]
+const HERE = U.sources(@__DIR__, nothing, nothing)
 
 """A stack frame of `name` in `file`."""
 frame(name::Symbol, file::AbstractString; from_c::Bool = false)::StackFrame = StackFrame(name, Symbol(file), 1, nothing, from_c, false, 0)
@@ -15,7 +17,7 @@ frame(name::Symbol, file::AbstractString; from_c::Bool = false)::StackFrame = St
     own, package = frame(:solve, "$TREE/src/solve.jl"), frame(:mul!, "/depot/LinearAlgebra/src/matmul.jl")
     scheduler, stopped = frame(:multiq_deletemin, "./partr.jl"), frame(:ijl_safepoint_wait_gc, "safepoint.c"; from_c = true)
     device = frame(:synchronize, "/depot/packages/CUDACore/ab1/lib/synchronization.jl")
-    state(frames::Vararg{StackFrame}; asleep::Bool = false)::NamedTuple = U.thread_state(frames, asleep, TREE)
+    state(frames::Vararg{StackFrame}; asleep::Bool = false)::NamedTuple = U.thread_state(frames, asleep, OWN)
     @test state(own) == (; state = :work, file = "src/solve.jl")
     @test state(package, own).file == "src/solve.jl"
     @test state(frame(:other, "$TREE-old/src/solve.jl")).state === :other
@@ -41,6 +43,7 @@ end
     ]
     @test only(U.thread_lines(Dict{Symbol, Int}(), Dict{String, Int}(), 8)) == "threads: no default-thread samples"
     @test U.gpu_line("50\n100\nNaN\n-1\n101\n") == "GPU: mean box-wide device utilization 75% (2 device samples)"
+    @test U.gpu_line("0\n0\n90\n0\n") == "GPU: mean box-wide device utilization 22% (4 device samples), idle in 3 of them, the longest stretch 2 s"
     @test isnothing(U.gpu_line("NVIDIA-SMI has failed\n"))
 end
 
@@ -79,7 +82,7 @@ end
         try
             withenv("PATH" => directory, "HQ_RESOURCE_REQUEST_gpus" => "1") do
                 @test Sys.which("nvidia-smi") == executable
-                @test U.reported(() -> 7, IOBuffer(), @__DIR__; sample = true) == 7
+                @test U.reported(() -> 7, IOBuffer(), HERE; sample = true) == 7
             end
             @test occursin("cannot start the GPU meter", String(take!(log)))
         finally
@@ -100,7 +103,7 @@ end
 @testset "a run reports its use, also when it throws, and leaves the profiler as it was" begin
     settings, output = Profile.init(), IOBuffer()
     # On a default thread, as the daemon runs its jobs: the report leaves the interactive threads out.
-    @test U.reported(() -> fetch(Threads.@spawn :default (spin(1.5); 7)), output, @__DIR__; sample = true) == 7
+    @test U.reported(() -> fetch(Threads.@spawn :default (spin(1.5); 7)), output, HERE; sample = true) == 7
     text = String(take!(output))
     @test all(startswith("WARMD-USE "), eachline(IOBuffer(text)))
     wall = match(r"wall ([0-9.]+) s, collector", text)
@@ -110,9 +113,198 @@ end
     @test occursin("work by file: usage_tests.jl", text)
     @test Profile.init() == settings
     @test !Profile.is_running()
-    @test_throws ErrorException("broken script") U.reported(() -> error("broken script"), output, @__DIR__; sample = true)
+    @test_throws ErrorException("broken script") U.reported(() -> error("broken script"), output, HERE; sample = true)
     @test occursin("WARMD-USE wall", String(take!(output)))
     @test !Profile.is_running()
+end
+
+"""Busy step that the programs below share."""
+busy_search(seconds::Real)::Float64 = spin(seconds)
+serial_searches()::Nothing = foreach(_ -> fetch(Threads.@spawn busy_search(0.3)), 1:8)
+parallel_searches()::Nothing = @sync for _ in 1:Threads.nthreads(:default)
+    Threads.@spawn spin(3.0)
+end
+reader(inbox::Channel{Int})::Int = take!(inbox)
+function blocked_step()::Nothing
+    inbox = Channel{Int}(0)
+    readers = [Threads.@spawn reader(inbox) for _ in 1:3]
+    spin(2.5)
+    foreach(number -> put!(inbox, number), 1:3)
+    foreach(wait, readers)
+    return nothing
+end
+function pinned_step()::Nothing
+    @sync for _ in 1:3
+        @async spin(0.5)
+    end
+end
+
+"""The lines of the report of a run of `program` on a default thread."""
+function report_of(program::Function, own::U.Sources)::Vector{String}
+    output = IOBuffer()
+    U.reported(() -> fetch(Threads.@spawn :default program()), output, own; sample = true)
+    return split(chomp(String(take!(output))), '\n')
+end
+
+@testset "a run names its serial step, not its parallel one, and what its tasks wait in" begin
+    lines = report_of(HERE) do
+        serial_searches()
+        parallel_searches()
+        blocked_step()
+        pinned_step()
+    end
+    found(start::AbstractString)::Vector{String} = filter(startswith("WARMD-USE " * start), lines)
+    functions = only(found("functions"))
+    @test occursin("serial_searches", functions) && occursin("parallel_searches", functions) && occursin("usage_tests.jl", functions)
+    if Threads.nthreads(:default) > 1 && Threads.nthreads(:interactive) > 0
+        serial = join(found("serial step"), "\n")
+        @test occursin("serial_searches", serial)
+        @test occursin("blocked_step", serial)
+        @test !occursin("parallel_searches", serial)
+        waiting = only(found("waiting tasks"))
+        @test occursin(r"reader \(usage_tests.jl\) [0-9.]+ on channel", waiting)
+        @test !isempty(found("queued"))
+    end
+end
+
+sleeper()::Nothing = sleep(30.0)
+locker(guard::ReentrantLock)::Nothing = lock(() -> nothing, guard)
+listener(signal::Base.Event)::Nothing = wait(signal)
+joiner(other::Task)::Nothing = wait(other)
+
+"""Give every default thread another task, so that none still holds a waiting one."""
+move_threads_on()::Nothing = @sync for _ in 1:4 * Threads.nthreads(:default)
+    Threads.@spawn spin(0.02)
+end
+
+@testset "a waiting task says what it waits on, and reading it leaves it able to run" begin
+    @test U.knows_task_layout()
+    guard, signal, inbox, pause = ReentrantLock(), Base.Event(), Channel{Int}(0), Base.Event()
+    lock(guard)
+    held = Threads.@spawn wait(pause)
+    tasks = Dict(
+        :lock => Threads.@spawn(locker(guard)), :event => Threads.@spawn(listener(signal)),
+        :channel => Threads.@spawn(reader(inbox)), :task => Threads.@spawn(joiner(held)),
+        :sleep => Threads.@spawn(sleeper()),
+    )
+    sticky = @async listener(signal)
+    try
+        sleep(0.2)
+        queues = [Base.workqueue_for(tid).queue for tid in 1:Threads.maxthreadid()]
+        buffer = Vector{UInt}(undef, U.STACK_WORDS)
+        for (kind, task) in tasks
+            @test U.waits(task, queues)
+            # A pool of one thread is never read: nothing to check there.
+            Threads.nthreads(:default) > 1 || continue
+            words = nothing
+            for _ in 1:50
+                move_threads_on()
+                words = U.waiting_words!(buffer, task)
+                isnothing(words) || break
+            end
+            @test !isnothing(words)
+            frames = reduce(vcat, map(word -> Base.StackTraces.lookup(Ptr{Cvoid}(word)), words))
+            @test (kind, U.wait_kind(frames, HERE)) == (kind, kind)
+            @test Threads.threadid(task) == 0
+        end
+        @test isnothing(U.waiting_words!(buffer, sticky))
+        @test !U.waits(current_task(), queues)
+    finally
+        unlock(guard)
+        notify(signal)
+        notify(pause)
+        put!(inbox, 1)
+        schedule(tasks[:sleep], InterruptException(); error = true)
+    end
+    foreach(kind -> @test(timedwait(() -> istaskdone(tasks[kind]), 10.0) === :ok), keys(tasks))
+    wait(sticky)
+end
+
+# Regression: the sampler suspended the thread of a sticky task beside the thread profiler, and the process hung.
+@testset "sampling tasks beside the thread profiler neither hangs nor breaks them" begin
+    function churn()::Int
+        stop, done = time() + 10, Threads.Atomic{Int}(0)
+        inbox = Channel{Int}(4)
+        services = [Threads.@spawn(foreach(_ -> spin(1.0e-4), inbox)) for _ in 1:4]
+        while time() < stop
+            @sync for _ in 1:20
+                Threads.@spawn (yield(); put!(inbox, 1); Threads.atomic_add!(done, 1))
+                @async (sleep(1.0e-3 * rand()); yield())
+            end
+        end
+        close(inbox)
+        foreach(wait, services)
+        return done[]
+    end
+    U.with_report(tempname()) do output
+        U.reported(output, HERE; sample = true) do
+            worker = Threads.@spawn :default churn()
+            samples, buffer = U.TaskSamples(U.RawTaskTick[], Dict{Vector{UInt}, Int}()), Vector{UInt}(undef, U.STACK_WORDS)
+            # Far faster than the report samples, to meet the profiler's ticks often.
+            while !istaskdone(worker)
+                Threads.nthreads(:interactive) > 0 && fetch(Threads.@spawn :interactive U.sample_tasks!(samples, buffer))
+                yield()
+            end
+            @test fetch(worker) > 0
+        end
+    end
+end
+
+function threaded_step()::Nothing
+    Threads.@threads for _ in 1:Threads.nthreads(:default)
+        spin(1.0)
+    end
+end
+
+@testset "a @threads loop counts as the function that holds it" begin
+    lines = report_of(threaded_step, HERE)
+    functions = only(filter(startswith("WARMD-USE functions"), lines))
+    @test occursin("@threads loop", functions) && !occursin("threadsfor", functions) && !occursin("macro expansion", functions)
+    # The loop runs in tasks of its own, so only the waiting caller names the function around it.
+    Threads.nthreads(:interactive) > 0 && @test occursin("threaded_step", only(filter(startswith("WARMD-USE waiting"), lines)))
+end
+
+@testset "a run without an interactive thread says that it sampled no tasks" begin
+    lines = U.step_lines([U.ThreadTick(1, 1, [U.Stack()], Dict{UInt, U.BlockedTask}())], "no interactive thread", HERE, 8)
+    @test lines == ["waiting tasks: not sampled, no interactive thread"]
+end
+
+@testset "a closure and a keyword body count as the function that holds them" begin
+    @test U.function_name(Symbol("#outer##0#outer##1")) == "outer"
+    @test U.function_name(Symbol("#solve#12")) == "solve"
+    @test U.function_name(Symbol("#kw##solve")) == "solve"
+    @test U.function_name(Symbol("#3#4")) == "anonymous function"
+    @test U.function_name(:threadsfor_fun) == "@threads loop"
+    @test U.function_name(Symbol("#threadsfor_fun##0")) == "@threads loop"
+    @test U.function_name(:solve) == "solve"
+end
+
+@testset "the report follows the project that runs, without configuration" begin
+    mktempdir() do directory
+        root = realpath(directory)
+        write_file(name::AbstractString, text::AbstractString)::String = (path = joinpath(root, name); mkpath(dirname(path)); write(path, text); path)
+        # A toy project whose tree holds the app, with a package that it develops from outside the tree.
+        pantry = write_file("pantry/src/Pantry.jl", "weigh(spin, seconds) = spin(seconds)\n")
+        project = write_file("kitchen/Project.toml", "name = \"Kitchen\"\nuuid = \"11111111-2222-3333-4444-555555555555\"\n")
+        write_file("kitchen/Manifest.toml", "manifest_format = \"2.0\"\n\n[[deps.Pantry]]\npath = \"../pantry\"\nuuid = \"66666666-7777-8888-9999-000000000000\"\n")
+        app = write_file("kitchen/src/Kitchen.jl", "bake(weigh, spin) = weigh(spin, 1.0)\n")
+        own = U.sources(joinpath(root, "kitchen"), project, app)
+        @test U.own_file(frame(:bake, app), own) == "src/Kitchen.jl"
+        @test U.own_file(frame(:weigh, pantry), own) == "pantry/src/Pantry.jl"
+        @test isnothing(U.own_file(frame(:mul!, "/depot/LinearAlgebra/src/matmul.jl"), own))
+        kitchen = Module(:KitchenRun)
+        Base.include(kitchen, pantry)
+        Base.include(kitchen, app)
+        lines = report_of(() -> Base.invokelatest(() -> Base.invokelatest(kitchen.bake, kitchen.weigh, spin)), own)
+        functions = only(filter(startswith("WARMD-USE functions"), lines))
+        @test occursin("bake > weigh (Pantry.jl)", functions)
+
+        # A plain script outside every package: its own file is the project.
+        script = write_file("loose/script.jl", "1 + 1\n")
+        loose = U.sources(joinpath(root, "kitchen"), nothing, script)
+        @test U.own_file(frame(:main, script), loose) == "script.jl"
+        @test isnothing(U.own_file(frame(:main, joinpath(root, "loose/other.jl")), loose))
+    end
 end
 
 @testset "a script that uses the profiler keeps it" begin
@@ -123,7 +315,7 @@ end
         Profile.clear()
         Profile.@profile spin(0.5)
         own[] = length(Profile.fetch())
-    end, output, @__DIR__; sample = false)
+    end, output, HERE; sample = false)
     @test own[] > 0
     @test occursin("not sampled, since the script uses the profiler", String(take!(output)))
 end
@@ -156,7 +348,7 @@ end
     W.JOURNAL[] = log
     try
         path = joinpath(@__DIR__, "missing-directory", "usage")
-        @test U.with_report(report -> U.reported(() -> 7, report, @__DIR__; sample = false), path) == 7
+        @test U.with_report(report -> U.reported(() -> 7, report, HERE; sample = false), path) == 7
         @test occursin("cannot open the usage report", String(take!(log)))
     finally
         W.JOURNAL[] = saved
@@ -170,8 +362,8 @@ end
     saved, log = W.JOURNAL[], IOBuffer()
     W.JOURNAL[] = log
     try
-        @test U.reported(() -> 7, output, @__DIR__; sample = true) == 7
-        @test_throws W.DaemonMode.SystemExit(7) U.reported(() -> throw(W.DaemonMode.SystemExit(7)), output, @__DIR__; sample = true)
+        @test U.reported(() -> 7, output, HERE; sample = true) == 7
+        @test_throws W.DaemonMode.SystemExit(7) U.reported(() -> throw(W.DaemonMode.SystemExit(7)), output, HERE; sample = true)
         @test occursin("cannot write the usage report", String(take!(log)))
     finally
         W.JOURNAL[] = saved

@@ -1892,6 +1892,8 @@ def test_a_live_run_reports_the_threads_of_its_work(live: tuple[Path, Path]) -> 
     working = re.search(r"WARMD-USE threads \(mean of 2, \d+ samples\): working ([\d.]+)", done.stderr)
     assert working and 0.7 < float(working[1]) < 1.3, done.stderr
     assert re.search(r"WARMD-USE work by file: busy\.jl", done.stderr), done.stderr
+    assert re.search(r"WARMD-USE functions \(mean threads inside\): busy \(busy\.jl\) [\d.]+", done.stderr), done.stderr
+    assert re.search(r"WARMD-USE serial step: busy \(busy\.jl\) held \d+% of the run with 1\.0 of 2 threads busy", done.stderr), done.stderr
 
 
 @JULIA_TESTS
