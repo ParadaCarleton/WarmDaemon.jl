@@ -86,8 +86,9 @@ It does this while a `warmd run` or `warmd test` job runs.
 This lets the heap grow further between collections when memory is available.
 The governor uses Julia's default target during detected swap bursts.
 By default, it subtracts 10% of total RAM from available host memory before applying any cgroup limit.
+It then counts as free the memory that the process holds and its next allocations reuse: glibc's free lists and the empty cells of Julia's small-object pages, up to the process's resident memory beyond its live heap.
 It uses Julia's default target with less than 4 GiB free by this count.
-It can release memory below 1 GiB free by this count, with at least 10 seconds between releases.
+It can release memory below 1 GiB free before that credit, with at least 10 seconds between releases.
 By default, the governor caps the increment at the room below the heap size hint.
 To set different limits, add this line to `startup`.
 
@@ -101,7 +102,7 @@ During a governed job, read `governor.log` in the daemon's state directory, for 
 The governor logs changes between zero and positive increments, collections, and releases.
 It also logs a reading after 30 seconds without a log entry.
 Each reading includes the room below the heap hint even when the cap is off.
-It also includes the increment, free memory, live heap, swap state, and action.
+It also includes the increment, free memory, the reusable part of it, live heap, swap state, and action.
 At the start of a job, the governor trims a log over 4 MiB to its last 1 MiB.
 To disable the governor, add this line to `startup`.
 
