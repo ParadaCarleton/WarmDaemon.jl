@@ -79,7 +79,7 @@ end
 """Lines that give the mean number of the `threads` default threads in each state, and the files with the most work."""
 function thread_lines(states::AbstractDict{Symbol, <:Integer}, files::AbstractDict{String, <:Integer}, threads::Integer)::Vector{String}
     samples = sum(values(states); init = 0)
-    samples == 0 && return ["threads: no samples (the run was shorter than $DELAY s)"]
+    samples == 0 && return ["threads: no default-thread samples"]
     mean_threads(count::Integer)::String = tenths(threads * count / samples)
     part(label::AbstractString, state::Symbol)::String = "$label $(mean_threads(get(states, state, 0)))"
     line = "threads (mean of $threads, $samples samples): " * join([

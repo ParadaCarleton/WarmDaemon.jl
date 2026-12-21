@@ -39,7 +39,7 @@ end
         "threads (mean of 8, 40 samples): working 6.0, in CUDA calls or waits 0.0, stopped for the collector 0.0, idle 2.0, other 0.0",
         "work by file: a.jl 4.0, b.jl 2.0",
     ]
-    @test only(U.thread_lines(Dict{Symbol, Int}(), Dict{String, Int}(), 8)) == "threads: no samples (the run was shorter than 0.1 s)"
+    @test only(U.thread_lines(Dict{Symbol, Int}(), Dict{String, Int}(), 8)) == "threads: no default-thread samples"
     @test U.gpu_line("50\n100\nNaN\n-1\n101\n") == "GPU: mean box-wide device utilization 75% (2 device samples)"
     @test isnothing(U.gpu_line("NVIDIA-SMI has failed\n"))
 end
