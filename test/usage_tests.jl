@@ -1,3 +1,5 @@
+module UsageTests
+
 using Base.StackTraces: StackFrame
 using Profile: Profile
 using Test
@@ -76,4 +78,6 @@ end
     end, output, @__DIR__)
     @test own[] > 0
     @test occursin("the script ran the profiler itself", String(take!(output)))
+end
+
 end
