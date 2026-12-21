@@ -1509,7 +1509,7 @@ LIVE_FILES = {
     "fail.jl": 'println("before")\nlength(ARGS) > 0 ? exit(parse(Int, ARGS[1])) : error("asked to fail")\n',
     "modify.jl": 'ENV["WARMD_LEAK"] = "leaked"\ndelete!(ENV, "WARMD_TREE")\nempty!(ARGS)\n',
     "write.jl": 'write("relative_output.txt", "out")\n',
-    "busy.jl": 'function busy(stop::Real)::Float64\n    total = 0.0\n    while time() < stop\n        total += sin(total)\n    end\n    return total\nend\nbusy(time() + 4)\n',
+    "busy.jl": 'function busy(stop::Real)::Float64\n    total = 0.0\n    while time() < stop\n        total += sin(total)\n    end\n    return total\nend\nbusy(time() + 4)\nprint("1,2")\n',
     "wait.jl": 'run(`sleep 60`; wait = false)\n@async (println("WAITING"); flush(stdout))\nwait(Condition())\n',
     "orphan.jl": ('task = Threads.@spawn (stop = time() + 5; while time() < stop; GC.safepoint(); end)\n'
                   '@async (println("WAITING"); flush(stdout))\nwait(task)\n'),
@@ -1705,8 +1705,7 @@ def test_a_live_first_run_loads_the_tree_in_the_daemon_that_took_it(tmp_path: Pa
         after = daemon_pid(state)
     stdout_lines = done.stdout.splitlines()
     assert done.returncode == 0 and "ARGS 78 args.jl" in stdout_lines, done.stdout + done.stderr + log
-    report = stdout_lines[stdout_lines.index("ARGS 78 args.jl") + 1:]
-    assert report and report[0].startswith("WARMD-USE wall "), done.stdout
+    assert stdout_lines[-1] == "ARGS 78 args.jl" and "WARMD-USE wall " in done.stderr, done.stdout + done.stderr
     assert after == pid and log.count("warmd loaded") == 1 and "restarting" not in done.stderr, done.stderr + log
 
 
@@ -1880,9 +1879,7 @@ def test_a_live_run_writes_a_relative_output_into_the_job_directory(live: tuple[
 def test_a_live_run_gets_its_arguments_exactly(live: tuple[Path, Path]) -> None:
     done = live_client(live, "run", "args.jl", *ARGUMENTS)
     assert done.returncode == 0, done.stdout + done.stderr
-    printed, *report = done.stdout.splitlines()
-    assert printed == f"ARGS {','.join(argument.encode().hex() for argument in ARGUMENTS)} args.jl"
-    assert report and all(line.startswith("WARMD-USE ") for line in report), done.stdout
+    assert done.stdout == f"ARGS {','.join(argument.encode().hex() for argument in ARGUMENTS)} args.jl\n"
 
 
 @JULIA_TESTS
@@ -1890,9 +1887,11 @@ def test_a_live_run_reports_the_threads_of_its_work(live: tuple[Path, Path]) -> 
     """The daemon runs a script on one of its 2 default threads, so a busy script works on 1 thread, in its own file."""
     done = live_client(live, "run", "busy.jl")
     assert done.returncode == 0, done.stdout + done.stderr
-    working = re.search(r"WARMD-USE threads \(mean of 2, \d+ samples\): working ([\d.]+)", done.stdout)
-    assert working and 0.7 < float(working[1]) < 1.3, done.stdout
-    assert re.search(r"WARMD-USE work by file: busy\.jl", done.stdout), done.stdout
+    # Regression: the report went into the script's output, after a last line without a newline.
+    assert done.stdout == "1,2", done.stdout
+    working = re.search(r"WARMD-USE threads \(mean of 2, \d+ samples\): working ([\d.]+)", done.stderr)
+    assert working and 0.7 < float(working[1]) < 1.3, done.stderr
+    assert re.search(r"WARMD-USE work by file: busy\.jl", done.stderr), done.stderr
 
 
 @JULIA_TESTS

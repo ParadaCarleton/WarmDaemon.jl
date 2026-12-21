@@ -16,6 +16,23 @@ const BUFFER_WORDS = 40_000_000  # an hour of samples of 32 threads with stacks 
 const TOP_FILES = 6
 const NVIDIA_SMI = ("nvidia-smi", "/usr/lib/wsl/lib/nvidia-smi")  # WSL keeps it off the PATH
 
+"""The file of the last run's report, set by the daemon before it serves. The client prints it, so the script's own output stays as the script wrote it."""
+const REPORT_PATH = Ref{Union{Nothing, String}}(nothing)
+
+"""
+Whether the script at `path`, or a file it includes by a literal path, names `Profile`.
+Julia has one profiler per process, and Julia 1.14 refuses `Profile.init` while it runs. A name in a comment counts too: it costs only the thread lines.
+"""
+function uses_profiler(path::AbstractString, seen::Set{String} = Set{String}())::Bool
+    source = abspath(path)
+    (source in seen || !isfile(source)) && return false
+    push!(seen, source)
+    text = read(source, String)
+    occursin(r"\bProfile\b", text) && return true
+    included = (joinpath(dirname(source), String(only(found))) for found in eachmatch(r"\binclude\(\s*\"([^\"\n$]+)\"", text))
+    return any(file -> uses_profiler(file, seen), included)
+end
+
 """Functions of Julia's scheduler that run while a thread looks for a task."""
 const SCHEDULER = (:multiq_deletemin, :multiq_check_empty, :yield_os_thread, :trypoptask, :poptask, :jl_task_get_next, :ijl_task_get_next)
 
@@ -144,52 +161,64 @@ function counters()::NamedTuple
 end
 
 """
-    reported(work, output, tree)
-
-Return `work()`, and write its usage report to `output` when it ends, also when it throws.
-A script that runs `Profile` itself takes over the profiler, so its report has no thread lines.
+Start the slow sampler. Return a function that stops it, restores the profiler settings and returns the report's thread lines.
+A script that reached the profiler anyway keeps its own samples, and the lines say so.
 """
-function reported(work::F, output::IO, tree::AbstractString)::Any where {F}
+function start_samples(tree::AbstractString)::Function
     previous_words, previous_delay = Profile.init()
-    gpu_log = tempname()
     Profile.init(; n = BUFFER_WORDS, delay = DELAY)
     sample_words, sample_delay = Profile.init()
     Profile.clear()
+    Profile.start_timer()
+    function finish()::Vector{String}
+        full = Profile.is_buffer_full()  # Julia stops the timer when the buffer fills
+        current_words, current_delay = Profile.init()
+        own = current_words == sample_words && current_delay == sample_delay && (full || Profile.is_running())
+        Profile.stop_timer()
+        lines = full ? ["threads: the sample buffer filled, so the samples miss the end of the run"] : String[]
+        if own
+            data, lookup = Profile.retrieve()
+            (; states, files) = thread_counts(data, lookup, tree)
+            append!(lines, thread_lines(states, files, Threads.nthreads(:default)))
+            Profile.clear()
+        else
+            lines = ["threads: not sampled, since the script used the profiler"]
+        end
+        Profile.init(; n = previous_words, delay = previous_delay)
+        return lines
+    end
+    return finish
+end
+
+"""
+    reported(work, output, tree; sample)
+
+Return `work()`, and write its usage report to `output` when it ends, also when it throws.
+Pass `sample = false` for a script that runs `Profile` itself (`uses_profiler`): the profiler stays the script's, and the report has no thread lines.
+"""
+function reported(work::F, output::IO, tree::AbstractString; sample::Bool)::Any where {F}
+    gpu_log = tempname()
+    finish_samples = sample ? start_samples(tree) : () -> ["threads: not sampled, since the script uses the profiler"]
     Base.cumulative_compile_timing(true)
     meter, before = start_gpu_meter(gpu_log), counters()
-    Profile.start_timer()
     try
         return work()
     finally
         after = counters()
-        full = Profile.is_buffer_full()  # Julia stops the timer when the buffer fills
-        current_words, current_delay = Profile.init()
-        profiled = current_words == sample_words && current_delay == sample_delay && (full || Profile.is_running())
-        Profile.stop_timer()
+        thread_report = finish_samples()
         Base.cumulative_compile_timing(false)
         isnothing(meter) || (kill(meter); wait(meter))
         lines = [counter_line(before, after)]
         gpu = isfile(gpu_log) ? gpu_line(read(gpu_log, String)) : nothing
         isnothing(meter) || push!(lines, something(gpu, "GPU: no device samples"))
-        if !profiled
-            push!(lines, "threads: not sampled, since the script ran the profiler itself")
-        elseif full
-            push!(lines, "threads: the sample buffer filled, so the samples miss the end of the run")
-        end
-        if profiled
-            data, lookup = Profile.retrieve()
-            (; states, files) = thread_counts(data, lookup, tree)
-            append!(lines, thread_lines(states, files, Threads.nthreads(:default)))
-            Profile.clear()
-        end
+        append!(lines, thread_report)
         rm(gpu_log; force = true)
-        Profile.init(; n = previous_words, delay = previous_delay)
         try
             foreach(line -> println(output, "WARMD-USE ", line), lines)
             flush(output)
         catch problem
-            problem isa Base.IOError || rethrow()
-            journal("warmd: cannot send the usage report: ", Base.invokelatest(sprint, showerror, problem))
+            problem isa Union{Base.IOError, SystemError} || rethrow()
+            journal("warmd: cannot write the usage report: ", Base.invokelatest(sprint, showerror, problem))
         end
     end
 end

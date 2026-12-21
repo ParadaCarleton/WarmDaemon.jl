@@ -150,7 +150,7 @@ class Home:
 
     def __getattr__(self, name: str) -> Path:
         files = {"tree": "tree", "sock": "sock", "status": "status", "fault": "fault", "lock": "lock", "sync_lock": "sync.lock",
-                 "daemon_lock": "daemon.lock", "image": "image"}
+                 "daemon_lock": "daemon.lock", "image": "image", "usage": "usage"}
         if name not in files:
             raise AttributeError(name)
         if name == "image":  # both lanes of a repository run one image; the image installer writes the main lane's folder
@@ -488,12 +488,15 @@ def deliver(home: Home, request: bytes) -> socket.socket | None:
 
 def send_run(home: Home, found: Status, kind: str, script: str, args: list[str]) -> int | str:
     """Send the run to the daemon `found` and stream the reply (see `stream`). "GONE" only when that daemon exited, as for
-    a restart, before it took the run."""
+    a restart, before it took the run. After a script, print the daemon's report of its use of the box to stderr."""
+    home.usage.unlink(missing_ok=True)
     if (sock := deliver(home, request_bytes(Path.cwd(), kind, script, args))) is None:
         outcome: int | str = "GONE"
     else:
         with sock:
             outcome = stream(sock)
+    if isinstance(outcome, int) and home.usage.is_file():
+        print(home.usage.read_text(), end="", file=sys.stderr, flush=True)
     # Closing the connection ends a busy daemon; a hung one may not run that task, so it is killed. Its supervisor restarts it.
     if outcome == "STALL" and not exited(found.pid, 10):
         os.kill(found.pid, signal.SIGKILL)

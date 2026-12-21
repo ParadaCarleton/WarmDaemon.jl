@@ -79,7 +79,7 @@ end
         try
             withenv("PATH" => directory, "HQ_RESOURCE_REQUEST_gpus" => "1") do
                 @test Sys.which("nvidia-smi") == executable
-                @test U.reported(() -> 7, IOBuffer(), @__DIR__) == 7
+                @test U.reported(() -> 7, IOBuffer(), @__DIR__; sample = true) == 7
             end
             @test occursin("cannot start the GPU meter", String(take!(log)))
         finally
@@ -100,7 +100,7 @@ end
 @testset "a run reports its use, also when it throws, and leaves the profiler as it was" begin
     settings, output = Profile.init(), IOBuffer()
     # On a default thread, as the daemon runs its jobs: the report leaves the interactive threads out.
-    @test U.reported(() -> fetch(Threads.@spawn :default (spin(1.5); 7)), output, @__DIR__) == 7
+    @test U.reported(() -> fetch(Threads.@spawn :default (spin(1.5); 7)), output, @__DIR__; sample = true) == 7
     text = String(take!(output))
     @test all(startswith("WARMD-USE "), eachline(IOBuffer(text)))
     wall = match(r"wall ([0-9.]+) s, collector", text)
@@ -110,33 +110,44 @@ end
     @test occursin("work by file: usage_tests.jl", text)
     @test Profile.init() == settings
     @test !Profile.is_running()
-    @test_throws ErrorException("broken script") U.reported(() -> error("broken script"), output, @__DIR__)
+    @test_throws ErrorException("broken script") U.reported(() -> error("broken script"), output, @__DIR__; sample = true)
     @test occursin("WARMD-USE wall", String(take!(output)))
     @test !Profile.is_running()
 end
 
-@testset "a script that runs the profiler itself keeps its samples" begin
+@testset "a script that uses the profiler keeps it" begin
     output, own = IOBuffer(), Ref(0)
     U.reported(function ()
-        Profile.clear()
+        # Regression: Julia 1.14 throws here while another sampler runs.
         Profile.init(; n = 10^7, delay = 0.01)
+        Profile.clear()
         Profile.@profile spin(0.5)
         own[] = length(Profile.fetch())
-    end, output, @__DIR__)
+    end, output, @__DIR__; sample = false)
     @test own[] > 0
-    @test occursin("the script ran the profiler itself", String(take!(output)))
+    @test occursin("not sampled, since the script uses the profiler", String(take!(output)))
 end
 
-@testset "a disconnected usage stream preserves the script exit code" begin
+@testset "the daemon finds a profiler in a script and in the files it includes" begin
+    mktempdir() do directory
+        source(name::AbstractString, text::AbstractString)::String = (path = joinpath(directory, name); write(path, text); path)
+        source("deep.jl", "using Profile: Profile\n")
+        source("middle.jl", "include(\"deep.jl\")\ninclude(\"outer.jl\")\n")
+        @test U.uses_profiler(source("outer.jl", "include(\"middle.jl\")\n"))
+        @test !U.uses_profiler(source("plain.jl", "include(\"missing.jl\")\ninclude(joinpath(\"a\", \"b.jl\"))\nProfiles = 1\n"))
+    end
+end
+
+@testset "a report that cannot be written preserves the script exit code" begin
     output = Pipe()
     Base.link_pipe!(output)
     close(output)
     saved, log = W.JOURNAL[], IOBuffer()
     W.JOURNAL[] = log
     try
-        @test U.reported(() -> 7, output, @__DIR__) == 7
-        @test_throws W.DaemonMode.SystemExit(7) U.reported(() -> throw(W.DaemonMode.SystemExit(7)), output, @__DIR__)
-        @test occursin("cannot send the usage report", String(take!(log)))
+        @test U.reported(() -> 7, output, @__DIR__; sample = true) == 7
+        @test_throws W.DaemonMode.SystemExit(7) U.reported(() -> throw(W.DaemonMode.SystemExit(7)), output, @__DIR__; sample = true)
+        @test occursin("cannot write the usage report", String(take!(log)))
     finally
         W.JOURNAL[] = saved
     end

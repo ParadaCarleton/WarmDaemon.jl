@@ -152,6 +152,7 @@ function serve()::Union{}
     status = ENV["WARMD_STATUS"]
     write_status(status)
     Governor.LOG_PATH[] = joinpath(dirname(status), "governor.log")
+    Usage.REPORT_PATH[] = joinpath(dirname(status), "usage")
     TestOrder.load!(joinpath(dirname(status), "durations.toml"))
     journal("warmd ready, unloaded: hash $(ENV["WARMD_HASH"]) pid $(getpid()) threads $(Threads.nthreads()) socket $socket image $(unsafe_string(Base.JLOptions().image_file))")
     # The gate revises on its own terms, so DaemonMode gets no reviser.

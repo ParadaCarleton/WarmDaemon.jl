@@ -81,7 +81,7 @@ Pass `--gpus 1` to Boxrun for GPU jobs.
 
 ## Usage report
 
-Each `warmd run` ends with `WARMD-USE` lines, so no script has to measure its own use of the box:
+Each `warmd run` ends with `WARMD-USE` lines on stderr, so no script has to measure its own use of the box:
 
 - wall, collector and compile seconds, the wait for threads to stop, and allocated bytes
 - mean box-wide NVIDIA device utilization for jobs with a GPU reservation
@@ -89,7 +89,7 @@ Each `warmd run` ends with `WARMD-USE` lines, so no script has to measure its ow
 - the source files of the repository with the most work
 
 Julia threads without a task spin, so the box's CPU use counts them as busy. The report counts them as idle.
-The report samples the threads every 0.1 s. A script that runs `Profile` itself gets no thread lines.
+The report samples the threads every 0.1 s. A script that uses `Profile`, itself or in a file it includes, gets no thread lines.
 
 ## Collector
 
