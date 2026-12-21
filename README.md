@@ -86,10 +86,30 @@ Each `warmd run` ends with `WARMD-USE` lines on stderr, so no script has to meas
 - wall, collector and compile seconds, the wait for threads to stop, and allocated bytes
 - mean box-wide NVIDIA device utilization for jobs with a GPU reservation
 - the mean number of threads that worked, sat in CUDA calls, stopped for the collector, or were idle
-- the source files of the repository with the most work
+- the source files of the project with the most work
+- the functions of the project with the most threads inside, and the mean number of threads in their own code
+- serial steps: functions that held 20% of the run or more while at least half of the default threads were idle
+- the functions of the project in which tasks waited, the mean number of those tasks, and what they waited on
+- the share of the run in which sticky tasks (`@async`) were queued while a thread was idle
+- for the GPU, the number of idle device samples and the longest stretch of them
+
+The project is the daemon's tree, the packages that the active project takes by path, and the script.
+No project needs configuration.
+
+A function includes its closures and `@threads` loops.
+Functions that always appear together share one entry: `outer > inner (file)`.
+A serial step does not count the moments that an inner serial step already reports.
+The waiting line leaves out two kinds of task:
+
+- a task that was scheduled and never started, which has no stack yet
+- a sticky task (`@async`, and a task that called it) that no idle thread holds, because a read would suspend a thread
 
 Julia threads without a task spin, so the box's CPU use counts them as busy. The report counts them as idle.
-The report samples the threads every 0.1 s. A script that uses `Profile`, itself or in a file it includes, gets no thread lines.
+The report samples the threads and the waiting tasks every 0.1 s. A task on the interactive thread pool reads the waiting tasks' stacks, at most 64 at each sample.
+It does not use `Profile.@profile_walltime`, which reads one random task at each sample and replaces the thread sampler.
+A stack read never suspends a thread: that deadlocks beside the thread sampler.
+The task sampler claims a waiting task before it reads it. A task that an idle thread holds comes from the thread samples.
+A script that uses `Profile`, itself or in a file it includes, gets no thread, function or task lines.
 Set `WARMD_SAMPLE=no` for a script whose use of `Profile` this check misses. Without it, Julia 1.14 refuses that script's `Profile.init`.
 
 ## Collector
