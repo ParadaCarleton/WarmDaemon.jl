@@ -19,19 +19,33 @@ const NVIDIA_SMI = ("nvidia-smi", "/usr/lib/wsl/lib/nvidia-smi")  # WSL keeps it
 """The file of the last run's report, set by the daemon before it serves. The client prints it, so the script's own output stays as the script wrote it."""
 const REPORT_PATH = Ref{Union{Nothing, String}}(nothing)
 
+"""The string literals in the expression `part`, in order."""
+literals(part::Any)::Vector{String} = part isa String ? [part] : part isa Expr ? reduce(vcat, map(literals, part.args); init = String[]) : String[]
+
+"""Whether `part` names `Profile`. Add the literal path of each `include` call in it to `included`."""
+function names_profiler!(included::Vector{String}, part::Any)::Bool
+    part === :Profile && return true
+    part isa QuoteNode && return part.value === :Profile
+    part isa Expr || return false
+    if part.head === :call && first(part.args) === :include
+        names = literals(part)
+        isempty(names) || push!(included, joinpath(names...))
+    end
+    return any(argument -> names_profiler!(included, argument), part.args)
+end
+
 """
-Whether the script at `path`, or a file it includes, names `Profile`. Join the quoted parts of each `include` line's path, as in `include(joinpath(@__DIR__, "a.jl"))`.
-Julia has one profiler per process, and Julia 1.14 refuses `Profile.init` while it runs. A name in a comment counts too: it costs only the thread lines.
+Whether the script at `path`, or a file it includes, names `Profile`. Join the string literals of each `include` call, as in
+`include(joinpath(@__DIR__, "a.jl"))`; a path that the script computes otherwise is missed.
+Julia has one profiler per process, and Julia 1.14 refuses `Profile.init` while it runs.
 """
 function uses_profiler(path::AbstractString, seen::Set{String} = Set{String}())::Bool
     source = abspath(path)
     (source in seen || !isfile(source)) && return false
     push!(seen, source)
-    text = read(source, String)
-    occursin(r"\bProfile\b", text) && return true
-    included = (joinpath(dirname(source), (String(only(part)) for part in eachmatch(r"\"([^\"]*)\"", found.match))...)
-                for found in eachmatch(r"\binclude\([^\n]*", text))
-    return any(file -> uses_profiler(file, seen), included)
+    included = String[]
+    names_profiler!(included, Meta.parseall(read(source, String); filename = source)) && return true
+    return any(file -> uses_profiler(joinpath(dirname(source), file), seen), included)
 end
 
 """Whether to sample the threads of a run of the script at `path`. `WARMD_SAMPLE=no` leaves the profiler to a script that `uses_profiler` misses."""

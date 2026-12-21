@@ -138,6 +138,11 @@ end
         joined = source("joined.jl", "include(joinpath(@__DIR__, \"..\", \"$(basename(directory))\", \"deep.jl\"))\n")
         @test U.uses_profiler(joined)
         @test !U.samples_threads(joined)
+        # Regression: the scan read a string in the comment after the call as part of the path.
+        @test U.uses_profiler(source("commented.jl", "include(\"deep.jl\") # \"load helpers\"\n"))
+        @test U.uses_profiler(source("called.jl", "f() = Profile.@profile 1 + 1\n"))
+        @test !U.uses_profiler(source("remark.jl", "# Profile this later\n1 + 1\n"))
+        @test !U.uses_profiler(source("broken.jl", "f(\n"))
         plain = source("other.jl", "1 + 1\n")
         @test withenv(() -> U.samples_threads(plain), "WARMD_SAMPLE" => nothing)
         @test !withenv(() -> U.samples_threads(plain), "WARMD_SAMPLE" => "no")
