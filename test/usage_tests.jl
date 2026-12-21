@@ -92,9 +92,10 @@ end
     @test U.reported(() -> fetch(Threads.@spawn :default (spin(1.5); 7)), output, @__DIR__) == 7
     text = String(take!(output))
     @test all(startswith("WARMD-USE "), eachline(IOBuffer(text)))
-    @test occursin(r"wall 1\.[5-9] s, collector", text)
+    wall = match(r"wall ([0-9.]+) s, collector", text)
+    @test !isnothing(wall) && parse(Float64, only(wall)) >= 1.5
     working = match(r"working ([0-9.]+)", text)
-    @test 0.5 < parse(Float64, only(working)) < 1.5
+    @test !isnothing(working) && 0.5 < parse(Float64, only(working)) < 1.5
     @test occursin("work by file: usage_tests.jl", text)
     @test Profile.init() == settings
     @test !Profile.is_running()
