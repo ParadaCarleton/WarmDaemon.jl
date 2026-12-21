@@ -15,7 +15,7 @@ frame(name::Symbol, file::AbstractString; from_c::Bool = false)::StackFrame = St
     own, package = frame(:solve, "$TREE/src/solve.jl"), frame(:mul!, "/depot/LinearAlgebra/src/matmul.jl")
     scheduler, stopped = frame(:multiq_deletemin, "./partr.jl"), frame(:ijl_safepoint_wait_gc, "safepoint.c"; from_c = true)
     device = frame(:synchronize, "/depot/packages/CUDACore/ab1/lib/synchronization.jl")
-    state(frames...; asleep::Bool = false) = U.thread_state(StackFrame[frames...], asleep, TREE)
+    state(frames::Vararg{StackFrame}; asleep::Bool = false)::NamedTuple = U.thread_state(frames, asleep, TREE)
     @test state(own) == (; state = :work, file = "src/solve.jl")
     @test state(package, own).file == "src/solve.jl"
     @test state(frame(:other, "$TREE-old/src/solve.jl")).state === :other
@@ -25,6 +25,8 @@ frame(name::Symbol, file::AbstractString; from_c::Bool = false)::StackFrame = St
     @test state(scheduler, own).state === :idle
     @test state(stopped, own).state === :collector
     @test state(device, own).state === :cuda
+    @test state(device, scheduler, own).state === :idle
+    @test state(device, scheduler, stopped, own).state === :collector
     @test state(package).state === :other
     @test state().state === :other
     # The frames below the tree's innermost one say who called it, not what it does.

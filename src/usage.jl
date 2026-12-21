@@ -41,15 +41,22 @@ in_cuda(frame::StackFrame)::Bool = !frame.from_c && occursin(r"[/\\]CUDA(Core|)[
 The state of a thread whose stack is `frames`, innermost first, with the source file of its work, or `nothing`.
 A task that waits runs the scheduler on top of its own stack, so read the frames above the tree's innermost one first.
 """
-function thread_state(frames::AbstractVector{StackFrame}, asleep::Bool, tree::AbstractString)::@NamedTuple{state::Symbol, file::Union{Nothing, String}}
+function thread_state(frames::Frames, asleep::Bool, tree::AbstractString)::@NamedTuple{state::Symbol, file::Union{Nothing, String}} where {Frames}
     asleep && return (; state = :idle, file = nothing)
-    owner = findfirst(frame -> in_tree(frame, tree), frames)
-    above = isnothing(owner) ? frames : view(frames, 1:(owner - 1))
-    any(frame -> frame.func in STOPPED, above) && return (; state = :collector, file = nothing)
-    any(frame -> frame.func in SCHEDULER, above) && return (; state = :idle, file = nothing)
-    any(in_cuda, above) && return (; state = :cuda, file = nothing)
+    idle, cuda, owner = false, false, nothing
+    for frame in frames
+        if in_tree(frame, tree)
+            owner = frame
+            break
+        end
+        frame.func in STOPPED && return (; state = :collector, file = nothing)
+        idle |= frame.func in SCHEDULER
+        cuda |= in_cuda(frame)
+    end
+    idle && return (; state = :idle, file = nothing)
+    cuda && return (; state = :cuda, file = nothing)
     isnothing(owner) && return (; state = :other, file = nothing)
-    return (; state = :work, file = relpath(string(frames[owner].file), tree))
+    return (; state = :work, file = relpath(string(owner.file), tree))
 end
 
 """The samples of the default threads in each state, and of the working ones by source file. `data` and `lookup` come from `Profile.retrieve`."""
@@ -61,7 +68,7 @@ function thread_counts(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, t
         words = view(data, first_word:(index - Profile.nmeta - 2))
         first_word = index + 1
         Int(data[index - Profile.META_OFFSET_THREADID]) in pool || continue
-        frames = StackFrame[frame for word in words for frame in get(lookup, word, ())]
+        frames = Iterators.flatten(get(lookup, word, ()) for word in words)
         (; state, file) = thread_state(frames, data[index - Profile.META_OFFSET_SLEEPSTATE] == 2, tree)
         states[state] = get(states, state, 0) + 1
         isnothing(file) || (files[file] = get(files, file, 0) + 1)
