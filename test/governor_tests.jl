@@ -54,8 +54,9 @@ end
     """Record the action and step for each free-memory sample."""
     function readings(memory::NamedTuple, samples::NamedTuple...)::Tuple
         return map(samples) do sample
-            reading = G.decide(sample.free, typemax(Int), false, memory, sample.at * second, defaults)
-            memory = reading.memory
+            now = sample.at * second
+            reading = G.decide(sample.free, typemax(Int), false, memory, now, defaults)
+            memory = reading.wanted === :release ? (; reading.memory..., released = now) : reading.memory
             (; reading.step, reading.wanted)
         end
     end
@@ -71,7 +72,7 @@ end
           (outcome(0, :release), outcome(0, :none), outcome(0, :none),
            outcome(4gib, :none), outcome(0, :collect), outcome(0, :release))
     @test !G.release_due(gib, nothing, 0, defaults)
-    past_step = (; released = nothing, largest = 4gib)
+    past_step = (; released = nothing, largest = 4gib, fruitless = 0)
     at_hint = G.decide(10gib, 0, false, past_step, 0, defaults)
     @test (at_hint.step, at_hint.wanted, at_hint.memory.largest) == (0, :collect, 0)
     @test G.decide(10gib, 0, false, at_hint.memory, second, defaults).wanted === :none
@@ -230,7 +231,7 @@ end
 @testset "a turn counts free memory from the guard's share" begin
     mktempdir() do mount
         readings = NamedTuple[]
-        G.turn!(mount, "", Returns(nothing), Returns(nothing), G.fresh_memory(), G.Limits(; guard_share = 1);
+        G.turn!(mount, "", Returns(nothing), Returns(0), G.fresh_memory(), G.Limits(; guard_share = 1);
                 report = Base.Fix1(push!, readings), reusable = Returns(0))
         all_guarded = only(readings)
         @test all_guarded.free <= 0 && all_guarded.step == 0 && all_guarded.wanted === :release
@@ -256,10 +257,17 @@ end
         write(joinpath(mount, "memory.current"), "5000\n")
         write(joinpath(mount, "memory.stat"), "inactive_file 0\n")
         writes, releases = Int[], Ref(0)
+        release_finished = Ref(UInt64(0))
         readings = NamedTuple[]
         report = Base.Fix1(push!, readings)
-        release() = releases[] += 1
+        """Record when the release finishes. Report zero freed bytes."""
+        function release()::Int
+            releases[] += 1
+            release_finished[] = time_ns()
+            return 0
+        end
         first_turn = G.turn!(mount, "", Base.Fix1(push!, writes), release, G.fresh_memory(), defaults; report, reusable = Returns(0))
+        @test first_turn.released >= release_finished[]
         G.turn!(mount, "", Base.Fix1(push!, writes), release, first_turn, defaults; report, reusable = Returns(0))
         @test writes == [0, 0]
         @test releases[] == 1  # the second turn falls within the gap
@@ -269,6 +277,55 @@ end
         @test Set(keys(reading)) == Set((:at, :free, :reusable, :room, :live, :swapping, :step, :wanted))
         @test last(readings).wanted === :none
     end
+end
+
+@testset "releases that free nothing back off, and a release that frees memory ends the backoff" begin
+    mktempdir() do mount
+        write(joinpath(mount, "memory.max"), "1000\n")
+        write(joinpath(mount, "memory.current"), "5000\n")
+        write(joinpath(mount, "memory.stat"), "inactive_file 0\n")
+        @test G.release_gap.(0:6) == [10, 20, 40, 80, 160, 160, 160]
+        @test G.release_gap(big(5)) === G.release_gap(5)
+        # Five fruitless releases double the gap each time: the next falls due only after the doubled gap.
+        decision = G.decide(-gib, typemax(Int), false, G.fresh_memory(), 0, defaults)
+        @test decision.wanted === :release && decision.memory.fruitless == 0
+        @test decision.memory.released === nothing
+        for fruitless in 0:5
+            later = (; released = 0, largest = 0, fruitless)
+            gap = G.release_gap(fruitless)
+            @test G.decide(-gib, typemax(Int), false, later, (gap - 1) * second, defaults).wanted !== :release
+            @test G.decide(-gib, typemax(Int), false, later, (gap + 1) * second, defaults).wanted === :release
+        end
+        """Run one turn with a release that reports `freed_bytes`."""
+        run_turn(memory::NamedTuple, freed_bytes::Integer)::NamedTuple =
+            G.turn!(mount, "", Returns(nothing), Returns(freed_bytes), memory, defaults; reusable = Returns(0))
+        first_turn = run_turn(G.fresh_memory(), Int32(0))
+        @test first_turn.fruitless == 1
+        @test run_turn((; first_turn..., released = nothing), 0).fruitless == 2
+        @test run_turn((; first_turn..., released = nothing), G.FRUITLESS_BYTES).fruitless == 0
+        @test run_turn((; first_turn..., released = nothing, fruitless = G.MAX_BACKOFF), 0).fruitless == G.MAX_BACKOFF
+    end
+end
+
+@testset "a recovery clears the backoff before the next pressure episode" begin
+    backed_off = (; released = 0, largest = 0, fruitless = G.MAX_BACKOFF)
+    held_room = 10gib
+    still_low = G.decide(held_room, typemax(Int), false, backed_off, 5second, defaults; headroom = gib - 1)
+    @test still_low.memory.fruitless == G.MAX_BACKOFF
+    recovered = G.decide(held_room, typemax(Int), false, still_low.memory, 6second, defaults; headroom = gib)
+    @test recovered.memory.fruitless == 0
+    @test G.decide(held_room, typemax(Int), false, recovered.memory, 9second, defaults; headroom = 0).wanted !== :release
+    @test G.decide(held_room, typemax(Int), false, recovered.memory, 11second, defaults; headroom = 0).wanted === :release
+end
+
+@testset "a release counts only a drop in resident memory" begin
+    @test G.resident_bytes() > 0
+    unchanged = [gib, gib]
+    @test G.release_host_memory(() -> popfirst!(unchanged)) == 0
+    larger = [gib, 2gib]
+    @test G.release_host_memory(() -> popfirst!(larger)) == 0
+    smaller = [2gib, gib]
+    @test G.release_host_memory(() -> popfirst!(smaller)) == gib
 end
 
 @testset "reusable memory is glibc's free lists and Julia's empty cells, at most what stays resident past the live heap" begin
@@ -299,14 +356,14 @@ end
         write(joinpath(mount, "memory.stat"), "inactive_file 0\n")
         limits = G.Limits(; guard_share = 0, heap_cap = false)
         readings = NamedTuple[]
-        G.turn!(mount, "", Returns(nothing), Returns(nothing), G.fresh_memory(), limits;
+        G.turn!(mount, "", Returns(nothing), Returns(0), G.fresh_memory(), limits;
                 report = Base.Fix1(push!, readings), reusable = Returns(6gib))
         reading = only(readings)
         @test reading.reusable == 6gib && reading.free == gib ÷ 2 + 6gib
         @test reading.step == (gib ÷ 2 + 6gib - limits.reserve) ÷ 2
         @test reading.wanted === :release  # half a GiB of headroom is below the pressure line
         empty!(readings)
-        G.turn!(mount, "", Returns(nothing), Returns(nothing), G.fresh_memory(), limits;
+        G.turn!(mount, "", Returns(nothing), Returns(0), G.fresh_memory(), limits;
                 report = Base.Fix1(push!, readings), reusable = Returns(0))
         @test only(readings).step == 0
     end
@@ -351,7 +408,7 @@ end
 
 @testset "the heap cap switch decides whether the room below the hint bounds the step" begin
     uncapped = G.Limits(; heap_cap = false)
-    memory = (; released = nothing, largest = 4gib)
+    memory = (; released = nothing, largest = 4gib, fruitless = 0)
     capped = G.decide(10gib, 0, false, memory, 0, defaults)
     @test capped.step == 0 && capped.wanted === :collect
     reading = G.decide(10gib, 0, false, memory, 0, uncapped)

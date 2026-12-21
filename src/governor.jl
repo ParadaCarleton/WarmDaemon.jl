@@ -15,7 +15,9 @@ using ..WarmDaemon: trim_heap
 
 const GIB = 2^30
 const INTERVAL = 0.25  # seconds between readings
-const RELEASE_GAP = 10.0  # seconds between releases, each a full collection
+const RELEASE_GAP = 10  # seconds between releases, each a full collection
+const FRUITLESS_BYTES = GIB ÷ 4  # a release that frees less than this changes nothing the next one would not
+const MAX_BACKOFF = 4  # fruitless releases in a row that still double the gap: 10 s, 20 s, 40 s, 80 s, 160 s
 const SWAP_HOLD = 10.0  # seconds a swap-out keeps the step at 0: the kernel swaps in bursts
 const SWAP_RATE = 16 * 2^20  # bytes swapped out per second that count as swapping; an idle desktop trickles about 1 MiB
 
@@ -229,11 +231,12 @@ function pool_free_bytes()::Int
     return pages * POOL_PAGE - Int(ccall(:jl_gc_pool_live_bytes, Int64, ()))
 end
 
-"""This process's resident bytes, from Linux's `/proc/self/statm`; 0 elsewhere."""
+"""Read how many bytes of this process are resident in RAM."""
 function resident_bytes()::Int
-    Sys.islinux() || return 0
-    pages = parse(Int, split(read("/proc/self/statm", String))[2])
-    return pages * Int(ccall(:getpagesize, Cint, ()))
+    resident = Ref{Csize_t}()
+    status = ccall(:uv_resident_set_memory, Cint, (Ref{Csize_t},), resident)
+    status == 0 || Base.uv_error("read resident memory", status)
+    return Int(resident[])
 end
 
 """
@@ -244,8 +247,11 @@ so only resident bytes count.
 reusable_bytes(glibc::Integer, pool::Integer, resident::Integer, live::Integer)::Int =
     clamp(Int(glibc) + max(0, Int(pool)), 0, max(0, Int(resident) - Int(live)))
 
-"""This process's reusable bytes beside its `live` heap (`reusable_bytes`)."""
-host_reusable_bytes(live::Integer)::Int = reusable_bytes(glibc_free_bytes(), pool_free_bytes(), resident_bytes(), live)
+"""Read reusable bytes beside the `live` heap on Linux. Return zero elsewhere."""
+function host_reusable_bytes(live::Integer)::Int
+    Sys.islinux() || return 0
+    return reusable_bytes(glibc_free_bytes(), pool_free_bytes(), resident_bytes(), live)
+end
 
 """The cgroup v2 path in the text of `/proc/self/cgroup`, or `""` without one."""
 function cgroup_path(text::AbstractString)::String
@@ -260,11 +266,15 @@ function store_increment!(bytes::Integer)::Nothing
     return nothing
 end
 
-"""Give free heap memory back to the system: a full collection, then glibc's free lists. GPU pools hold no host memory."""
-function release_host_memory()::Nothing
+"""
+Run a full collection and trim glibc's free lists.
+Return the observed drop in resident bytes.
+"""
+function release_host_memory(read_resident::ReadResident = resident_bytes)::Int where {ReadResident}
+    before = read_resident()
     GC.gc(true)
     trim_heap()
-    return nothing
+    return max(0, before - read_resident())
 end
 
 """Collect in automatic mode to recompute the heap target."""
@@ -273,9 +283,16 @@ function collect_for_target()::Nothing
     return nothing
 end
 
-"""Whether `free` bytes at `now` call for a release, the last one having run at `released`; both are `time_ns` readings."""
-function release_due(free::Integer, released::Union{Nothing, Integer}, now::Integer, limits::Limits)::Bool
-    return !disabled(limits) && free < limits.pressure && (released === nothing || (now - released) / 1e9 > RELEASE_GAP)
+"""Double the release gap for each fruitless release, up to the backoff limit."""
+release_gap(fruitless::Integer)::Integer = RELEASE_GAP * 2^Int(clamp(fruitless, 0, MAX_BACKOFF))
+
+"""
+Check whether `free` bytes at `now` call for a release.
+Wait `gap` seconds after the last release completed at `released`.
+Both timestamps come from `time_ns()`.
+"""
+function release_due(free::Integer, released::Union{Nothing, Integer}, now::Integer, limits::Limits; gap::Real = RELEASE_GAP)::Bool
+    return !disabled(limits) && free < limits.pressure && (released === nothing || (now - released) / 1e9 > gap)
 end
 
 """
@@ -290,11 +307,13 @@ function decide(free::Integer, room::Integer, swapping::Bool, memory::NamedTuple
     bound = limits.heap_cap ? room : typemax(Int)
     step = bounded_step(free, bound, swapping, limits)
     largest = max(memory.largest, step)
-    release_due(headroom, memory.released, now, limits) && return (; step, wanted = :release, memory = (released = now, largest = step))
+    fruitless = headroom < limits.pressure ? memory.fruitless : 0
+    release_due(headroom, memory.released, now, limits; gap = release_gap(fruitless)) &&
+        return (; step, wanted = :release, memory = (; memory.released, largest = step, fruitless))
     past_hint = largest - limits.smallest > bound || (iszero(step) && largest > bound)
     excess = !iszero(largest) && (swapping || largest > free || past_hint)
-    excess && return (; step, wanted = :collect, memory = (; memory.released, largest = step))
-    return (; step, wanted = :none, memory = (; memory.released, largest))
+    excess && return (; step, wanted = :collect, memory = (; memory.released, largest = step, fruitless))
+    return (; step, wanted = :none, memory = (; memory.released, largest, fruitless))
 end
 
 """Ignore a reading: the default `report` of a turn."""
@@ -324,7 +343,11 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     if wanted === :collect || (wanted === :release && previous_largest > step)
         collect_for_target()
     end
-    wanted === :release && release()
+    if wanted === :release
+        freed = release()::Integer
+        fruitless = freed < FRUITLESS_BYTES ? min(memory.fruitless + 1, MAX_BACKOFF) : 0
+        memory = (; memory..., released = time_ns(), fruitless)
+    end
     report((; at = now, free, reusable = held, room, live = Int(live), swapping, step, wanted))
     return (; memory..., swapped, read_at, swapped_at)
 end
@@ -422,7 +445,7 @@ function trim_log(path::AbstractString)::Nothing
 end
 
 """What a governor knows before its first reading."""
-fresh_memory()::NamedTuple = (released = nothing, largest = 0)
+fresh_memory()::NamedTuple = (released = nothing, largest = 0, fruitless = 0)
 
 """Take a turn each time `timer` fires, until it closes; restore Julia's default target then."""
 function govern(timer::Timer, mount::AbstractString, group::AbstractString, set_increment::Setter, release::Release,

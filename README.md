@@ -89,6 +89,9 @@ By default, it subtracts 10% of total RAM from available host memory before appl
 It then counts as free the memory that the process holds and its next allocations reuse: glibc's free lists and the empty cells of Julia's small-object pages, up to the process's resident memory beyond its live heap.
 It uses Julia's default target with less than 4 GiB free by this count.
 It can release memory below 1 GiB free before that credit, with at least 10 seconds between releases.
+A release that reduces resident memory by less than 256 MiB doubles the gap, up to 160 seconds.
+A drop of at least 256 MiB restores the 10-second gap.
+The gap also returns to 10 seconds when headroom reaches the pressure threshold.
 By default, the governor caps the increment at the room below the heap size hint.
 To set different limits, add this line to `startup`.
 
