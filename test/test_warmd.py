@@ -2122,6 +2122,54 @@ def test_the_darwin_branches_of_the_memory_and_cpu_readings(monkeypatch: pytest.
     assert warmd.usable_cpus() == os.cpu_count()
 
 
+@pytest.mark.skipif(sys.platform == "darwin", reason="cgroups are a Linux feature")
+def test_a_passing_squeeze_leaves_the_heap_size_of_a_new_daemon_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A watchdog lowers memory.high for seconds. A hard limit on the unit or on a parent still counts."""
+    ram, unit, membership = 32 * 2**30, tmp_path / "jobs.slice" / "daemon.service", tmp_path / "membership"
+    unit.mkdir(parents=True)
+    membership.write_text("0::/jobs.slice/daemon.service\n")
+    monkeypatch.setattr(warmd, "total_memory", lambda: ram)
+    (unit / "memory.high").write_text(f"{400 * 2**20}\n")
+    (unit / "memory.max").write_text("max\n")
+    assert warmd.memory_budget(membership, tmp_path) == ram
+    (unit.parent / "memory.max").write_text(f"{ram // 2}\n")
+    assert warmd.memory_budget(membership, tmp_path) == ram // 2
+    (unit / "memory.max").write_text(f"{ram // 4}\n")
+    assert warmd.memory_budget(membership, tmp_path) == ram // 4
+    (tmp_path / "memory.max").write_text(f"{ram // 8}\n")
+    assert warmd.memory_budget(membership, tmp_path) == ram // 8
+    membership.write_text("0::/\n")
+    assert warmd.memory_budget(membership, tmp_path) == ram // 8
+
+
+@pytest.mark.parametrize("invalid_limit", ["malformed", "directory"])
+def test_a_daemon_reports_an_unreadable_hard_memory_limit(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                        invalid_limit: str) -> None:
+    home = warmd.Home(state / "toy")
+    make_repo(home.tree)
+    membership = tmp_path / "membership"
+    membership.write_text("0::/daemon.service\n")
+    limit = tmp_path / "daemon.service" / "memory.max"
+    limit.parent.mkdir()
+    if invalid_limit == "malformed":
+        limit.write_text("bad\n")
+    else:
+        limit.mkdir()
+    read_budget = warmd.memory_budget
+    monkeypatch.setattr(warmd, "STATE", state)
+    monkeypatch.setattr(warmd.sys, "platform", "linux")
+    monkeypatch.setattr(warmd, "total_memory", lambda: 32 * 2**30)
+    monkeypatch.setattr(warmd, "memory_budget", lambda: read_budget(membership, tmp_path))
+    monkeypatch.setattr(warmd.subprocess, "run", lambda *_a, **_k: pytest.fail("started Julia with a broken memory limit"))
+    monkeypatch.setenv("WARMD_SUPERVISED", "1")
+    monkeypatch.setenv("WARMD_THREADS", "2")
+    since = time.time()
+    with pytest.raises(SystemExit) as stopped:
+        warmd.daemon("toy")
+    fault = warmd.start_fault(home, since)
+    assert stopped.value.code == 2 and "cannot determine the daemon heap hint" in fault and str(limit) in fault
+
+
 def stalled_reply(sock: socket.socket, lines: list[bytes], gap: float, end: bool) -> None:
     """A daemon side that sends the ACK, then `lines` `gap` seconds apart; then, if `end`, the end token and a close, as
     DaemonMode ends a reply. Without `end` the connection stays open, as a hung run leaves it."""

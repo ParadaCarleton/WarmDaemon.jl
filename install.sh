@@ -6,8 +6,10 @@
 # Needs bash 4's coproc on this machine.
 # Install warmd on BOX and restart the daemon of REPO there. Copies the tracked files of this checkout to
 # BOX:~/.local/share/warmd, and those of REPO to the daemon's tree, so the daemon never starts on a tree that lacks a
-# hashed file. Systemd boxes get the user unit warmd@NAME, enabled and restarted; put limits such as MemoryHigh in a
-# drop-in under ~/.config/systemd/user/warmd@.service.d. Other boxes get a shell loop over `warmd daemon NAME`.
+# hashed file. Systemd boxes get the user unit warmd@NAME, enabled and restarted. Other boxes get a shell loop over
+# `warmd daemon NAME`.
+# Set a permanent memory limit with MemoryMax, in a drop-in under ~/.config/systemd/user/warmd@.service.d. The daemon's
+# heap size follows MemoryMax. It ignores MemoryHigh, which a memory watchdog lowers for seconds.
 # Refuses while a client holds the daemon's lock.
 # Refuses unless this checkout's files equal main's and main equals GitHub's, and prints the main commit it installs.
 set -euo pipefail
