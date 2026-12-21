@@ -44,6 +44,12 @@ end
     @test isnothing(U.gpu_line("NVIDIA-SMI has failed\n"))
 end
 
+@testset "the report uses the change in cumulative compile time" begin
+    before = U.counters()
+    after = merge(before, (; compile_ns = before.compile_ns + 2 * 10^9))
+    @test occursin("compiling 2.0 s summed over threads", U.counter_line(before, after))
+end
+
 @testset "a run without a GPU reservation skips the GPU meter" begin
     mktempdir() do directory
         executable = joinpath(directory, "nvidia-smi")

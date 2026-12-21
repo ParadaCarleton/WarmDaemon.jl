@@ -131,13 +131,17 @@ function counter_line(before::NamedTuple, after::NamedTuple)::String
         "wall $(seconds(after.clock - before.clock))",
         "collector $(seconds(collector.total_time)) in $(collector.pause) pauses",
         "waiting for threads to stop $(seconds(after.collector.total_time_to_safepoint - before.collector.total_time_to_safepoint))",
-        "compiling $(seconds(first(after.compiling) - first(before.compiling))) summed over threads",
+        "compiling $(seconds(after.compile_ns - before.compile_ns)) summed over threads",
         "allocated $(tenths(collector.allocd / 2^30)) GiB",
     ], ", ")
 end
 
-"""The clock and the process's exact counters now."""
-counters()::NamedTuple = (; clock = time_ns(), collector = Base.gc_num(), compiling = Base.cumulative_compile_time_ns())
+"""Read the clock, collector counters and cumulative compile time."""
+function counters()::NamedTuple
+    wall_ns, collector = time_ns(), Base.gc_num()
+    compile_ns, _ = Base.cumulative_compile_time_ns()
+    return (; clock = wall_ns, collector, compile_ns)
+end
 
 """
     reported(work, output, tree)
@@ -146,9 +150,10 @@ Return `work()`, and write its usage report to `output` when it ends, also when 
 A script that runs `Profile` itself takes over the profiler, so its report has no thread lines.
 """
 function reported(work::F, output::IO, tree::AbstractString)::Any where {F}
-    settings, gpu_log = Profile.init(), tempname()
+    previous_words, previous_delay = Profile.init()
+    gpu_log = tempname()
     Profile.init(; n = BUFFER_WORDS, delay = DELAY)
-    own = Profile.init()
+    sample_words, sample_delay = Profile.init()
     Profile.clear()
     Base.cumulative_compile_timing(true)
     meter, before = start_gpu_meter(gpu_log), counters()
@@ -158,7 +163,8 @@ function reported(work::F, output::IO, tree::AbstractString)::Any where {F}
     finally
         after = counters()
         full = Profile.is_buffer_full()  # Julia stops the timer when the buffer fills
-        profiled = Profile.init() == own && (full || Profile.is_running())
+        current_words, current_delay = Profile.init()
+        profiled = current_words == sample_words && current_delay == sample_delay && (full || Profile.is_running())
         Profile.stop_timer()
         Base.cumulative_compile_timing(false)
         isnothing(meter) || (kill(meter); wait(meter))
@@ -177,7 +183,7 @@ function reported(work::F, output::IO, tree::AbstractString)::Any where {F}
             Profile.clear()
         end
         rm(gpu_log; force = true)
-        Profile.init(; n = first(settings), delay = last(settings))
+        Profile.init(; n = previous_words, delay = previous_delay)
         try
             foreach(line -> println(output, "WARMD-USE ", line), lines)
             flush(output)
