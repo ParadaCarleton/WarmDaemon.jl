@@ -296,6 +296,16 @@ end
     end
 end
 
+@testset "a release counts only a drop in resident memory" begin
+    @test G.resident_bytes() > 0
+    unchanged = [gib, gib]
+    @test G.release_host_memory(() -> popfirst!(unchanged)) == 0
+    larger = [gib, 2gib]
+    @test G.release_host_memory(() -> popfirst!(larger)) == 0
+    smaller = [2gib, gib]
+    @test G.release_host_memory(() -> popfirst!(smaller)) == gib
+end
+
 @testset "reusable memory is glibc's free lists and Julia's empty cells, at most what stays resident past the live heap" begin
     @test G.reusable_bytes(4gib, 3gib, 12gib, gib) == 7gib
     @test G.reusable_bytes(4gib, 3gib, 6gib, gib) == 5gib  # a trim left glibc counting bytes it gave back

@@ -231,11 +231,12 @@ function pool_free_bytes()::Int
     return pages * POOL_PAGE - Int(ccall(:jl_gc_pool_live_bytes, Int64, ()))
 end
 
-"""This process's resident bytes, from Linux's `/proc/self/statm`; 0 elsewhere."""
+"""Read how many bytes of this process are resident in RAM."""
 function resident_bytes()::Int
-    Sys.islinux() || return 0
-    pages = parse(Int, split(read("/proc/self/statm", String))[2])
-    return pages * Int(ccall(:getpagesize, Cint, ()))
+    resident = Ref{Csize_t}()
+    status = ccall(:uv_resident_set_memory, Cint, (Ref{Csize_t},), resident)
+    status == 0 || Base.uv_error("read resident memory", status)
+    return Int(resident[])
 end
 
 """
@@ -246,8 +247,11 @@ so only resident bytes count.
 reusable_bytes(glibc::Integer, pool::Integer, resident::Integer, live::Integer)::Int =
     clamp(Int(glibc) + max(0, Int(pool)), 0, max(0, Int(resident) - Int(live)))
 
-"""This process's reusable bytes beside its `live` heap (`reusable_bytes`)."""
-host_reusable_bytes(live::Integer)::Int = reusable_bytes(glibc_free_bytes(), pool_free_bytes(), resident_bytes(), live)
+"""Read reusable bytes beside the `live` heap on Linux. Return zero elsewhere."""
+function host_reusable_bytes(live::Integer)::Int
+    Sys.islinux() || return 0
+    return reusable_bytes(glibc_free_bytes(), pool_free_bytes(), resident_bytes(), live)
+end
 
 """The cgroup v2 path in the text of `/proc/self/cgroup`, or `""` without one."""
 function cgroup_path(text::AbstractString)::String
@@ -263,14 +267,14 @@ function store_increment!(bytes::Integer)::Nothing
 end
 
 """
-Give free heap memory back to the system: a full collection, then glibc's free lists. GPU pools hold no host memory.
-Return the bytes freed: the live heap's drop plus the glibc free bytes the trim returned. Both are 0 when nothing was reusable.
+Run a full collection and trim glibc's free lists.
+Return the observed drop in resident bytes.
 """
-function release_host_memory()::Int
-    live_before, glibc_before = Int(ccall(:jl_gc_live_bytes, Int64, ())), glibc_free_bytes()
+function release_host_memory(read_resident::ReadResident = resident_bytes)::Int where {ReadResident}
+    before = read_resident()
     GC.gc(true)
     trim_heap()
-    return max(0, live_before - Int(ccall(:jl_gc_live_bytes, Int64, ()))) + glibc_before
+    return max(0, before - read_resident())
 end
 
 """Collect in automatic mode to recompute the heap target."""
