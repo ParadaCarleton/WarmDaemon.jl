@@ -201,8 +201,11 @@ function glibc_free_bytes()::Int
     return Int(ccall(mallinfo2, MallInfo2, ()).fordblks)
 end
 
-"""Size classes and page bytes of Julia's small-object pools on 64-bit Julia with default pages (`JL_GC_N_POOLS`, `GC_PAGE_SZ`)."""
-const POOL_CLASSES, POOL_PAGE = 49, 2^14
+"""Size classes of Julia's small-object pools on 64-bit Julia (`JL_GC_N_POOLS` in Julia's `src/julia_internal.h`)."""
+const POOL_CLASSES = 49
+
+"""Bytes of a pool page with Julia's default pages (`GC_PAGE_SZ` in Julia's `src/gc-stock.h`)."""
+const POOL_PAGE = 2^14
 
 """Julia's per-class counts of the pages its last sweep kept (`jl_gc_page_fragmentation_stats`), or `C_NULL` where Julia lacks them."""
 const POOL_STATS = OncePerProcess{Ptr{NTuple{2, Csize_t}}}() do
