@@ -23,8 +23,14 @@ const STOPPED = (:jl_safepoint_wait_gc, :ijl_safepoint_wait_gc)
 """`number` with one decimal."""
 tenths(number::Real)::String = string(round(Float64(number); digits = 1))
 
-"""Whether `frame` is Julia code from a file under `tree`."""
-in_tree(frame::StackFrame, tree::AbstractString)::Bool = !frame.from_c && startswith(string(frame.file), tree)
+"""Whether `frame` is Julia code below the directory `tree`."""
+function in_tree(frame::StackFrame, tree::AbstractString)::Bool
+    frame.from_c && return false
+    file = string(frame.file)
+    length_in_bytes = ncodeunits(tree)
+    return startswith(file, tree) && ncodeunits(file) > length_in_bytes &&
+           (endswith(tree, '/') || codeunit(file, length_in_bytes + 1) == UInt8('/'))
+end
 
 """Whether `frame` is Julia code of CUDA.jl."""
 in_cuda(frame::StackFrame)::Bool = !frame.from_c && occursin(r"[/\\]CUDA(Core|)[/\\]", string(frame.file))
@@ -41,7 +47,7 @@ function thread_state(frames::AbstractVector{StackFrame}, asleep::Bool, tree::Ab
     any(frame -> frame.func in SCHEDULER, above) && return (; state = :idle, file = nothing)
     any(in_cuda, above) && return (; state = :cuda, file = nothing)
     isnothing(owner) && return (; state = :other, file = nothing)
-    return (; state = :work, file = basename(string(frames[owner].file)))
+    return (; state = :work, file = relpath(string(frames[owner].file), tree))
 end
 
 """The samples of the default threads in each state, and of the working ones by source file. `data` and `lookup` come from `Profile.retrieve`."""

@@ -14,8 +14,10 @@ frame(name::Symbol, file::AbstractString; from_c::Bool = false)::StackFrame = St
     scheduler, stopped = frame(:multiq_deletemin, "./partr.jl"), frame(:ijl_safepoint_wait_gc, "safepoint.c"; from_c = true)
     device = frame(:synchronize, "/depot/packages/CUDACore/ab1/lib/synchronization.jl")
     state(frames...; asleep::Bool = false) = U.thread_state(StackFrame[frames...], asleep, TREE)
-    @test state(own) == (; state = :work, file = "solve.jl")
-    @test state(package, own).file == "solve.jl"
+    @test state(own) == (; state = :work, file = "src/solve.jl")
+    @test state(package, own).file == "src/solve.jl"
+    @test state(frame(:other, "$TREE-old/src/solve.jl")).state === :other
+    @test state(frame(:other, "$TREE/test/solve.jl")).file == "test/solve.jl"
     @test state(own; asleep = true).state === :idle
     # A task that waits runs the scheduler on top of its own stack.
     @test state(scheduler, own).state === :idle
