@@ -287,8 +287,9 @@ end
 release_gap(fruitless::Integer)::Float64 = RELEASE_GAP * 2^clamp(fruitless, 0, MAX_BACKOFF)
 
 """
-Whether `free` bytes at `now` call for a release, the last one having run at `released`; both are `time_ns` readings.
-Releases keep `gap` seconds apart.
+Check whether `free` bytes at `now` call for a release.
+Wait `gap` seconds after the last release completed at `released`.
+Both timestamps come from `time_ns()`.
 """
 function release_due(free::Integer, released::Union{Nothing, Integer}, now::Integer, limits::Limits; gap::Real = RELEASE_GAP)::Bool
     return !disabled(limits) && free < limits.pressure && (released === nothing || (now - released) / 1e9 > gap)
@@ -308,7 +309,7 @@ function decide(free::Integer, room::Integer, swapping::Bool, memory::NamedTuple
     largest = max(memory.largest, step)
     fruitless = headroom < limits.pressure ? memory.fruitless : 0
     release_due(headroom, memory.released, now, limits; gap = release_gap(fruitless)) &&
-        return (; step, wanted = :release, memory = (; released = now, largest = step, fruitless))
+        return (; step, wanted = :release, memory = (; memory.released, largest = step, fruitless))
     past_hint = largest - limits.smallest > bound || (iszero(step) && largest > bound)
     excess = !iszero(largest) && (swapping || largest > free || past_hint)
     excess && return (; step, wanted = :collect, memory = (; memory.released, largest = step, fruitless))
@@ -344,7 +345,8 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     end
     if wanted === :release
         freed = release()::Int
-        memory = (; memory..., fruitless = freed < FRUITLESS_BYTES ? min(memory.fruitless + 1, MAX_BACKOFF) : 0)
+        fruitless = freed < FRUITLESS_BYTES ? min(memory.fruitless + 1, MAX_BACKOFF) : 0
+        memory = (; memory..., released = time_ns(), fruitless)
     end
     report((; at = now, free, reusable = held, room, live = Int(live), swapping, step, wanted))
     return (; memory..., swapped, read_at, swapped_at)

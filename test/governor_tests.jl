@@ -54,8 +54,9 @@ end
     """Record the action and step for each free-memory sample."""
     function readings(memory::NamedTuple, samples::NamedTuple...)::Tuple
         return map(samples) do sample
-            reading = G.decide(sample.free, typemax(Int), false, memory, sample.at * second, defaults)
-            memory = reading.memory
+            now = sample.at * second
+            reading = G.decide(sample.free, typemax(Int), false, memory, now, defaults)
+            memory = reading.wanted === :release ? (; reading.memory..., released = now) : reading.memory
             (; reading.step, reading.wanted)
         end
     end
@@ -256,10 +257,17 @@ end
         write(joinpath(mount, "memory.current"), "5000\n")
         write(joinpath(mount, "memory.stat"), "inactive_file 0\n")
         writes, releases = Int[], Ref(0)
+        release_finished = Ref(UInt64(0))
         readings = NamedTuple[]
         report = Base.Fix1(push!, readings)
-        release() = (releases[] += 1; 0)
+        """Record when the release finishes. Report zero freed bytes."""
+        function release()::Int
+            releases[] += 1
+            release_finished[] = time_ns()
+            return 0
+        end
         first_turn = G.turn!(mount, "", Base.Fix1(push!, writes), release, G.fresh_memory(), defaults; report, reusable = Returns(0))
+        @test first_turn.released >= release_finished[]
         G.turn!(mount, "", Base.Fix1(push!, writes), release, first_turn, defaults; report, reusable = Returns(0))
         @test writes == [0, 0]
         @test releases[] == 1  # the second turn falls within the gap
@@ -280,6 +288,7 @@ end
         # Five fruitless releases double the gap each time: the next falls due only after the doubled gap.
         decision = G.decide(-gib, typemax(Int), false, G.fresh_memory(), 0, defaults)
         @test decision.wanted === :release && decision.memory.fruitless == 0
+        @test decision.memory.released === nothing
         for fruitless in 0:5
             later = (; released = 0, largest = 0, fruitless)
             gap = G.release_gap(fruitless)
