@@ -23,7 +23,7 @@ const SCHEDULER = (:multiq_deletemin, :multiq_check_empty, :yield_os_thread, :tr
 const STOPPED = (:jl_safepoint_wait_gc, :ijl_safepoint_wait_gc)
 
 """`number` with one decimal."""
-tenths(number::Real)::String = string(round(Float64(number); digits = 1))
+tenths(number::Real)::String = string(round(float(number); digits = 1))
 
 """Whether `frame` is Julia code below the directory `tree`."""
 function in_tree(frame::StackFrame, tree::AbstractString)::Bool

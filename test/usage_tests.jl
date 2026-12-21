@@ -50,6 +50,11 @@ end
     @test occursin("compiling 2.0 s summed over threads", U.counter_line(before, after))
 end
 
+@testset "rounding preserves the range of the input type" begin
+    number = big"1e350"
+    @test parse(BigFloat, U.tenths(number)) ≈ number
+end
+
 @testset "a run without a GPU reservation skips the GPU meter" begin
     mktempdir() do directory
         executable = joinpath(directory, "nvidia-smi")
