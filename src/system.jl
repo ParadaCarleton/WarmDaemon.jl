@@ -5,6 +5,29 @@ const JOURNAL = Ref{IO}()
 journal(parts...)::Nothing = (println(JOURNAL[], Libc.strftime("%F %T ", time()), parts...); flush(JOURNAL[]))
 
 """
+Write the profile report that a SIGUSR1 (Linux) or SIGINFO (macOS) asks for, per thread and task, to the journal.
+Julia's own report goes to `stderr`, which DaemonMode points at the client's socket while a job runs.
+"""
+function report_stacks()::Nothing
+    buffer = IOBuffer()
+    output = IOContext(buffer, :displaysize => (24, 80))
+    with_logger(ConsoleLogger(output)) do
+        Profile.print(output; groupby = [:thread, :task])
+    end
+    report = take!(buffer)
+    stream = JOURNAL[]
+    try
+        journal("warmd: profile report on request:")
+        write(stream, report) == length(report) || throw(Base.IOError("short profile report write", Base.UV_EIO))
+        flush(stream)
+    catch problem
+        problem isa Union{SystemError, Base.IOError} || rethrow()
+        @error "warmd: could not write the profile report" exception = (problem, catch_backtrace())
+    end
+    return nothing
+end
+
+"""
 Leave at once, skipping `atexit` hooks and finalizers, which can hang a process that served many runs. Child processes,
 such as the precompile of a load whose client left, die first: they would run on outside any job.
 """

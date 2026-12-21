@@ -3,6 +3,7 @@ using WarmDaemon: WarmDaemon as W
 # A child process, so that nothing but `using WarmDaemon` can have loaded `Profile`.
 const SIGNAL_CHILD = """
 using WarmDaemon
+@assert WarmDaemon.Profile.peek_report[] === WarmDaemon.Profile._peek_report "import replaced the profile callback"
 world = Base.get_world_counter()
 println(stderr, "warmd-profile-ready")
 readline()
@@ -186,5 +187,68 @@ println("warmd-trace-off: ", W.compile_trace_on() === false)
             close(watchdog)
             kill(child, Base.SIGKILL)
         end
+    end
+end
+
+@testset "an empty profile warns in the daemon journal" begin
+    W.Profile.init()  # a signal's own sampling allocates the buffer; without it `print` throws
+    W.Profile.clear()
+    saved, journal_buffer, client_log = W.JOURNAL[], IOBuffer(), IOBuffer()
+    W.JOURNAL[] = journal_buffer
+    try
+        W.with_logger(W.ConsoleLogger(client_log)) do
+            W.report_stacks()
+        end
+        @test occursin("no samples collected", String(take!(journal_buffer)))
+        @test isempty(take!(client_log))
+    finally
+        W.JOURNAL[] = saved
+    end
+end
+
+struct UnavailableProfileJournal <: IO end
+
+Base.unsafe_write(::UnavailableProfileJournal, ::Ptr{UInt8}, ::UInt) =
+    throw(Base.IOError("injected journal failure", Base.UV_EIO))
+
+@testset "a journal write failure leaves later profile reports available" begin
+    saved = W.JOURNAL[]
+    try
+        W.JOURNAL[] = UnavailableProfileJournal()
+        @test_logs (:error, "warmd: could not write the profile report") W.report_stacks()
+        recovered = IOBuffer()
+        W.JOURNAL[] = recovered
+        W.report_stacks()
+        @test occursin("warmd: profile report on request:", String(take!(recovered)))
+    finally
+        W.JOURNAL[] = saved
+    end
+end
+
+@testset "a profile report goes to the journal, not to the client's stderr" begin
+    saved, journal_buffer = W.JOURNAL[], IOBuffer()
+    W.JOURNAL[] = journal_buffer
+    waiting, finish = Base.Event(), Base.Event()
+    worker = Threads.@spawn (notify(waiting); wait(finish))
+    try
+        wait(waiting)
+        mktemp() do _, client_stderr
+            redirect_stderr(client_stderr) do
+                W.Profile.@profile sleep(0.2)
+                withenv("COLUMNS" => "unknown", "LINES" => "") do
+                    W.report_stacks()
+                end
+            end
+            flush(client_stderr)
+            seekstart(client_stderr)
+            @test isempty(read(client_stderr, String))
+        end
+        text = String(take!(journal_buffer))
+        @test occursin("warmd: profile report on request:", text)
+        @test occursin("Total snapshots", text)
+    finally
+        W.JOURNAL[] = saved
+        notify(finish)
+        wait(worker)
     end
 end

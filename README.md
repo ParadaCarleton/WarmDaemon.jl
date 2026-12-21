@@ -184,7 +184,14 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 
 ## Profile signals
 
-- Send SIGUSR1 (Linux) or SIGINFO (macOS) to the daemon to print each thread's stack into the running job's output.
+- Send `SIGUSR1` (Linux) or `SIGINFO` (macOS) to the daemon's Julia process.
+- Julia writes each thread's backtrace at once to its current stderr. During a request, that is the running job's output.
+- Julia then samples for one second by default, unless a profiler already runs. Set a different duration with `Profile.set_peek_duration`.
+- A script's run holds the profiler for its usage sampler, so Julia takes no profile then. Pass `WARMD_SAMPLE=no` to get one.
+- The daemon writes the sampled stacks, by thread and task, to its log.
+  - For systemd, run `journalctl --user -u warmd@NAME`.
+  - For a shell loop, read `~/.local/state/warmd/NAME/loop.log`.
+  - For macOS, read `~/.local/state/warmd/NAME/daemon.log`.
 - The signal also turns on Julia's compile trace. The daemon writes each trace line to its journal, never to a client.
 - The usage sampler holds the profiler, so Julia does not turn that trace off. The first request after a trace line turns it off and journals it.
 - A signal to an idle daemon starts a short profile, and Julia turns the trace off when it ends. A request waits for that profile first.
