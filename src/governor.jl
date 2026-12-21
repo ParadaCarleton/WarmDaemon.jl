@@ -15,7 +15,7 @@ using ..WarmDaemon: trim_heap
 
 const GIB = 2^30
 const INTERVAL = 0.25  # seconds between readings
-const RELEASE_GAP = 10.0  # seconds between releases, each a full collection
+const RELEASE_GAP = 10  # seconds between releases, each a full collection
 const FRUITLESS_BYTES = GIB ÷ 4  # a release that frees less than this changes nothing the next one would not
 const MAX_BACKOFF = 4  # fruitless releases in a row that still double the gap: 10 s, 20 s, 40 s, 80 s, 160 s
 const SWAP_HOLD = 10.0  # seconds a swap-out keeps the step at 0: the kernel swaps in bursts
@@ -283,8 +283,8 @@ function collect_for_target()::Nothing
     return nothing
 end
 
-"""Seconds between releases after `fruitless` releases in a row freed under `FRUITLESS_BYTES`: the gap doubles with each."""
-release_gap(fruitless::Integer)::Float64 = RELEASE_GAP * 2^clamp(fruitless, 0, MAX_BACKOFF)
+"""Double the release gap for each fruitless release, up to the backoff limit."""
+release_gap(fruitless::Integer)::Integer = RELEASE_GAP * 2^Int(clamp(fruitless, 0, MAX_BACKOFF))
 
 """
 Check whether `free` bytes at `now` call for a release.
@@ -344,7 +344,7 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
         collect_for_target()
     end
     if wanted === :release
-        freed = release()::Int
+        freed = release()::Integer
         fruitless = freed < FRUITLESS_BYTES ? min(memory.fruitless + 1, MAX_BACKOFF) : 0
         memory = (; memory..., released = time_ns(), fruitless)
     end

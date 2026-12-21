@@ -284,7 +284,8 @@ end
         write(joinpath(mount, "memory.max"), "1000\n")
         write(joinpath(mount, "memory.current"), "5000\n")
         write(joinpath(mount, "memory.stat"), "inactive_file 0\n")
-        @test G.release_gap.(0:6) == [10.0, 20.0, 40.0, 80.0, 160.0, 160.0, 160.0]
+        @test G.release_gap.(0:6) == [10, 20, 40, 80, 160, 160, 160]
+        @test G.release_gap(big(5)) === G.release_gap(5)
         # Five fruitless releases double the gap each time: the next falls due only after the doubled gap.
         decision = G.decide(-gib, typemax(Int), false, G.fresh_memory(), 0, defaults)
         @test decision.wanted === :release && decision.memory.fruitless == 0
@@ -292,12 +293,13 @@ end
         for fruitless in 0:5
             later = (; released = 0, largest = 0, fruitless)
             gap = G.release_gap(fruitless)
-            @test G.decide(-gib, typemax(Int), false, later, round(Int, (gap - 1) * 1e9), defaults).wanted !== :release
-            @test G.decide(-gib, typemax(Int), false, later, round(Int, (gap + 1) * 1e9), defaults).wanted === :release
+            @test G.decide(-gib, typemax(Int), false, later, (gap - 1) * second, defaults).wanted !== :release
+            @test G.decide(-gib, typemax(Int), false, later, (gap + 1) * second, defaults).wanted === :release
         end
-        # `turn!` counts a release by what it freed.
-        run_turn(memory, freed_bytes) = G.turn!(mount, "", Returns(nothing), () -> freed_bytes, memory, defaults; reusable = Returns(0))
-        first_turn = run_turn(G.fresh_memory(), 0)
+        """Run one turn with a release that reports `freed_bytes`."""
+        run_turn(memory::NamedTuple, freed_bytes::Integer)::NamedTuple =
+            G.turn!(mount, "", Returns(nothing), Returns(freed_bytes), memory, defaults; reusable = Returns(0))
+        first_turn = run_turn(G.fresh_memory(), Int32(0))
         @test first_turn.fruitless == 1
         @test run_turn((; first_turn..., released = nothing), 0).fruitless == 2
         @test run_turn((; first_turn..., released = nothing), G.FRUITLESS_BYTES).fruitless == 0
