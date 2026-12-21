@@ -134,7 +134,27 @@ end
         source("deep.jl", "using Profile: Profile\n")
         source("middle.jl", "include(\"deep.jl\")\ninclude(\"outer.jl\")\n")
         @test U.uses_profiler(source("outer.jl", "include(\"middle.jl\")\n"))
+        # Regression: the scan missed a path that `joinpath` builds.
+        joined = source("joined.jl", "include(joinpath(@__DIR__, \"..\", \"$(basename(directory))\", \"deep.jl\"))\n")
+        @test U.uses_profiler(joined)
+        @test !U.samples_threads(joined)
+        plain = source("other.jl", "1 + 1\n")
+        @test withenv(() -> U.samples_threads(plain), "WARMD_SAMPLE" => nothing)
+        @test !withenv(() -> U.samples_threads(plain), "WARMD_SAMPLE" => "no")
+        @test_throws ArgumentError withenv(() -> U.samples_threads(plain), "WARMD_SAMPLE" => "off")
         @test !U.uses_profiler(source("plain.jl", "include(\"missing.jl\")\ninclude(joinpath(\"a\", \"b.jl\"))\nProfiles = 1\n"))
+    end
+end
+
+@testset "a script runs when its report file cannot open" begin
+    saved, log = W.JOURNAL[], IOBuffer()
+    W.JOURNAL[] = log
+    try
+        path = joinpath(@__DIR__, "missing-directory", "usage")
+        @test U.with_report(report -> U.reported(() -> 7, report, @__DIR__; sample = false), path) == 7
+        @test occursin("cannot open the usage report", String(take!(log)))
+    finally
+        W.JOURNAL[] = saved
     end
 end
 

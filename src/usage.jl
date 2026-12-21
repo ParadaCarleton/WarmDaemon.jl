@@ -20,7 +20,7 @@ const NVIDIA_SMI = ("nvidia-smi", "/usr/lib/wsl/lib/nvidia-smi")  # WSL keeps it
 const REPORT_PATH = Ref{Union{Nothing, String}}(nothing)
 
 """
-Whether the script at `path`, or a file it includes by a literal path, names `Profile`.
+Whether the script at `path`, or a file it includes, names `Profile`. Join the quoted parts of each `include` line's path, as in `include(joinpath(@__DIR__, "a.jl"))`.
 Julia has one profiler per process, and Julia 1.14 refuses `Profile.init` while it runs. A name in a comment counts too: it costs only the thread lines.
 """
 function uses_profiler(path::AbstractString, seen::Set{String} = Set{String}())::Bool
@@ -29,8 +29,32 @@ function uses_profiler(path::AbstractString, seen::Set{String} = Set{String}()):
     push!(seen, source)
     text = read(source, String)
     occursin(r"\bProfile\b", text) && return true
-    included = (joinpath(dirname(source), String(only(found))) for found in eachmatch(r"\binclude\(\s*\"([^\"\n$]+)\"", text))
+    included = (joinpath(dirname(source), (String(only(part)) for part in eachmatch(r"\"([^\"]*)\"", found.match))...)
+                for found in eachmatch(r"\binclude\([^\n]*", text))
     return any(file -> uses_profiler(file, seen), included)
+end
+
+"""Whether to sample the threads of a run of the script at `path`. `WARMD_SAMPLE=no` leaves the profiler to a script that `uses_profiler` misses."""
+function samples_threads(path::AbstractString)::Bool
+    choice = get(ENV, "WARMD_SAMPLE", "yes")
+    choice in ("yes", "no") || throw(ArgumentError("WARMD_SAMPLE must be yes or no, got $choice"))
+    return choice == "yes" && !uses_profiler(path)
+end
+
+"""`work(report)` with the report file at `path` open for writing. Without that file, journal the reason and discard the report: the script still runs."""
+function with_report(work::F, path::AbstractString)::Any where {F}
+    report = try
+        open(path, "w")
+    catch problem
+        problem isa SystemError || rethrow()
+        journal("warmd: cannot open the usage report: ", Base.invokelatest(sprint, showerror, problem))
+        devnull
+    end
+    try
+        return work(report)
+    finally
+        close(report)
+    end
 end
 
 """Functions of Julia's scheduler that run while a thread looks for a task."""

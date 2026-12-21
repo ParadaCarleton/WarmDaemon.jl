@@ -68,8 +68,8 @@ function perform(request::Request, script_module::Module)::Int
     request.kind === :test && return run_tests(SETTINGS[].suite, request.args, script_module)
     script = joinpath(SETTINGS[].tree, request.script)
     Core.eval(Base, :(PROGRAM_FILE = $script))
-    open(Usage.REPORT_PATH[]::String, "w") do report
-        Usage.reported(() -> Base.include(script_module, script), report, SETTINGS[].tree; sample = !Usage.uses_profiler(script))
+    Usage.with_report(Usage.REPORT_PATH[]::String) do report
+        Usage.reported(() -> Base.include(script_module, script), report, SETTINGS[].tree; sample = Usage.samples_threads(script))
     end
     return 0
 end

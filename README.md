@@ -90,6 +90,7 @@ Each `warmd run` ends with `WARMD-USE` lines on stderr, so no script has to meas
 
 Julia threads without a task spin, so the box's CPU use counts them as busy. The report counts them as idle.
 The report samples the threads every 0.1 s. A script that uses `Profile`, itself or in a file it includes, gets no thread lines.
+Set `WARMD_SAMPLE=no` for a script whose use of `Profile` this check misses. Without it, Julia 1.14 refuses that script's `Profile.init`.
 
 ## Collector
 
