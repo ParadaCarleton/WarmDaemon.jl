@@ -1951,6 +1951,18 @@ def test_a_live_extension_fixed_after_a_failed_load_initializes_once(tmp_path: P
 
 
 @JULIA_TESTS
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads the daemon's descriptors in /proc")
+def test_a_live_run_leaves_the_daemon_its_own_stdout_and_stderr(live: tuple[Path, Path]) -> None:
+    """Regression: Julia's redirect restore left the daemon's fds 1 and 2 on the last run's client socket. The daemon lost
+    each line it wrote to them between runs, such as a task's error report or a profile signal's thread dump."""
+    done = live_client(live, "run", "check.jl")
+    assert done.returncode == 0, done.stdout + done.stderr
+    pid = daemon_pid(live[0])
+    targets = [os.readlink(f"/proc/{pid}/fd/{fd}") for fd in (1, 2)]
+    assert not any(target.startswith("socket:") for target in targets), targets
+
+
+@JULIA_TESTS
 def test_a_live_run_writes_a_relative_output_into_the_job_directory(live: tuple[Path, Path]) -> None:
     """Regression: the daemon ran scripts in its tree, so a relative output path wrote into home."""
     state, repo = live
