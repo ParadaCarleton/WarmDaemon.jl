@@ -150,10 +150,25 @@ def test_the_supervisor_kills_a_daemon_only_when_its_request_loses_the_client_le
                           f'exec sleep {30 if client_exited else 4}\n')
         done = start(state, WARMD_THREADS="2", PATH=path)
     if client_exited:
-        assert done.returncode == 256 - signal.SIGKILL and f"client {pid} exited" in done.stderr, done.stderr
+        assert done.returncode == 256 - signal.SIGKILL and f"client {pid} left" in done.stderr, done.stderr
     else:
         assert done.returncode == 0 and "killing" not in done.stderr, done.stderr
     assert not home.job.exists() and not home.status.exists()
+
+
+def test_supervisor_rechecks_the_request_under_the_job_file_lock(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """An expired request cannot cause the watchdog to kill a successor."""
+    home = warmd.Home(state / "toy")
+    home.root.mkdir()
+    expired = warmd.Job(client_pid=41, lease="old", kill_seconds=180.0)
+    successor = warmd.Job(client_pid=42, lease="new", kill_seconds=180.0)
+    server = SimpleNamespace(pid=43, kill=lambda: pytest.fail("killed while the expired request was unconfirmed"))
+    monkeypatch.setattr(warmd, "read_job", lambda home: successor)
+    assert not warmd.kill_abandoned_request(server, home, "toy", expired)
+    monkeypatch.setattr(warmd, "read_job", lambda home: expired)
+    with home.job.with_suffix(".lock").open("a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        assert not warmd.kill_abandoned_request(server, home, "toy", expired)
 
 
 def repo_hash(repo: Path) -> str:

@@ -756,6 +756,21 @@ def client_still_connected(home: Home, token: str) -> bool:
 SUPERVISOR_POLL_SECONDS = 1.0
 
 
+def kill_abandoned_request(server: subprocess.Popen[bytes], home: Home, name: str, job: Job) -> bool:
+    """Confirm the expired request under the same lock used for job-file updates."""
+    with home.job.with_suffix(".lock").open("a") as guard:
+        try:
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return False
+        if read_job(home) != job:
+            return False
+        print(f"warmd daemon {name}: client {job.client_pid} left over {job.kill_seconds:.0f} s ago, and the daemon "
+              f"(pid {server.pid}) still serves its request; killing it", file=sys.stderr, flush=True)
+        server.kill()
+        return True
+
+
 def supervise(server: subprocess.Popen[bytes], home: Home, name: str) -> int:
     """Wait for `server` to exit and return its exit code. Kill it once the client of its request has been gone for the job
     file's `kill_seconds`. A daemon whose job swaps the box can be too slow to end the job or exit by itself."""
@@ -769,10 +784,7 @@ def supervise(server: subprocess.Popen[bytes], home: Home, name: str) -> int:
                 gone = None
             elif gone is None or gone[0] != job.lease:
                 gone = (job.lease, time.monotonic())
-            elif time.monotonic() - gone[1] > job.kill_seconds:
-                print(f"warmd daemon {name}: client {job.client_pid} exited over {job.kill_seconds:.0f} s ago, and the daemon "
-                      f"(pid {server.pid}) still serves its request; killing it", file=sys.stderr, flush=True)
-                server.kill()
+            elif time.monotonic() - gone[1] > job.kill_seconds and kill_abandoned_request(server, home, name, job):
                 return server.wait()
     except BaseException:
         server.kill()  # a supervisor that fails must not leave a server that its next start cannot replace

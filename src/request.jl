@@ -180,17 +180,29 @@ function watch_client(client::IO, busy::Threads.Atomic{Bool})::Task
     end
 end
 
+"""Update the job file under the watchdog's lock. Keep the lock outside the work itself."""
+function update_job_file(work::F, path::AbstractString) where {F}
+    return open(path * ".lock", "a") do guard
+        flock_exclusive(guard)
+        work()
+    end
+end
+
 """
 Return `work()`, with the job file naming `client_pid`, its `lease`, and `KILL_SECONDS` meanwhile. The supervisor kills
 the daemon once that client has been gone that long and the file remains.
 """
 function with_job_file(work::Function, path::AbstractString, client_pid::Integer, lease::AbstractString)::Int
     open(io -> TOML.print(io, Dict("client_pid" => client_pid, "lease" => lease, "kill_seconds" => KILL_SECONDS)), path * ".partial", "w")
-    mv(path * ".partial", path; force = true)
+    update_job_file(path) do
+        mv(path * ".partial", path; force = true)
+    end
     try
         return work()
     finally
-        rm(path; force = true)
+        update_job_file(path) do
+            rm(path; force = true)
+        end
     end
 end
 
