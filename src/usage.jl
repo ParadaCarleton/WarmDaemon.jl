@@ -90,7 +90,7 @@ struct Source
 end
 
 """The code of the project that runs."""
-const Sources = Vector{Source}
+const Sources = AbstractVector{Source}
 
 """`path` as given and with its links resolved, as frames can name it either way."""
 spellings(path::AbstractString)::Vector{String} = unique!([abspath(path), ispath(path) ? realpath(path) : abspath(path)])
@@ -124,7 +124,7 @@ end
 The code of a run: the directory `tree`, the packages that `project` takes by path from elsewhere, and `script` when
 it lies outside `tree`. Julia's own depots and this package do not count, unless they are in `tree`.
 """
-function sources(tree::AbstractString, project::Union{Nothing, AbstractString}, script::Union{Nothing, AbstractString})::Sources
+function sources(tree::AbstractString, project::Union{Nothing, AbstractString}, script::Union{Nothing, AbstractString})::Vector{Source}
     roots = spellings(tree)
     found = [Source(path, "") for path in roots]
     outside(path::AbstractString)::Bool = !any(root -> below(path, root), roots)
@@ -297,7 +297,7 @@ function counters()::NamedTuple
 end
 
 """The lines about functions, serial steps and waiting tasks. `samples` is the reason when the tasks have no samples."""
-function step_lines(ticks::Vector{ThreadTick}, samples::Union{TaskSamples, String}, own::Sources, threads::Integer)::Vector{String}
+function step_lines(ticks::AbstractVector{ThreadTick}, samples::Union{TaskSamples, String}, own::Sources, threads::Integer)::Vector{String}
     isempty(ticks) && return String[]
     cache = Dict{UInt, Vector{StackFrame}}()
     lookup!(word::UInt)::Vector{StackFrame} = get!(() -> Base.StackTraces.lookup(Ptr{Cvoid}(word)), cache, word)

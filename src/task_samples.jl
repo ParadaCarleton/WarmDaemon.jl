@@ -46,7 +46,7 @@ end
 The words of the stack of the waiting task `task`, or `nothing` when a read would not be safe: a sticky task stays with
 its thread, and Julia's scheduler waits for a claimed task only in a pool of two threads or more.
 """
-function waiting_words!(buffer::Vector{UInt}, task::Task)::Union{Nothing, Vector{UInt}}
+function waiting_words!(buffer::DenseVector{UInt}, task::Task)::Union{Nothing, Vector{UInt}}
     pool = Threads.threadpool(task)
     (task.sticky || pool === :foreign || Threads.threadpoolsize(pool) < 2) && return nothing
     claim(task) || return nothing
@@ -63,7 +63,7 @@ end
 Whether `task` waits on something. A task in a condition, a channel, a lock, a timer or another task has a queue; a
 running task has none, and a task that is ready to run sits in a work queue (`queues`).
 """
-function waits(task::Task, queues)::Bool
+function waits(task::Task, queues::AbstractVector)::Bool
     queue = task.queue
     return queue !== nothing && !istaskdone(task) && !any(work -> work === queue, queues)
 end
@@ -102,7 +102,7 @@ function queued_tasks()::Int
 end
 
 """Add one sample of all tasks to `samples`."""
-function sample_tasks!(samples::TaskSamples, buffer::Vector{UInt})::Nothing
+function sample_tasks!(samples::TaskSamples, buffer::DenseVector{UInt})::Nothing
     offset = Profile.len_data()
     Profile.is_running() || return nothing
     queued = queued_tasks()
@@ -183,7 +183,7 @@ end
 The task samples with their stacks looked up. A task that the sampler could not read gets the stack that the thread
 sample beside it saw, if an idle thread holds it. Tasks outside the project's code drop out.
 """
-function task_ticks(samples::TaskSamples, ticks::Vector{ThreadTick}, own::Sources, lookup!::Function)::Vector{TaskTick}
+function task_ticks(samples::TaskSamples, ticks::AbstractVector{ThreadTick}, own::Sources, lookup!::Lookup)::Vector{TaskTick} where {Lookup}
     stacks = Dict{Int, Tuple{Symbol, Stack}}()
     for (words, number) in samples.stacks
         frames = Iterators.flatten(lookup!(word) for word in words)

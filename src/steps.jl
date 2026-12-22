@@ -72,7 +72,7 @@ end
 const Calls = Dict{Tuple{FunctionKey, FunctionKey}, Int}
 
 """The samples in which each function was on a stack, and which function was outside which. `samples` pairs a sample's number with a stack."""
-function incidence(samples)::Tuple{Dict{FunctionKey, BitSet}, Calls}
+function incidence(samples::Samples)::Tuple{Dict{FunctionKey, BitSet}, Calls} where {Samples}
     sets, calls = Dict{FunctionKey, BitSet}(), Calls()
     for (number, stack) in samples
         for (position, key) in enumerate(stack)
@@ -93,7 +93,7 @@ struct Group
 end
 
 """`sets` as groups, the largest first."""
-function grouped(sets::Dict{FunctionKey, BitSet}, calls::Calls)::Vector{Group}
+function grouped(sets::AbstractDict{FunctionKey, BitSet}, calls::AbstractDict{Tuple{FunctionKey, FunctionKey}, Int})::Vector{Group}
     groups = Group[]
     order = sort!(collect(keys(sets)); by = key -> (-length(sets[key]), key.name, key.file))
     for key in order
@@ -119,7 +119,7 @@ function label(group::Group)::String
 end
 
 """The line that gives the mean threads inside each function, and in its own code where that differs."""
-function function_line(ticks::Vector{ThreadTick})::Union{Nothing, String}
+function function_line(ticks::AbstractVector{ThreadTick})::Union{Nothing, String}
     stacks = [stack for tick in ticks for stack in tick.stacks]
     sets, calls = incidence(enumerate(stacks))
     isempty(sets) && return nothing
@@ -135,10 +135,10 @@ end
 
 """Where `tick`, or the offset itself, lies in the profile buffer."""
 buffer_offset(tick::ThreadTick)::Int = tick.offset
-buffer_offset(offset::Int)::Int = offset
+buffer_offset(offset::Integer)::Integer = offset
 
 """The thread sample that the task sample at `offset` words of the profile buffer goes with: the first that ends after it."""
-beside(ticks::Vector{ThreadTick}, offset::Int)::ThreadTick = ticks[min(searchsortedfirst(ticks, offset; by = buffer_offset), end)]
+beside(ticks::AbstractVector{ThreadTick}, offset::Integer)::ThreadTick = ticks[min(searchsortedfirst(ticks, offset; by = buffer_offset), end)]
 
 """One moment of the run: the busy default threads, and the stacks of the running and the waiting tasks."""
 struct Moment
@@ -147,7 +147,7 @@ struct Moment
 end
 
 """The moments of the run: one per task sample, or one per thread sample without task samples."""
-function moments(ticks::Vector{ThreadTick}, tasks::Vector{TaskTick})::Vector{Moment}
+function moments(ticks::AbstractVector{ThreadTick}, tasks::AbstractVector{TaskTick})::Vector{Moment}
     isempty(tasks) && return [Moment(tick.busy, tick.stacks) for tick in ticks]
     return map(tasks) do sample
         tick = beside(ticks, sample.offset)
@@ -159,7 +159,7 @@ end
 Lines that name the steps that held at least `SERIAL_SHARE` of the run while at least half of the `threads` default
 threads were idle, the most idle thread-time first. Inner steps go first, and an outer step counts only the rest.
 """
-function serial_lines(observed::Vector{Moment}, threads::Integer)::Vector{String}
+function serial_lines(observed::AbstractVector{Moment}, threads::Integer)::Vector{String}
     (threads < 2 || isempty(observed)) && return String[]
     sets, calls = incidence((number, stack) for (number, moment) in enumerate(observed) if moment.busy <= threads ÷ 2 for stack in moment.stacks)
     busy(samples::BitSet)::Float64 = sum(number -> observed[number].busy, samples; init = 0) / length(samples)
@@ -178,7 +178,7 @@ function serial_lines(observed::Vector{Moment}, threads::Integer)::Vector{String
 end
 
 """The line that gives the mean number of tasks that waited inside each function, and on what."""
-function waiting_line(tasks::Vector{TaskTick})::Union{Nothing, String}
+function waiting_line(tasks::AbstractVector{TaskTick})::Union{Nothing, String}
     isempty(tasks) && return nothing
     entries = [(; sample.weight, task) for sample in tasks for task in sample.blocked]
     sets, calls = incidence((number, entry.task.functions) for (number, entry) in enumerate(entries))
@@ -198,7 +198,7 @@ function waiting_line(tasks::Vector{TaskTick})::Union{Nothing, String}
 end
 
 """The line about sticky tasks that were queued while a default thread was idle."""
-function queued_line(ticks::Vector{ThreadTick}, tasks::Vector{TaskTick}, threads::Integer)::Union{Nothing, String}
+function queued_line(ticks::AbstractVector{ThreadTick}, tasks::AbstractVector{TaskTick}, threads::Integer)::Union{Nothing, String}
     (isempty(tasks) || isempty(ticks)) && return nothing
     held = count(sample -> sample.queued > 0 && beside(ticks, sample.offset).busy < threads, tasks)
     held >= QUEUED_SHARE * length(tasks) || return nothing

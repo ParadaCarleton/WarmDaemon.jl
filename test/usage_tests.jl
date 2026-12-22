@@ -39,7 +39,7 @@ end
     thread = first(Threads.threadpooltids(:default))
     data = UInt[11, thread, 1, 1, 1, 0, 0]
     lookup = Dict(UInt(11) => [frame(:solve, "$TREE/src/solve.jl")])
-    counts = U.thread_counts(data, lookup, OWN)
+    counts = U.thread_counts(data, lookup, view(OWN, :))
     @test counts.files == Dict("src/solve.jl" => 1)
     @test only(only(counts.ticks).stacks) == [U.FunctionKey("solve", "src/solve.jl")]
 end
@@ -134,7 +134,7 @@ serial_searches()::Nothing = foreach(_ -> fetch(Threads.@spawn busy_search(0.3))
 parallel_searches()::Nothing = @sync for _ in 1:Threads.nthreads(:default)
     Threads.@spawn spin(3.0)
 end
-reader(inbox::Channel{Int})::Int = take!(inbox)
+reader(inbox::Channel{Item})::Item where {Item} = take!(inbox)
 function blocked_step()::Nothing
     inbox = Channel{Int}(0)
     readers = [Threads.@spawn reader(inbox) for _ in 1:3]
@@ -150,14 +150,14 @@ function pinned_step()::Nothing
 end
 
 """The lines of the report of a run of `program` on a default thread."""
-function report_of(program::Function, own::U.Sources)::Vector{String}
+function report_of(program::Program, own::U.Sources)::Vector{String} where {Program}
     output = IOBuffer()
     U.reported(() -> fetch(Threads.@spawn :default program()), output, own; sample = true)
     return split(chomp(String(take!(output))), '\n')
 end
 
 @testset "a call chain reads outermost first, although waiting stacks start at different heights" begin
-    key(name) = W.Usage.FunctionKey(name, "a.jl")
+    key(name::AbstractString)::U.FunctionKey = W.Usage.FunctionKey(name, "a.jl")
     # The running stack is `searches > search`. The waiting stack is `program > searches`.
     stacks = [[key("search"), key("searches")], [key("searches"), key("program")]]
     sets, calls = W.Usage.incidence([(1, stacks[1]), (1, stacks[2])])
@@ -174,7 +174,7 @@ end
 @testset "serial steps count only the samples with at least half of threads idle" begin
     work = [[U.FunctionKey("mixed", "mixed.jl")]]
     moments = [fill(U.Moment(2, work), 6); fill(U.Moment(1, work), 4)]
-    @test only(U.serial_lines(moments, 2)) == "serial step: mixed (mixed.jl) held 40% of the run with 1.0 of 2 threads busy"
+    @test only(U.serial_lines(view(moments, :), 2)) == "serial step: mixed (mixed.jl) held 40% of the run with 1.0 of 2 threads busy"
 end
 
 @testset "the most common wait uses the sampling weights" begin
