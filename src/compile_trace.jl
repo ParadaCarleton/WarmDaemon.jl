@@ -128,21 +128,15 @@ function own_compile_trace!()::Nothing
     errormonitor(@async read_trace(pipe.out, trace.answers))
     # A random start keeps the probes clear of any specialization that an image or a cache already compiled.
     PROBES[] = rand(Random.RandomDevice(), 1:typemax(Int32))
-    # The runtime binds the stream at its first trace line. Off the I/O thread it writes a line for `stderr` to fd 2, so fd 2 points
-    # at the pipe too. The restore of `redirect_stderr` leaves fd 2 on the pipe (the old stream's descriptor is 2), so fd 2 returns by hand.
-    saved = Libc.dup(RawFD(2))
-    number = try
-        redirect_stderr(pipe.in) do
-            ccall(:jl_force_trace_compile_timing_enable, Cvoid, ())
-            try
-                compile_probe()
-            finally
-                ccall(:jl_force_trace_compile_timing_disable, Cvoid, ())
-            end
+    # The runtime binds the stream at its first trace line. Off the I/O thread it writes a line for `stderr` to fd 2, so the redirect
+    # moves fd 2 to the pipe too. Its restore moves fd 2 back: Julia's stdio streams hold their own copies of fds 1 and 2.
+    number = redirect_stderr(pipe.in) do
+        ccall(:jl_force_trace_compile_timing_enable, Cvoid, ())
+        try
+            compile_probe()
+        finally
+            ccall(:jl_force_trace_compile_timing_disable, Cvoid, ())
         end
-    finally
-        Libc.dup(saved, RawFD(2))
-        ccall(:close, Cint, (RawFD,), saved)
     end
     probe_recorded(trace, number) === true || error("warmd: the compile trace already writes to another stream, which a run can close")
     # The mark came back after every line of the bind's own window, and that trace is off.

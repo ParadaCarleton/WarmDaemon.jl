@@ -111,8 +111,10 @@ using Profile: Profile
 outer_stderr = stderr
 fetch(Threads.@spawn :default W.own_compile_trace!())
 @assert stderr === outer_stderr
-# fd 2 is the daemon's own stderr again: this line reaches it, not the trace pipe.
+# fd 2 is the daemon's own stderr again: these lines reach it, not the trace pipe. The second skips Julia's streams.
 println(stderr, "warmd-trace-fd2-restored")
+native = "warmd-trace-native-fd2\n"
+ccall(:write, Cssize_t, (Cint, Ptr{UInt8}, Csize_t), 2, native, sizeof(native))
 # With no trace line since the bind, a request only drains the pipe: it compiles no probe.
 probes() = count(Returns(true), Base.specializations(only(methods(W.compile_trace_probe))))
 before = probes()
@@ -177,6 +179,7 @@ println("warmd-trace-off: ", W.compile_trace_on() === false)
             @test occursin("warmd-trace-peek-waits: true", said)
             @test occursin("the profiler still runs between requests", journal)
             @test occursin(r"(?m)^warmd-trace-fd2-restored$", journal)
+            @test occursin(r"(?m)^warmd-trace-native-fd2$", journal)
             @test occursin("turned off a compile trace left on 1 time(s)", journal)
             @test !occursin("jl_uv_writecb", journal)
         finally
