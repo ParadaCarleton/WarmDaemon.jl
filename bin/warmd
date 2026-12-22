@@ -811,10 +811,17 @@ def stop_tree(pid: int, stopped: list[int]) -> bool:
     it gets its SIGSTOP, so a caller can end it after a failure. Return True once a listing shows the whole tree halted
     and the next shows no process new to `stopped`. The first can miss a child born while `ps` ran; the second, of a
     halted tree, misses none. After STOP_SECONDS, return False with the tree as it is: a process that halts later can
-    still fork a child no listing saw. A listing that runs past the deadline raises `subprocess.TimeoutExpired`."""
+    still fork a child no listing saw. A failed listing, as when the box cannot fork `ps`, is tried again until the
+    deadline. A listing that runs past the deadline raises `subprocess.TimeoutExpired`."""
     deadline, confirmed = time.monotonic() + STOP_SECONDS, False
     while True:
-        table = process_table(max(deadline - time.monotonic(), 0.1))
+        try:
+            table = process_table(max(deadline - time.monotonic(), 0.1))
+        except (subprocess.CalledProcessError, OSError):
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.1)
+            continue
         below = descendants(table, pid)
         new = [each for each in below if each not in stopped]
         for each in new:

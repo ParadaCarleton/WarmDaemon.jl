@@ -273,6 +273,25 @@ def test_stopping_the_tree_catches_a_child_forked_after_the_first_listing(tmp_pa
         assert late_child in stopped and stopped_state(late_child) and listings >= 2
 
 
+def test_a_listing_that_fails_is_tried_again_before_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A first listing that fails under memory pressure must not leave the processes below the server running."""
+    with stopped_root("sleep 30") as root:
+        listings = 0
+        real_table = warmd.process_table
+
+        def table(seconds: float) -> dict[int, warmd.ProcessRow]:
+            nonlocal listings
+            listings += 1
+            if listings == 1:
+                raise OSError(12, "Cannot allocate memory")
+            return real_table(seconds)
+
+        child = warmd.descendants(real_table(10), root.pid)
+        monkeypatch.setattr(warmd, "process_table", table)
+        stopped: list[int] = []
+        assert warmd.stop_tree(root.pid, stopped) and child and set(child) <= set(stopped)
+
+
 def test_a_failed_listing_kills_the_processes_already_stopped(monkeypatch: pytest.MonkeyPatch, state: Path) -> None:
     """A stopped child left behind would hold its memory for good. The failure leaves the tree judged as it stands."""
     with stopped_root("sleep 30") as root:
