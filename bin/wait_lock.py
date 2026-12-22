@@ -20,11 +20,22 @@ def freed(lock: IO[str]) -> bool:
     return False
 
 
-def holds(process: Path, path: Path) -> bool:
-    """Check whether a supervised process has the lock file open."""
+def holds(process: Path, lock_id: str) -> bool:
+    """Check whether a supervised process has an exclusive flock on this inode."""
     try:
         supervised = b"WARMD_SUPERVISED=1" in (process / "environ").read_bytes().split(b"\0")
-        return supervised and any(file.resolve() == path for file in (process / "fd").iterdir())
+        if not supervised:
+            return False
+        for file in (process / "fdinfo").iterdir():
+            try:
+                lines = file.read_text(encoding="ascii").splitlines()
+            except FileNotFoundError:
+                continue
+            for line in lines:
+                fields = line.split()
+                if fields[:1] == ["lock:"] and fields[2:5] == ["FLOCK", "ADVISORY", "WRITE"] and fields[6:7] == [lock_id]:
+                    return True
+        return False
     except OSError:
         return False
 
@@ -35,8 +46,10 @@ def wait_lock(path: Path) -> int:
     with path.open("a") as lock:
         if freed(lock):
             return 0
+        stat = os.fstat(lock.fileno())
+        lock_id = f"{os.major(stat.st_dev):02x}:{os.minor(stat.st_dev):02x}:{stat.st_ino}"
         for process in Path("/proc").glob("[0-9]*"):
-            if holds(process, path):
+            if holds(process, lock_id):
                 print(f"install: process {process.name} ignored SIGTERM and holds {path}; killing it", file=sys.stderr)
                 try:
                     os.kill(int(process.name), signal.SIGKILL)

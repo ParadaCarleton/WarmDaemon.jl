@@ -1495,17 +1495,22 @@ def test_install_kills_a_daemon_that_hangs_in_its_shutdown(tmp_path: Path, syste
     state = Path(env["HOME"]) / ".local" / "state" / "warmd" / "toy"
     state.mkdir(parents=True)
     hang = ("import fcntl, signal, sys, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nlock = open(sys.argv[1], 'a')\n"
-            "fcntl.flock(lock, fcntl.LOCK_EX)\nprint('held', flush=True)\ntime.sleep(600)\n")
+            "if sys.argv[2] == 'lock': fcntl.flock(lock, fcntl.LOCK_EX)\nprint('ready', flush=True)\ntime.sleep(600)\n")
     (code / "bin" / "warmd").write_text("#!/bin/sh\nexec sleep 600\n")
-    with subprocess.Popen([sys.executable, "-c", hang, str(state / "daemon.lock")], env={**env, "WARMD_SUPERVISED": "1"},
-                          stdout=subprocess.PIPE, text=True) as hung:
+    command = [sys.executable, "-c", hang, str(state / "daemon.lock")]
+    supervised = {**env, "WARMD_SUPERVISED": "1"}
+    with (subprocess.Popen([*command, "lock"], env=supervised, stdout=subprocess.PIPE, text=True) as hung,
+          subprocess.Popen([*command, "open"], env=supervised, stdout=subprocess.PIPE, text=True) as observer):
         try:
-            assert hung.stdout is not None and hung.stdout.readline() == "held\n"
+            assert hung.stdout is not None and hung.stdout.readline() == "ready\n"
+            assert observer.stdout is not None and observer.stdout.readline() == "ready\n"
             done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=60)
             assert done.returncode == 0, done.stderr
             assert hung.wait(timeout=5) == -signal.SIGKILL and f"process {hung.pid} ignored SIGTERM" in done.stderr
+            assert observer.poll() is None, done.stderr
         finally:
             hung.kill()
+            observer.kill()
             for pid in subprocess.run(["pgrep", "-f", str(state / "loop.lock")], capture_output=True, text=True).stdout.split():
                 os.killpg(int(pid), signal.SIGKILL)
 
