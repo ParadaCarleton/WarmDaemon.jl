@@ -233,23 +233,29 @@ function thread_lines(states::AbstractDict{Symbol, <:Integer}, files::AbstractDi
     return [line, "work by file: " * join(["$file $(mean_threads(count))" for (file, count) in busiest], ", ")]
 end
 
-"""The mean of `nvidia-smi`'s GPU readings in `text`, one percentage per line, as a line of the report, or `nothing` without readings."""
+"""Report GPU readings from `text`. Each line gives a device index and utilization percentage."""
 function gpu_line(text::AbstractString)::Union{Nothing, String}
-    total, samples, idle, stretch, longest = 0, 0, 0, 0, 0
+    total, samples, idle, longest = 0, 0, 0, 0
+    stretches = Dict{Int, Int}()
     for line in eachsplit(text, '\n')
-        reading = tryparse(Int, line)
-        isnothing(reading) && continue
-        0 <= reading <= 100 || continue
+        fields = split(line, ','; limit = 2)
+        length(fields) == 2 || continue
+        index_text, utilization_text = fields
+        device = tryparse(Int, index_text)
+        isnothing(device) && continue
+        reading = tryparse(Int, utilization_text)
+        stretch = reading === 0 ? get(stretches, device, 0) + 1 : 0
+        stretches[device] = stretch
+        (isnothing(reading) || !(0 <= reading <= 100)) && continue
         total += reading
         samples += 1
-        stretch = reading == 0 ? stretch + 1 : 0
         idle += reading == 0
         longest = max(longest, stretch)
     end
     samples == 0 && return nothing
     line = "GPU: mean box-wide device utilization $(round(Int, total / samples))% ($samples device samples)"
     idle == 0 && return line
-    return "$line, idle in $idle of them, the longest stretch $longest s"
+    return "$line, idle in $idle of them, longest idle streak on one device (samples): $longest"
 end
 
 """
@@ -260,7 +266,7 @@ function start_gpu_meter(output::AbstractString)::Union{Nothing, Base.Process}
     haskey(ENV, "HQ_RESOURCE_REQUEST_gpus") || return nothing
     program = findfirst(name -> !isnothing(Sys.which(name)), NVIDIA_SMI)
     isnothing(program) && return nothing
-    command = `$(NVIDIA_SMI[program]) --query-gpu=utilization.gpu --format=csv,noheader,nounits -l 1`
+    command = `$(NVIDIA_SMI[program]) --query-gpu=index,utilization.gpu --format=csv,noheader,nounits -l 1`
     try
         return run(pipeline(command; stdout = output, stderr = JOURNAL[]); wait = false)
     catch problem

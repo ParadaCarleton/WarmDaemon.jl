@@ -42,8 +42,9 @@ end
         "work by file: a.jl 4.0, b.jl 2.0",
     ]
     @test only(U.thread_lines(Dict{Symbol, Int}(), Dict{String, Int}(), 8)) == "threads: no default-thread samples"
-    @test U.gpu_line("50\n100\nNaN\n-1\n101\n") == "GPU: mean box-wide device utilization 75% (2 device samples)"
-    @test U.gpu_line("0\n0\n90\n0\n") == "GPU: mean box-wide device utilization 22% (4 device samples), idle in 3 of them, the longest stretch 2 s"
+    @test U.gpu_line("0, 50\n0, 100\n0, NaN\n0, -1\n0, 101\n") == "GPU: mean box-wide device utilization 75% (2 device samples)"
+    @test U.gpu_line("0, 0\n0, 0\n0, 90\n0, 0\n") == "GPU: mean box-wide device utilization 22% (4 device samples), idle in 3 of them, longest idle streak on one device (samples): 2"
+    @test U.gpu_line("0, 0\n1, 0\n0, N/A\n1, 10\n0, 0\n1, 0\n") == "GPU: mean box-wide device utilization 2% (5 device samples), idle in 4 of them, longest idle streak on one device (samples): 1"
     @test isnothing(U.gpu_line("NVIDIA-SMI has failed\n"))
 end
 

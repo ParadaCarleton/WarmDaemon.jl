@@ -91,7 +91,7 @@ Each `warmd run` ends with `WARMD-USE` lines on stderr, so no script has to meas
 - serial steps: functions that held 20% of the run or more while at least half of the default threads were idle
 - the functions of the project in which tasks waited, the mean number of those tasks, and what they waited on
 - the share of the run in which sticky tasks (`@async`) were queued while a thread was idle
-- for the GPU, the number of idle device samples and the longest stretch of them
+- the number of idle GPU samples and the longest idle streak on one device
 
 The project is the daemon's tree, the packages that the active project takes by path, and the script.
 No project needs configuration.
