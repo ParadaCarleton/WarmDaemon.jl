@@ -164,6 +164,16 @@ end
     @test W.Usage.label(only(W.Usage.grouped(sets, calls))) == "program > searches > search (a.jl)"
 end
 
+@testset "a grouped chain reports the innermost function's samples" begin
+    outer = U.FunctionKey("outer", "step.jl")
+    inner = U.FunctionKey("inner", "step.jl")
+    stacks = [fill([inner, outer], 19); [[outer]]]
+    sets, calls = U.incidence(enumerate(stacks))
+    group = only(U.grouped(sets, calls))
+    @test group.functions == [outer, inner]
+    @test group.samples == BitSet(1:19)
+end
+
 @testset "functions in different files with the same basename stay separate" begin
     source = U.own_functions((frame(:solve, "$TREE/src/solve.jl"),), OWN)
     helper = U.own_functions((frame(:solve, "$TREE/test/solve.jl"),), OWN)

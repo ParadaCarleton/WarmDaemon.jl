@@ -106,7 +106,10 @@ function grouped(sets::AbstractDict{FunctionKey, BitSet}, calls::AbstractDict{Tu
     end
     # Waiting stacks start at different heights, so depths do not compare. The calls seen between two functions do.
     called(group::Group, outer::FunctionKey)::Int = count(inner -> get(calls, (outer, inner), 0) > get(calls, (inner, outer), 0), group.functions)
-    return [Group(sort(group.functions; by = key -> called(group, key), rev = true), group.samples) for group in groups]
+    return map(groups) do group
+        ordered = sort(group.functions; by = key -> called(group, key), rev = true)
+        Group(ordered, sets[last(ordered)])
+    end
 end
 
 """A group's name: `outer > inner (file)`. A long chain keeps its outermost function and its two innermost."""
