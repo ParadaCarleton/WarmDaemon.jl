@@ -31,6 +31,7 @@ Use `localhost` or an SSH host for `BOX`.
 REPO is a jj workspace whose root holds a `warmd.toml`.
 The script refuses when the checkout's files differ from `main`'s, and it prints the `main` commit it installs.
 The script refuses while a client holds the daemon's lock.
+The script sends SIGKILL to a daemon on Linux that still holds its lock 10 seconds after the stop.
 `warmd run` and `warmd test` exit 69 after 90 s without a running daemon of the requested name.
 On macOS, the daemon runs every logical CPU.
 Set the box's CPU count in boxrun to that number.

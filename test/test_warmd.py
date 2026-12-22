@@ -1486,6 +1486,29 @@ def test_install_starts_no_daemon_while_an_old_one_holds_its_lock(tmp_path: Path
     assert not subprocess.run(["pgrep", "-f", str(state / "loop.lock")], capture_output=True, text=True).stdout
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="launchd ends a hung daemon on a Mac")
+@pytest.mark.parametrize("systemd", ["running", "offline"])
+def test_install_kills_a_daemon_that_hangs_in_its_shutdown(tmp_path: Path, systemd: str) -> None:
+    """Regression: a daemon ignored SIGTERM and kept its lock, so install failed and jobs waited on the hung daemon."""
+    code, repo, env = install_fixture(tmp_path, systemd=systemd)
+    state = Path(env["HOME"]) / ".local" / "state" / "warmd" / "toy"
+    state.mkdir(parents=True)
+    hang = ("import fcntl, signal, sys, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nlock = open(sys.argv[1], 'a')\n"
+            "fcntl.flock(lock, fcntl.LOCK_EX)\nprint('held', flush=True)\ntime.sleep(600)\n")
+    (code / "bin" / "warmd").write_text("#!/bin/sh\nexec sleep 600\n")
+    with subprocess.Popen([sys.executable, "-c", hang, str(state / "daemon.lock")], env={**env, "WARMD_SUPERVISED": "1"},
+                          stdout=subprocess.PIPE, text=True) as hung:
+        try:
+            assert hung.stdout is not None and hung.stdout.readline() == "held\n"
+            done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=60)
+            assert done.returncode == 0, done.stderr
+            assert hung.wait(timeout=5) == -signal.SIGKILL and f"process {hung.pid} ignored SIGTERM" in done.stderr
+        finally:
+            hung.kill()
+            for pid in subprocess.run(["pgrep", "-f", str(state / "loop.lock")], capture_output=True, text=True).stdout.split():
+                os.killpg(int(pid), signal.SIGKILL)
+
+
 # The restart loop that install.sh starts on a box without systemd, with a 1 s pause.
 RESTART_LOOP = ["sh", "-c", f'while :; do WARMD_SUPERVISED=1 "{CLIENT}" daemon toy; sleep 1; done']
 JULIA_TESTS = pytest.mark.skipif(os.environ.get("WARMD_JULIA_TESTS") != "1", reason="starts Julia daemons; set WARMD_JULIA_TESTS=1 inside a boxrun job")
