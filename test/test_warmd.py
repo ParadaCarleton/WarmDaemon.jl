@@ -140,8 +140,8 @@ def test_the_supervisor_kills_a_daemon_only_when_its_request_loses_the_client_le
     make_repo(home.tree)
     pid = os.getpid()
     with warmd.client_lease(home) as departed:
-        assert warmd.client_still_connected(home, departed)
-    assert not warmd.client_still_connected(home, departed)
+        assert warmd.client_holds_lease(home, departed)
+    assert not warmd.client_holds_lease(home, departed)
     with warmd.client_lease(home) as current:
         lease = departed if client_exited else current
         path = fake_julia(tmp_path, '[[ $* == *serve* ]] || exit 0\n'
@@ -185,6 +185,29 @@ def test_supervisor_signals_before_it_writes_the_diagnostic(state: Path, monkeyp
     monkeypatch.setattr(warmd, "read_job", lambda home: job)
     monkeypatch.setattr(warmd, "print", report, raising=False)
     assert warmd.kill_abandoned_request(server, home, "toy", job)
+
+
+def test_a_successor_has_its_own_expired_lease_deadline(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    first = warmd.Job(client_pid=41, lease="first", kill_seconds=180.0)
+    successor = warmd.Job(client_pid=41, lease="successor", kill_seconds=180.0)
+    observed = iter((first, successor, successor, successor))
+    moments = iter((0.0, 179.0, 181.0, 359.0))
+    polled: list[float] = []
+
+    def wait(timeout: float | None = None) -> int:
+        if timeout is None:
+            return -signal.SIGKILL
+        polled.append(timeout)
+        raise subprocess.TimeoutExpired("warmd", timeout)
+
+    def kill(server: subprocess.Popen[bytes], home: Path, name: str, job: warmd.Job) -> bool:
+        assert job == successor and len(polled) == 4
+        return True
+
+    monkeypatch.setattr(warmd, "time", SimpleNamespace(monotonic=lambda: next(moments)))
+    monkeypatch.setattr(warmd, "read_job", lambda home: next(observed))
+    monkeypatch.setattr(warmd, "kill_abandoned_request", kill)
+    assert warmd.supervise(SimpleNamespace(wait=wait), warmd.Home(state / "toy"), "toy") == -signal.SIGKILL
 
 
 def repo_hash(repo: Path) -> str:

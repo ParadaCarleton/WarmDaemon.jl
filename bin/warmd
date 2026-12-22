@@ -740,7 +740,7 @@ def read_job(home: Home) -> Job | None:
         return None
 
 
-def client_still_connected(home: Home, token: str) -> bool:
+def client_holds_lease(home: Home, token: str) -> bool:
     """Check whether the client still holds the lease for this request."""
     try:
         with home.client_lease.open() as lease:
@@ -756,6 +756,13 @@ def client_still_connected(home: Home, token: str) -> bool:
 
 
 SUPERVISOR_POLL_SECONDS = 1.0
+
+
+@dataclass(frozen=True)
+class ExpiredLease:
+    """A client lease and the time the supervisor first saw it expire."""
+    token: str
+    expired_at: float
 
 
 def kill_abandoned_request(server: subprocess.Popen[bytes], home: Home, name: str, job: Job) -> bool:
@@ -776,17 +783,17 @@ def kill_abandoned_request(server: subprocess.Popen[bytes], home: Home, name: st
 def supervise(server: subprocess.Popen[bytes], home: Home, name: str) -> int:
     """Wait for `server` to exit and return its exit code. Kill it once the client of its request has been gone for the job
     file's `kill_seconds`. A daemon whose job swaps the box can be too slow to end the job or exit by itself."""
-    gone: tuple[str, float] | None = None  # the expired lease and when this supervisor first saw it expire
+    gone: ExpiredLease | None = None
     try:
         while True:
             with contextlib.suppress(subprocess.TimeoutExpired):
                 return server.wait(timeout=SUPERVISOR_POLL_SECONDS)
             job = read_job(home)
-            if job is None or client_still_connected(home, job.lease):
+            if job is None or client_holds_lease(home, job.lease):
                 gone = None
-            elif gone is None or gone[0] != job.lease:
-                gone = (job.lease, time.monotonic())
-            elif time.monotonic() - gone[1] > job.kill_seconds and kill_abandoned_request(server, home, name, job):
+            elif gone is None or gone.token != job.lease:
+                gone = ExpiredLease(token=job.lease, expired_at=time.monotonic())
+            elif time.monotonic() - gone.expired_at >= job.kill_seconds and kill_abandoned_request(server, home, name, job):
                 return server.wait()
     except BaseException:
         server.kill()  # a supervisor that fails must not leave a server that its next start cannot replace
