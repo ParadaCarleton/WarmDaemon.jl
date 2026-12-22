@@ -1494,29 +1494,39 @@ def test_install_starts_no_daemon_while_an_old_one_holds_its_lock(tmp_path: Path
 @pytest.mark.skipif(sys.platform != "linux", reason="launchd ends a hung daemon on a Mac")
 @pytest.mark.parametrize("systemd", ["running", "offline"])
 def test_install_kills_a_daemon_that_hangs_in_its_shutdown(tmp_path: Path, systemd: str) -> None:
-    """Regression: a daemon ignored SIGTERM and kept its lock, so install failed and jobs waited on the hung daemon."""
+    """Check recovery when the server kept the flock acquired by its launcher."""
     code, repo, env = install_fixture(tmp_path, systemd=systemd)
     state = Path(env["HOME"]) / ".local" / "state" / "warmd" / "toy"
     state.mkdir(parents=True)
-    hang = ("import fcntl, signal, sys, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\nlock = open(sys.argv[1], 'a')\n"
-            "if sys.argv[2] == 'lock': fcntl.flock(lock, fcntl.LOCK_EX)\nprint('ready', flush=True)\ntime.sleep(600)\n")
+    hang = ("import os, signal, sys, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "lock = os.fdopen(int(sys.argv[1]), 'a') if sys.argv[1].isdigit() else open(sys.argv[1], 'a')\n"
+            "print('ready', flush=True)\ntime.sleep(600)\n")
     (code / "bin" / "warmd").write_text("#!/bin/sh\nexec sleep 600\n")
-    command = [sys.executable, "-c", hang, str(state / "daemon.lock")]
+    command = [sys.executable, "-c", hang]
+    lock_path = state / "daemon.lock"
     supervised = {**env, "WARMD_SUPERVISED": "1"}
-    with (subprocess.Popen([*command, "lock"], env=supervised, stdout=subprocess.PIPE, text=True) as hung,
-          subprocess.Popen([*command, "open"], env=supervised, stdout=subprocess.PIPE, text=True) as observer):
+    with lock_path.open("a") as launch_lock:
+        fcntl.flock(launch_lock, fcntl.LOCK_EX)
+        descriptor = launch_lock.fileno()
+        hung = subprocess.Popen([*command, str(descriptor)], env=supervised, pass_fds=(descriptor,), stdout=subprocess.PIPE, text=True)
+    with hung:
         try:
-            assert hung.stdout is not None and hung.stdout.readline() == "ready\n"
-            assert observer.stdout is not None and observer.stdout.readline() == "ready\n"
-            done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=60)
-            assert done.returncode == 0, done.stderr
-            assert hung.wait(timeout=5) == -signal.SIGKILL and f"process {hung.pid} still holds" in done.stderr
-            assert observer.poll() is None, done.stderr
+            with subprocess.Popen([*command, str(lock_path)], env=supervised, stdout=subprocess.PIPE, text=True) as observer:
+                try:
+                    assert hung.stdout is not None and hung.stdout.readline() == "ready\n"
+                    assert observer.stdout is not None and observer.stdout.readline() == "ready\n"
+                    done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env,
+                                          capture_output=True, text=True, timeout=60)
+                    assert done.returncode == 0, done.stderr
+                    assert hung.wait(timeout=5) == -signal.SIGKILL and f"process {hung.pid} still holds" in done.stderr
+                    assert observer.poll() is None, done.stderr
+                finally:
+                    observer.kill()
         finally:
             hung.kill()
-            observer.kill()
             for pid in subprocess.run(["pgrep", "-f", str(state / "loop.lock")], capture_output=True, text=True).stdout.split():
-                os.killpg(int(pid), signal.SIGKILL)
+                with suppress(ProcessLookupError):
+                    os.killpg(int(pid), signal.SIGKILL)
 
 
 @pytest.mark.parametrize(("system", "lock_name"), [("Linux", "loop.lock"), ("Darwin", "daemon.lock")])
