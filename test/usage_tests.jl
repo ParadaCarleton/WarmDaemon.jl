@@ -146,6 +146,14 @@ function report_of(program::Function, own::U.Sources)::Vector{String}
     return split(chomp(String(take!(output))), '\n')
 end
 
+@testset "a call chain reads outermost first, although waiting stacks start at different heights" begin
+    key(name) = W.Usage.FunctionKey(name, "a.jl")
+    # The running stack is `searches > search`. The waiting stack is `program > searches`.
+    stacks = [[key("search"), key("searches")], [key("searches"), key("program")]]
+    sets, calls = W.Usage.incidence([(1, stacks[1]), (1, stacks[2])])
+    @test W.Usage.label(only(W.Usage.grouped(sets, calls))) == "program > searches > search (a.jl)"
+end
+
 @testset "a run names its serial step, not its parallel one, and what its tasks wait in" begin
     lines = report_of(HERE) do
         serial_searches()
@@ -160,6 +168,7 @@ end
         serial = join(found("serial step"), "\n")
         @test occursin("serial_searches", serial)
         @test occursin("blocked_step", serial)
+        @test !occursin("busy_search > serial_searches", serial) && !occursin("reader > blocked_step", serial)
         @test !occursin("parallel_searches", serial)
         waiting = only(found("waiting tasks"))
         @test occursin(r"reader \(usage_tests.jl\) [0-9.]+ on channel", waiting)

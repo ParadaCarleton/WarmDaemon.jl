@@ -67,19 +67,22 @@ function own_functions(frames::Frames, own::Sources)::Stack where {Frames}
     return found
 end
 
-"""
-The samples in which each function was on a stack. `samples` pairs a sample's number with a stack.
-`depths` adds each function's distance from the stack's outer end, to order the functions of one entry.
-"""
-function incidence(samples)::Tuple{Dict{FunctionKey, BitSet}, Dict{FunctionKey, Float64}}
-    sets, depths = Dict{FunctionKey, BitSet}(), Dict{FunctionKey, Float64}()
+"""Counts of the stacks on which the first function was outside the second."""
+const Calls = Dict{Tuple{FunctionKey, FunctionKey}, Int}
+
+"""The samples in which each function was on a stack, and which function was outside which. `samples` pairs a sample's number with a stack."""
+function incidence(samples)::Tuple{Dict{FunctionKey, BitSet}, Calls}
+    sets, calls = Dict{FunctionKey, BitSet}(), Calls()
     for (number, stack) in samples
         for (position, key) in enumerate(stack)
             push!(get!(BitSet, sets, key), number)
-            depths[key] = max(get(depths, key, 0.0), length(stack) - position)
+            # A stack is innermost first.
+            for inner in view(stack, 1:position - 1)
+                calls[(key, inner)] = get(calls, (key, inner), 0) + 1
+            end
         end
     end
-    return sets, depths
+    return sets, calls
 end
 
 """Functions whose samples are nearly the same, outermost first, and the samples of the innermost one."""
@@ -89,9 +92,9 @@ struct Group
 end
 
 """`sets` as groups, the largest first."""
-function grouped(sets::Dict{FunctionKey, BitSet}, depths::Dict{FunctionKey, Float64})::Vector{Group}
+function grouped(sets::Dict{FunctionKey, BitSet}, calls::Calls)::Vector{Group}
     groups = Group[]
-    order = sort!(collect(keys(sets)); by = key -> (-length(sets[key]), depths[key], key.name, key.file))
+    order = sort!(collect(keys(sets)); by = key -> (-length(sets[key]), key.name, key.file))
     for key in order
         samples = sets[key]
         found = findfirst(groups) do group
@@ -100,7 +103,9 @@ function grouped(sets::Dict{FunctionKey, BitSet}, depths::Dict{FunctionKey, Floa
         end
         isnothing(found) ? push!(groups, Group([key], samples)) : push!(groups[found].functions, key)
     end
-    return [Group(sort(group.functions; by = key -> depths[key]), group.samples) for group in groups]
+    # Waiting stacks start at different heights, so depths do not compare. The calls seen between two functions do.
+    called(group::Group, outer::FunctionKey)::Int = count(inner -> get(calls, (outer, inner), 0) > get(calls, (inner, outer), 0), group.functions)
+    return [Group(sort(group.functions; by = key -> called(group, key), rev = true), group.samples) for group in groups]
 end
 
 """A group's name: `outer > inner (file)`. A long chain keeps its outermost function and its two innermost."""
@@ -115,12 +120,12 @@ end
 """The line that gives the mean threads inside each function, and in its own code where that differs."""
 function function_line(ticks::Vector{ThreadTick})::Union{Nothing, String}
     stacks = [stack for tick in ticks for stack in tick.stacks]
-    sets, depths = incidence(enumerate(stacks))
+    sets, calls = incidence(enumerate(stacks))
     isempty(sets) && return nothing
     own = Dict{FunctionKey, Int}()
     foreach(stack -> isempty(stack) || (own[first(stack)] = get(own, first(stack), 0) + 1), stacks)
     mean(count::Integer)::String = tenths(count / length(ticks))
-    entries = map(Iterators.take(grouped(sets, depths), TOP_FUNCTIONS)) do group
+    entries = map(Iterators.take(grouped(sets, calls), TOP_FUNCTIONS)) do group
         inside, alone = mean(length(group.samples)), mean(get(own, last(group.functions), 0))
         "$(label(group)) $inside" * (alone == inside || alone == "0.0" ? "" : " (own $alone)")
     end
@@ -155,11 +160,11 @@ threads were idle, the most idle thread-time first. Inner steps go first, and an
 """
 function serial_lines(observed::Vector{Moment}, threads::Integer)::Vector{String}
     (threads < 2 || isempty(observed)) && return String[]
-    sets, depths = incidence((number, stack) for (number, moment) in enumerate(observed) for stack in moment.stacks)
+    sets, calls = incidence((number, stack) for (number, moment) in enumerate(observed) for stack in moment.stacks)
     busy(samples::BitSet)::Float64 = sum(number -> observed[number].busy, samples; init = 0) / length(samples)
     serial(samples::BitSet)::Bool = length(samples) >= SERIAL_SHARE * length(observed) && busy(samples) <= SERIAL_BUSY * threads
     explained, steps = BitSet(), Group[]
-    for group in sort!(grouped(sets, depths); by = group -> length(group.samples))
+    for group in sort!(grouped(sets, calls); by = group -> length(group.samples))
         rest = setdiff(group.samples, explained)
         serial(rest) || continue
         push!(steps, Group(group.functions, rest))
@@ -176,10 +181,10 @@ end
 function waiting_line(tasks::Vector{TaskTick})::Union{Nothing, String}
     isempty(tasks) && return nothing
     entries = [(sample, task) for sample in tasks for task in sample.blocked]
-    sets, depths = incidence((number, task.functions) for (number, (_, task)) in enumerate(entries))
+    sets, calls = incidence((number, task.functions) for (number, (_, task)) in enumerate(entries))
     isempty(sets) && return nothing
     count(group::Group)::Float64 = sum(number -> entries[number][1].weight, group.samples) / length(tasks)
-    shown = Iterators.take(filter(group -> count(group) >= 0.1, sort!(grouped(sets, depths); by = count, rev = true)), TOP_WAITING)
+    shown = Iterators.take(filter(group -> count(group) >= 0.1, sort!(grouped(sets, calls); by = count, rev = true)), TOP_WAITING)
     parts = map(shown) do group
         kinds = Dict{Symbol, Int}()
         foreach(number -> (kind = entries[number][2].wait; kinds[kind] = get(kinds, kind, 0) + 1), group.samples)
