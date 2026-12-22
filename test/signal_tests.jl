@@ -57,6 +57,29 @@ end
     end
 end
 
+@testset "a full compile trace pipe cannot block the probe past its timeout" begin
+    pipe = Pipe()
+    Base.link_pipe!(pipe; reader_supports_async = true, writer_supports_async = true)
+    trace = W.CompileTrace(pipe.in, Channel{String}(Inf))
+    # No reader drains this pipe. Keep the write queued ahead of the marker.
+    filler = @async try
+        write(pipe.in, zeros(UInt8, 4 * 1024 * 1024))
+    catch problem
+        problem isa Base.IOError || rethrow()
+    end
+    yield()
+    probe = @async W.probe_recorded(trace, 1; timeout = 0.05)
+    try
+        @test !istaskdone(filler)
+        @test timedwait(() -> istaskdone(probe), 2.0) === :ok
+        @test istaskdone(probe) && fetch(probe) === nothing
+    finally
+        close(pipe.out)
+        close(pipe.in)
+        wait(filler)
+    end
+end
+
 # A child process: the runtime binds its compile trace once per process.
 const TRACE_CHILD = """
 using WarmDaemon: WarmDaemon as W

@@ -40,12 +40,18 @@ end
 Write the mark of probe `number` through the trace pipe, after any trace line of its compile.
 Return whether the trace recorded the compile, or `nothing` when the mark does not come back in `PROBE_SECONDS`.
 """
-function probe_recorded(trace::CompileTrace, number::Int)::Union{Bool, Nothing}
+function probe_recorded(trace::CompileTrace, number::Integer; timeout::Real = PROBE_SECONDS)::Union{Bool, Nothing}
     mark = string(PROBE_MARK, number)
     late = string(mark, " late")
-    timer = Timer(_ -> put!(trace.answers, late), PROBE_SECONDS)
+    timer = Timer(_ -> put!(trace.answers, late), timeout)
     try
-        write(trace.writer, mark * "\n")
+        errormonitor(@async try
+            write(trace.writer, mark * "\n")
+        catch problem
+            problem isa Base.IOError || rethrow()
+            journal("warmd: cannot write a compile trace probe: ", sprint(showerror, problem))
+            put!(trace.answers, late)
+        end)
         recorded = false
         while true
             answer = take!(trace.answers)
