@@ -4,9 +4,12 @@ const JOURNAL = Ref{IO}()
 """Write `parts` as one line of the daemon log, stamped with the local time, and flush it: a test or a reader may look next."""
 journal(parts...)::Nothing = (println(JOURNAL[], Libc.strftime("%F %T ", time()), parts...); flush(JOURNAL[]))
 
+"""The last profile report could not reach the journal. Only the profile listener changes this flag."""
+const MISSED_PROFILE_REPORT = Ref(false)
+
 """
 Write the profile report that a SIGUSR1 (Linux) or SIGINFO (macOS) asks for, per thread and task, to the journal.
-Julia's own report goes to `stderr`, which DaemonMode points at the client's socket while a job runs.
+Report a failed write when a later profile can reach the journal.
 """
 function report_stacks()::Nothing
     buffer = IOBuffer()
@@ -17,12 +20,16 @@ function report_stacks()::Nothing
     report = take!(buffer)
     stream = JOURNAL[]
     try
+        if MISSED_PROFILE_REPORT[]
+            journal("warmd: could not write an earlier profile report")
+            MISSED_PROFILE_REPORT[] = false
+        end
         journal("warmd: profile report on request:")
         write(stream, report) == length(report) || throw(Base.IOError("short profile report write", Base.UV_EIO))
         flush(stream)
     catch problem
         problem isa Union{SystemError, Base.IOError} || rethrow()
-        @error "warmd: could not write the profile report" exception = (problem, catch_backtrace())
+        MISSED_PROFILE_REPORT[] = true
     end
     return nothing
 end

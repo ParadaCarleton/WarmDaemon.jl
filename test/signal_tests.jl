@@ -211,17 +211,25 @@ struct UnavailableProfileJournal <: IO end
 Base.unsafe_write(::UnavailableProfileJournal, ::Ptr{UInt8}, ::UInt) =
     throw(Base.IOError("injected journal failure", Base.UV_EIO))
 
-@testset "a journal write failure leaves later profile reports available" begin
-    saved = W.JOURNAL[]
+@testset "a failed profile report stays off the client and is reported after journal recovery" begin
+    saved, client_log = W.JOURNAL[], IOBuffer()
+    missed = W.MISSED_PROFILE_REPORT[]
     try
         W.JOURNAL[] = UnavailableProfileJournal()
-        @test_logs (:error, "warmd: could not write the profile report") W.report_stacks()
+        W.with_logger(W.ConsoleLogger(client_log)) do
+            W.report_stacks()
+        end
+        @test isempty(take!(client_log))
         recovered = IOBuffer()
         W.JOURNAL[] = recovered
         W.report_stacks()
-        @test occursin("warmd: profile report on request:", String(take!(recovered)))
+        text = String(take!(recovered))
+        @test occursin("warmd: could not write an earlier profile report", text)
+        @test occursin("warmd: profile report on request:", text)
+        @test !W.MISSED_PROFILE_REPORT[]
     finally
         W.JOURNAL[] = saved
+        W.MISSED_PROFILE_REPORT[] = missed
     end
 end
 
