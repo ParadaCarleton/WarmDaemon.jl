@@ -174,6 +174,19 @@ end
     @test Set(U.label.(U.grouped(sets, calls))) == Set(["solve (src/solve.jl)", "solve (test/solve.jl)"])
 end
 
+@testset "an anonymous function counts as the named function outside it" begin
+    solve, wrapper = frame(:solve, "$TREE/src/solve.jl"), frame(Symbol("#3#4"), "$TREE/src/threads.jl")
+    @test U.own_functions((wrapper, solve), OWN) == [U.FunctionKey("solve", "src/solve.jl")]
+    @test only(U.own_functions((wrapper,), OWN)).name == "anonymous function"
+end
+
+@testset "the report ranks functions by their own code beside the threads inside" begin
+    inner, outer = U.FunctionKey("inner", "a.jl"), U.FunctionKey("outer", "a.jl")
+    ticks = [fill(U.ThreadTick(2, [[inner, outer], [outer]]), 3); U.ThreadTick(1, [[inner, outer]])]
+    @test U.function_lines(ticks) == ["functions (mean threads inside): outer (a.jl) 1.8, inner (a.jl) 1.0", "own code (mean threads): inner (a.jl) 1.0, outer (a.jl) 0.8"]
+    @test isempty(U.function_lines([U.ThreadTick(0, U.Stack[])]))
+end
+
 @testset "serial steps count only the samples with at least half of threads idle" begin
     work = [[U.FunctionKey("mixed", "mixed.jl")]]
     ticks = [fill(U.ThreadTick(2, work), 6); fill(U.ThreadTick(1, work), 4)]

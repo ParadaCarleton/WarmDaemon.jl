@@ -30,7 +30,10 @@ function function_name(func::Symbol)::String
     return String(holder[1])
 end
 
-"""The functions of `own` on the stack `frames`, innermost first, each once."""
+"""
+The functions of `own` on the stack `frames`, innermost first, each once.
+An anonymous function has no name to search for, so its time goes to the named function outside it. It stays only where the stack has no named one.
+"""
 function own_functions(frames::Frames, own::Sources)::Stack where {Frames}
     found = Stack()
     for frame in frames
@@ -41,7 +44,8 @@ function own_functions(frames::Frames, own::Sources)::Stack where {Frames}
         key = FunctionKey(frame.func === Symbol("top-level scope") ? "top-level" : function_name(frame.func), file)
         key in found || push!(found, key)
     end
-    return found
+    named = filter(key -> key.name != "anonymous function", found)
+    return isempty(named) ? found : named
 end
 
 """Counts of the stacks on which the first function was outside the second."""
@@ -90,26 +94,25 @@ end
 
 """A group's name: `outer > inner (file)`. A long chain keeps its outermost function and its two innermost."""
 function label(group::Group)::String
-    named = filter(key -> key.name != "top-level" && key.name != "anonymous function", group.functions)
+    named = filter(key -> key.name != "top-level", group.functions)
     isempty(named) && (named = group.functions)
     names = [key.name for key in named]
     length(names) > 3 && (names = [first(names), "…", names[end - 1], names[end]])
     return "$(join(names, " > ")) ($(last(named).file))"
 end
 
-"""The line that gives the mean threads inside each function, and in its own code where that differs."""
-function function_line(ticks::AbstractVector{ThreadTick})::Union{Nothing, String}
-    stacks = [stack for tick in ticks for stack in tick.stacks]
-    sets, calls = incidence(enumerate(stacks))
-    isempty(sets) && return nothing
-    own = Dict{FunctionKey, Int}()
-    foreach(stack -> isempty(stack) || (own[first(stack)] = get(own, first(stack), 0) + 1), stacks)
+"""The lines that give the mean threads inside each function, and in the functions' own code: the innermost function of each stack."""
+function function_lines(ticks::AbstractVector{ThreadTick})::Vector{String}
+    stacks = [stack for tick in ticks for stack in tick.stacks if !isempty(stack)]
+    isempty(stacks) && return String[]
     mean(count::Integer)::String = tenths(count / length(ticks))
-    entries = map(Iterators.take(grouped(sets, calls), TOP_FUNCTIONS)) do group
-        inside, alone = mean(length(group.samples)), mean(get(own, last(group.functions), 0))
-        "$(label(group)) $inside" * (alone == inside || alone == "0.0" ? "" : " (own $alone)")
-    end
-    return "functions (mean threads inside): " * join(entries, ", ")
+    sets, calls = incidence(enumerate(stacks))
+    inside = ["$(label(group)) $(mean(length(group.samples)))" for group in Iterators.take(grouped(sets, calls), TOP_FUNCTIONS)]
+    own = Dict{FunctionKey, Int}()
+    foreach(stack -> own[first(stack)] = get(own, first(stack), 0) + 1, stacks)
+    order = sort!(collect(keys(own)); by = key -> (-own[key], key.name, key.file))
+    alone = ["$(key.name) ($(key.file)) $(mean(own[key]))" for key in Iterators.take(order, TOP_FUNCTIONS)]
+    return ["functions (mean threads inside): " * join(inside, ", "), "own code (mean threads): " * join(alone, ", ")]
 end
 
 """
@@ -138,7 +141,5 @@ function serial_lines(ticks::AbstractVector{ThreadTick}, threads::Integer)::Vect
 end
 
 """The lines about functions and serial steps."""
-function step_lines(ticks::AbstractVector{ThreadTick}, threads::Integer)::Vector{String}
-    functions = function_line(ticks)
-    return [isnothing(functions) ? String[] : [functions]; serial_lines(ticks, threads)]
-end
+step_lines(ticks::AbstractVector{ThreadTick}, threads::Integer)::Vector{String} =
+    [function_lines(ticks); serial_lines(ticks, threads)]

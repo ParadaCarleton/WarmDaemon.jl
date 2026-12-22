@@ -87,7 +87,8 @@ Each `warmd run` ends with `WARMD-USE` lines on stderr, so no script has to meas
 - mean box-wide NVIDIA device utilization for jobs with a GPU reservation
 - the mean number of threads that worked, sat in CUDA calls, stopped for the collector, or were idle
 - the source files of the project with the most work
-- the functions of the project with the most threads inside, and the mean number of threads in their own code
+- the functions of the project with the most threads inside
+- the functions whose own code held the most threads; an anonymous function counts as the named function outside it
 - serial steps: functions that ran for 20% of the run or more while at least half of the default threads were idle
 - the number of idle GPU samples and the longest idle streak on one device
 
