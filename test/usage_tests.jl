@@ -194,6 +194,15 @@ end
     @test U.waiting_line(tasks) == "waiting tasks (mean): receive (comm.jl) 3.0 on lock"
 end
 
+@testset "decoded waiting stacks preserve the wait reason and function" begin
+    raw = U.RawTaskTick(1, 1.0, [(; id = UInt(1), stack = 1)], 0)
+    samples = U.TaskSamples([raw], Dict(UInt[42] => 1))
+    lookup(word::Unsigned)::Vector{StackFrame} = [frame(:take!, "/julia/base/channels.jl"), frame(:receive, "$TREE/comm.jl")]
+    blocked = only(only(U.task_ticks(samples, U.ThreadTick[], OWN, lookup)).blocked)
+    @test blocked.wait === :channel
+    @test blocked.functions == [U.FunctionKey("receive", "comm.jl")]
+end
+
 @testset "a run names its serial step, not its parallel one, and what its tasks wait in" begin
     lines = report_of(HERE) do
         serial_searches()

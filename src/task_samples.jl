@@ -184,16 +184,16 @@ The task samples with their stacks looked up. A task that the sampler could not 
 sample beside it saw, if an idle thread holds it. Tasks outside the project's code drop out.
 """
 function task_ticks(samples::TaskSamples, ticks::AbstractVector{ThreadTick}, own::Sources, lookup!::Lookup)::Vector{TaskTick} where {Lookup}
-    stacks = Dict{Int, Tuple{Symbol, Stack}}()
+    stacks = Dict{Int, BlockedTask}()
     for (words, number) in samples.stacks
         frames = Iterators.flatten(lookup!(word) for word in words)
-        stacks[number] = (wait_kind(frames, own), own_functions(frames, own))
+        stacks[number] = BlockedTask(wait_kind(frames, own), own_functions(frames, own))
     end
     return map(samples.ticks) do tick
         parked = isempty(ticks) ? Dict{UInt, BlockedTask}() : beside(ticks, tick.offset).parked
         blocked = BlockedTask[]
         for (; id, stack) in tick.blocked
-            found = stack == 0 ? get(parked, id, nothing) : BlockedTask(stacks[stack]...)
+            found = stack == 0 ? get(parked, id, nothing) : stacks[stack]
             isnothing(found) || isempty(found.functions) || push!(blocked, found)
         end
         TaskTick(tick.offset, tick.weight, blocked, tick.queued)
