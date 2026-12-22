@@ -151,6 +151,7 @@ function serve()::Union{}
     socket = ENV["WARMD_SOCKET"]
     status = ENV["WARMD_STATUS"]
     own_compile_trace!()
+    Profile.peek_report[] = report_stacks
     write_status(status)
     Governor.LOG_PATH[] = joinpath(dirname(status), "governor.log")
     Usage.REPORT_PATH[] = joinpath(dirname(status), "usage")

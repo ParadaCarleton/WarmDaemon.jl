@@ -4,6 +4,36 @@ const JOURNAL = Ref{IO}()
 """Write `parts` as one line of the daemon log, stamped with the local time, and flush it: a test or a reader may look next."""
 journal(parts...)::Nothing = (println(JOURNAL[], Libc.strftime("%F %T ", time()), parts...); flush(JOURNAL[]))
 
+"""The last profile report could not reach the journal. Only the profile listener changes this flag."""
+const MISSED_PROFILE_REPORT = Ref(false)
+
+"""
+Write the profile report that a SIGUSR1 (Linux) or SIGINFO (macOS) asks for, per thread and task, to the journal.
+Report a failed write when a later profile can reach the journal.
+"""
+function report_stacks()::Nothing
+    buffer = IOBuffer()
+    output = IOContext(buffer, :displaysize => (24, 80))
+    with_logger(ConsoleLogger(output)) do
+        Profile.print(output; groupby = [:thread, :task])
+    end
+    report = take!(buffer)
+    stream = JOURNAL[]
+    try
+        if MISSED_PROFILE_REPORT[]
+            journal("warmd: could not write an earlier profile report")
+            MISSED_PROFILE_REPORT[] = false
+        end
+        journal("warmd: profile report on request:")
+        write(stream, report) == length(report) || throw(Base.IOError("short profile report write", Base.UV_EIO))
+        flush(stream)
+    catch problem
+        problem isa Union{SystemError, Base.IOError} || rethrow()
+        MISSED_PROFILE_REPORT[] = true
+    end
+    return nothing
+end
+
 """
 Leave at once, skipping `atexit` hooks and finalizers, which can hang a process that served many runs. Child processes,
 such as the precompile of a load whose client left, die first: they would run on outside any job.
