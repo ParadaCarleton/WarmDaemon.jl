@@ -104,7 +104,7 @@ The report reads only the stacks of running threads.
 A step that only waits, with no running thread, gets no line.
 
 Julia threads without a task spin, so the box's CPU use counts them as busy. The report counts them as idle.
-The report samples the threads every 0.1 s.
+The report samples the threads every 0.1 s on Linux and every 1 s on macOS, where each sample costs far more.
 A script that uses `Profile`, itself or in a file it includes, gets no thread or function lines.
 Set `WARMD_SAMPLE=no` for a script whose use of `Profile` this check misses. Without it, Julia 1.14 refuses that script's `Profile.init`.
 
