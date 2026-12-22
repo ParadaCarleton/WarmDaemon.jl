@@ -1536,39 +1536,12 @@ def test_install_leaves_lock_recovery_to_the_supervisor(tmp_path: Path, monkeypa
     def timed_out(lock: object) -> bool:
         return False
 
-    def unexpected_recovery(process: Path, lock_id: str, path: Path) -> None:
-        pytest.fail(f"attempted to kill process {process} for {path} ({lock_id})")
+    def unexpected_recovery(process: Path, path: Path) -> None:
+        pytest.fail(f"attempted to kill process {process} for {path}")
 
     monkeypatch.setattr(wait_lock, "freed", timed_out)
     monkeypatch.setattr(wait_lock, "kill_holder", unexpected_recovery)
     assert wait_lock.wait_lock(tmp_path / lock_name, system) == 1
-
-
-def test_install_never_signals_a_recycled_pid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-                                            capsys: pytest.CaptureFixture[str]) -> None:
-    """Only the process identified by the open proc directory can receive the signal."""
-    process, descriptor = tmp_path / "123", 7
-    process.mkdir()
-    closed: list[int] = []
-
-    def open_process(path: Path, flags: int) -> int:
-        assert path == process and flags & os.O_DIRECTORY
-        return descriptor
-
-    def holds(path: Path, lock_id: str) -> bool:
-        assert path == Path("/proc/self/fd/7") and lock_id == "00:13:11691"
-        return True
-
-    def signal_exited_process(fd: int, signum: int) -> None:
-        assert fd == descriptor and signum == signal.SIGKILL
-        raise ProcessLookupError
-
-    monkeypatch.setattr(wait_lock, "os", SimpleNamespace(open=open_process, close=closed.append,
-                                                         geteuid=os.geteuid, O_RDONLY=os.O_RDONLY, O_DIRECTORY=os.O_DIRECTORY))
-    monkeypatch.setattr(wait_lock, "holds", holds)
-    monkeypatch.setattr(wait_lock, "signal", SimpleNamespace(SIGKILL=signal.SIGKILL, pidfd_send_signal=signal_exited_process))
-    wait_lock.kill_holder(process, "00:13:11691", Path("/some/daemon.lock"))
-    assert closed == [descriptor] and capsys.readouterr().err == ""
 
 
 def test_install_reports_unexpected_errors_reading_a_holder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1578,7 +1551,7 @@ def test_install_reports_unexpected_errors_reading_a_holder(tmp_path: Path, monk
 
     monkeypatch.setattr(Path, "read_bytes", unreadable)
     with pytest.raises(OSError, match="cannot read environ"):
-        wait_lock.holds(tmp_path, "00:13:11691")
+        wait_lock.holds(tmp_path, tmp_path / "daemon.lock")
 
 
 # The restart loop that install.sh starts on a box without systemd, with a 1 s pause.

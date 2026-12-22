@@ -20,50 +20,36 @@ def freed(lock: IO[str]) -> bool:
     return False
 
 
-def holds(process: Path, lock_id: str) -> bool:
-    """Check whether a supervised process has an exclusive flock on this inode."""
+def holds(process: Path, path: Path) -> bool:
+    """Check whether a supervised process holds the exclusive flock through a descriptor of the lock file.
+
+    Match by path: on btrfs the device in `fdinfo` differs from the one in `stat`.
+    """
     try:
-        supervised = b"WARMD_SUPERVISED=1" in (process / "environ").read_bytes().split(b"\0")
-        if not supervised:
+        if b"WARMD_SUPERVISED=1" not in (process / "environ").read_bytes().split(b"\0"):
             return False
-        for file in (process / "fdinfo").iterdir():
+        for file in (process / "fd").iterdir():
             try:
-                lines = file.read_text(encoding="ascii").splitlines()
+                if file.resolve() == path and "FLOCK  ADVISORY  WRITE" in (process / "fdinfo" / file.name).read_text(encoding="ascii"):
+                    return True
             except (FileNotFoundError, ProcessLookupError):
                 continue
-            for line in lines:
-                fields = line.split()
-                if fields[:1] == ["lock:"] and fields[2:5] == ["FLOCK", "ADVISORY", "WRITE"] and fields[6:7] == [lock_id]:
-                    return True
         return False
     except (FileNotFoundError, ProcessLookupError):
         return False
 
 
-def kill_holder(process: Path, lock_id: str, path: Path) -> None:
-    """Inspect and signal the same process through its proc directory descriptor."""
+def kill_holder(process: Path, path: Path) -> None:
+    """Kill the process if it holds the lock. Some Python builds lack `signal.pidfd_send_signal`, so signal by process id."""
     try:
-        if process.stat().st_uid != os.geteuid():
+        if process.stat().st_uid != os.geteuid() or not holds(process, path):
             return
-        descriptor = os.open(process, os.O_RDONLY | os.O_DIRECTORY)
+        os.kill(int(process.name), signal.SIGKILL)
+        print(f"install: process {process.name} still holds {path}; sent SIGKILL", file=sys.stderr)
     except (FileNotFoundError, ProcessLookupError):
         return
     except PermissionError as problem:
         print(f"install: cannot inspect process {process.name}: {problem}", file=sys.stderr)
-        return
-    try:
-        try:
-            holder = holds(Path("/proc/self/fd") / str(descriptor), lock_id)
-        except PermissionError as problem:
-            print(f"install: cannot inspect process {process.name}: {problem}", file=sys.stderr)
-            return
-        if holder:
-            signal.pidfd_send_signal(descriptor, signal.SIGKILL)
-            print(f"install: process {process.name} still holds {path}; sent SIGKILL", file=sys.stderr)
-    except ProcessLookupError:
-        return
-    finally:
-        os.close(descriptor)
 
 
 def wait_lock(path: Path, system: str) -> int:
@@ -75,11 +61,9 @@ def wait_lock(path: Path, system: str) -> int:
             return 0
         if not recover:
             return 1
-        stat = os.fstat(lock.fileno())
-        lock_id = f"{os.major(stat.st_dev):02x}:{os.minor(stat.st_dev):02x}:{stat.st_ino}"
         for process in Path("/proc").iterdir():
             if process.name.isdecimal():
-                kill_holder(process, lock_id, path)
+                kill_holder(process, path)
         return int(not freed(lock))
 
 
