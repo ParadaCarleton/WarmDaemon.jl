@@ -12,7 +12,7 @@ using Profile: Profile
 using TOML: TOML
 using Random: shuffle!
 
-using ..WarmDaemon: JOURNAL, journal
+using ..WarmDaemon: JOURNAL, Pkg, journal
 
 const DELAY = 0.1  # seconds between samples: each one stops every thread for a moment, so a fast profiler would slow the run it measures
 const BUFFER_WORDS = 40_000_000  # an hour of samples of 32 threads with stacks of about 30 frames
@@ -110,11 +110,11 @@ function path_packages(project::AbstractString)::Vector{String}
         haskey(TOML.parsefile(project), "uuid") && push!(found, dirname(abspath(project)))
         manifest = Base.project_file_manifest_path(project)
         (isnothing(manifest) || !isfile(manifest)) && return found
-        for entries in values(get(TOML.parsefile(manifest), "deps", Dict{String, Any}())), entry in entries
-            haskey(entry, "path") && push!(found, abspath(dirname(manifest), entry["path"]))
+        for entry in values(Pkg.Types.read_manifest(manifest).deps)
+            isnothing(entry.path) || push!(found, abspath(dirname(manifest), entry.path))
         end
     catch problem
-        problem isa Union{Base.TOML.ParserError, SystemError} || rethrow()
+        problem isa Union{Base.TOML.ParserError, Pkg.Types.PkgError, SystemError} || rethrow()
         journal("warmd: cannot read the project's packages: ", Base.invokelatest(sprint, showerror, problem))
     end
     return found

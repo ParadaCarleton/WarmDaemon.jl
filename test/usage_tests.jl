@@ -332,7 +332,7 @@ end
         # A toy project whose tree holds the app, with a package that it develops from outside the tree.
         pantry = write_file("pantry/src/Pantry.jl", "weigh(spin, seconds) = spin(seconds)\n")
         project = write_file("kitchen/Project.toml", "name = \"Kitchen\"\nuuid = \"11111111-2222-3333-4444-555555555555\"\n")
-        write_file("kitchen/Manifest.toml", "manifest_format = \"2.0\"\n\n[[deps.Pantry]]\npath = \"../pantry\"\nuuid = \"66666666-7777-8888-9999-000000000000\"\n")
+        manifest = write_file("kitchen/Manifest.toml", "manifest_format = \"2.0\"\n\n[[deps.Pantry]]\npath = \"../pantry\"\nuuid = \"66666666-7777-8888-9999-000000000000\"\n")
         app = write_file("kitchen/src/Kitchen.jl", "bake(weigh, spin) = weigh(spin, 1.0)\n")
         own = U.sources(joinpath(root, "kitchen"), project, app)
         @test U.own_file(frame(:bake, app), own) == "src/Kitchen.jl"
@@ -344,6 +344,9 @@ end
         lines = report_of(() -> Base.invokelatest(() -> Base.invokelatest(kitchen.bake, kitchen.weigh, spin)), own)
         functions = only(filter(startswith("WARMD-USE functions"), lines))
         @test occursin("bake > weigh (pantry/src/Pantry.jl)", functions)
+
+        write(manifest, "[[Pantry]]\npath = \"../pantry\"\nuuid = \"66666666-7777-8888-9999-000000000000\"\n")
+        @test U.own_file(frame(:weigh, pantry), U.sources(joinpath(root, "kitchen"), project, app)) == "pantry/src/Pantry.jl"
 
         # A plain script outside every package: its own file is the project.
         script = write_file("loose/script.jl", "1 + 1\n")
