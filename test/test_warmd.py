@@ -34,6 +34,10 @@ sys.dont_write_bytecode = True  # a cache file in bin/ would reach the installed
 loader = importlib.machinery.SourceFileLoader("warmd", str(CLIENT))
 warmd = importlib.util.module_from_spec(importlib.util.spec_from_loader("warmd", loader))
 loader.exec_module(warmd)
+lock_spec = importlib.util.spec_from_file_location("wait_lock", CLIENT.with_name("wait_lock.py"))
+assert lock_spec is not None and lock_spec.loader is not None
+wait_lock = importlib.util.module_from_spec(lock_spec)
+lock_spec.loader.exec_module(wait_lock)
 
 CONFIG = """name = "toy"
 package = "Toy"
@@ -1513,6 +1517,31 @@ def test_install_kills_a_daemon_that_hangs_in_its_shutdown(tmp_path: Path, syste
             observer.kill()
             for pid in subprocess.run(["pgrep", "-f", str(state / "loop.lock")], capture_output=True, text=True).stdout.split():
                 os.killpg(int(pid), signal.SIGKILL)
+
+
+def test_install_never_signals_a_recycled_pid(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Only the process identified by the open proc directory can receive the signal."""
+    process, descriptor = Path("/proc/123"), 7
+    closed: list[int] = []
+
+    def open_process(path: Path, flags: int) -> int:
+        assert path == process and flags & os.O_DIRECTORY
+        return descriptor
+
+    def holds(path: Path, lock_id: str) -> bool:
+        assert path == Path("/proc/self/fd/7") and lock_id == "00:13:11691"
+        return True
+
+    def signal_exited_process(fd: int, signum: int) -> None:
+        assert fd == descriptor and signum == signal.SIGKILL
+        raise ProcessLookupError
+
+    monkeypatch.setattr(wait_lock, "os", SimpleNamespace(open=open_process, close=closed.append,
+                                                         O_RDONLY=os.O_RDONLY, O_DIRECTORY=os.O_DIRECTORY))
+    monkeypatch.setattr(wait_lock, "holds", holds)
+    monkeypatch.setattr(wait_lock, "signal", SimpleNamespace(SIGKILL=signal.SIGKILL, pidfd_send_signal=signal_exited_process))
+    wait_lock.kill_holder(process, "00:13:11691", Path("/some/daemon.lock"))
+    assert closed == [descriptor] and capsys.readouterr().err == ""
 
 
 # The restart loop that install.sh starts on a box without systemd, with a 1 s pause.
