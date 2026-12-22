@@ -22,6 +22,7 @@ import tomllib
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -132,6 +133,28 @@ def test_the_server_holds_the_daemon_lock_after_its_supervisor_dies(state: Path,
     assert not warmd.daemon_alive(home)
 
 
+@pytest.mark.parametrize("client_exited", [True, False])
+def test_the_supervisor_kills_a_daemon_only_when_the_client_of_its_request_exited(state: Path, tmp_path: Path, client_exited: bool) -> None:
+    """Regression: a job that swapped the box outlived its client, and its daemon was too slow to end the job or exit."""
+    home = warmd.Home(state / "toy")
+    make_repo(home.tree)
+    pid = os.getpid()
+    if client_exited:
+        exited = subprocess.Popen(["true"])
+        exited.wait()
+        pid = exited.pid
+    path = fake_julia(tmp_path, '[[ $* == *serve* ]] || exit 0\n'
+                      'touch "$WARMD_STATUS"\n'
+                      f'printf "client_pid = {pid}\\nkill_seconds = 1.0\\n" > "$WARMD_JOB"\n'
+                      f'exec sleep {30 if client_exited else 4}\n')
+    done = start(state, WARMD_THREADS="2", PATH=path)
+    if client_exited:
+        assert done.returncode == 256 - signal.SIGKILL and f"client {pid} exited" in done.stderr, done.stderr
+    else:
+        assert done.returncode == 0 and "killing" not in done.stderr, done.stderr
+    assert not home.job.exists() and not home.status.exists()
+
+
 def repo_hash(repo: Path) -> str:
     return warmd.config_hash(repo)
 
@@ -174,6 +197,21 @@ def serve(state: Path, threads: int, tree_hash: str, requests: list[list[str]], 
 def arguments(request: list[str]) -> list[str]:
     """The wrapper arguments of a recorded runfile request, parsed as DaemonMode parses them."""
     return re.findall(r'"((?:[^"\\]|\\.)*)"|\'\'', request[2])
+
+
+@dataclass(frozen=True)
+class RunFields:
+    """The fields of a recorded runfile request, as `parse_request` reads them."""
+    kind: str
+    client_pid: int
+    environment: list[str]
+    script_and_args: list[str]
+
+
+def run_fields(request: list[str]) -> RunFields:
+    fields = arguments(request)
+    count = int(fields[2])
+    return RunFields(fields[0], int(fields[1]), fields[3:3 + count], fields[3 + count:])
 
 
 @pytest.mark.parametrize("command", [["run", SCRIPT], ["test"], ["stop"]])
@@ -635,16 +673,17 @@ def test_the_client_runs_the_script_with_its_arguments_and_environment(state: Pa
     repo = make_repo(tmp_path)
     requests: list[list[str]] = []
     server = serve(state, 6, repo_hash(repo), requests)
-    done = client(state, repo, "run", SCRIPT, "a b", "", OMP_NUM_THREADS="6", WARMD_PROBE='x"y')
+    running = subprocess.Popen([str(CLIENT), "run", SCRIPT, "a b", ""], cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                               env={**os.environ, "WARMD_STATE": str(state), "WARMD_WAIT_SECONDS": "2", "OMP_NUM_THREADS": "6", "WARMD_PROBE": 'x"y'})
+    stdout, stderr = running.communicate(timeout=60)
     server.close()
-    assert done.returncode == 0 and done.stdout == "hi\n", done.stderr
+    assert running.returncode == 0 and stdout == "hi\n", stderr
     directory, wrapper, _ = requests[0]
     # The run works in the job directory; the daemon reads the script from its tree.
     assert directory == str(repo.resolve()) and wrapper == str(ROOT / "src" / "wrapper.jl")
-    fields = arguments(requests[0])
-    count = int(fields[1])
-    assert fields[0] == "run" and r'WARMD_PROBE=x\"y' in fields[2:2 + count]
-    assert fields[2 + count:] == [SCRIPT, "a b", ""]
+    fields = run_fields(requests[0])
+    assert fields.kind == "run" and fields.client_pid == running.pid and r'WARMD_PROBE=x\"y' in fields.environment
+    assert fields.script_and_args == [SCRIPT, "a b", ""]
 
 
 def test_the_client_syncs_only_after_the_daemon_releases_the_sync_lock(state: Path, tmp_path: Path) -> None:
@@ -994,7 +1033,7 @@ def test_the_client_syncs_a_script_the_job_wrote_and_sends_an_outside_script_by_
     server.close()
     assert written.returncode == 0 and far.returncode == 0, written.stderr + far.stderr
     assert synced == "println(1)"
-    scripts = [fields[2 + int(fields[1])] for fields in map(arguments, requests)]
+    scripts = [fields.script_and_args[0] for fields in map(run_fields, requests)]
     assert scripts == ["written.jl", str(outside.resolve())]
     # Each run syncs the copied files and its own script, so the earlier run's script leaves the tree.
     assert not (state / "toy" / "tree" / "outside.jl").exists() and not (state / "toy" / "tree" / "written.jl").exists()
@@ -1011,8 +1050,7 @@ def test_a_run_from_a_subdirectory_syncs_the_job_directory_and_keeps_the_subdire
     server.close()
     assert done.returncode == 0, done.stderr
     assert requests[0][0] == str((repo / "sub").resolve())
-    fields = arguments(requests[0])
-    assert fields[2 + int(fields[1])] == "sub/inner.jl"
+    assert run_fields(requests[0]).script_and_args[0] == "sub/inner.jl"
     assert (state / "toy" / "tree" / "warmd.toml").is_file()
 
 

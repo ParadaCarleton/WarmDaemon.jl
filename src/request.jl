@@ -5,6 +5,13 @@ const REVISE_MARK = "\x1eWARMD-REVISE"
 
 """Seconds a client's departure may take to end its job and leave the daemon quiet, before the daemon exits."""
 const INTERRUPT_SECONDS = 120.0
+"""
+Seconds after a client exits that its supervisor kills a daemon still in the client's request: the daemon's own limit plus a
+minute, for a daemon too slow to reach it, as when its job swaps the box.
+"""
+const KILL_SECONDS = INTERRUPT_SECONDS + 60
+"""The job file: the supervisor reads it to find the client of the request the daemon serves. Set by `serve`."""
+const JOB_PATH = Ref{Union{Nothing, String}}(nothing)
 """Cores of CPU time per second that a daemon with no job left uses at most (an idle one uses about 0.003)."""
 const QUIET_CORES = 0.25
 """The exit code of a job that its departed client interrupted: the shell's code for SIGINT."""
@@ -16,28 +23,31 @@ const LEFT_AT = Ref(UInt64(0))
 """The task of the running job, or `nothing` outside a job: during a load, or between requests."""
 const JOB = Ref{Union{Task, Nothing}}(nothing)
 
-"""A client's request: run a script, or the suite, with the client's environment and arguments."""
+"""A client's request: run a script, or the suite, with the client's environment and arguments. `client_pid` is the client's process."""
 struct Request
     kind::Symbol
+    client_pid::Int
     environment::Dict{String, String}
     script::String
     args::Vector{String}
 end
 
 """
-The request in the wrapper's `ARGS`: the kind (`run` or `test`), the count of environment entries, the
+The request in the wrapper's `ARGS`: the kind (`run` or `test`), the client's pid, the count of environment entries, the
 `KEY=VALUE` entries, the script (empty for `test`), then the script's arguments.
 """
 function parse_request(args::AbstractVector{<:AbstractString})::Request
     start = firstindex(args)
     kind = Symbol(args[start])
     kind in (:run, :test) || error("warmd: unknown request kind $(repr(args[start]))")
-    count = parse(Int, args[start + 1])
-    script = start + 2 + count
-    entries = args[(start + 2):(script - 1)]
+    client_pid = parse(Int, args[start + 1])
+    client_pid > 0 || error("warmd: bad client pid $client_pid")
+    count = parse(Int, args[start + 2])
+    script = start + 3 + count
+    entries = args[(start + 3):(script - 1)]
     all(contains('='), entries) || error("warmd: an environment entry lacks '='")
     environment = Dict(String(key) => String(value) for (key, value) in (split(entry, '='; limit = 2) for entry in entries))
-    return Request(kind, environment, args[script], args[(script + 1):end])
+    return Request(kind, client_pid, environment, args[script], args[(script + 1):end])
 end
 
 """
@@ -167,6 +177,20 @@ function watch_client(client::IO, busy::Threads.Atomic{Bool})::Task
     end
 end
 
+"""
+Return `work()`, with the job file at `path` naming `client_pid` and `KILL_SECONDS` meanwhile. The supervisor kills
+the daemon once that client has been gone that long and the file remains.
+"""
+function with_job_file(work::Function, path::AbstractString, client_pid::Integer)::Int
+    open(io -> TOML.print(io, Dict("client_pid" => client_pid, "kill_seconds" => KILL_SECONDS)), path * ".partial", "w")
+    mv(path * ".partial", path; force = true)
+    try
+        return work()
+    finally
+        rm(path; force = true)
+    end
+end
+
 """Set the arguments the script reads: its module's `ARGS`, which DaemonMode defines, and `Base.ARGS`."""
 function set_arguments!(script_module::Module, args::Vector{String})::Nothing
     for bound in (getglobal(script_module, :ARGS)::Vector{String}, Base.ARGS)
@@ -182,6 +206,7 @@ Load the tree for the first request.
 Apply pending edits for later requests and fail when Revise cannot apply them.
 Send `REVISE_MARK` and restart if a device fails, a loaded dependency changes or an earlier revision threw mid-evaluation.
 Turn off a compile trace left on (`stop_left_trace!`); restart if its pipe stops answering.
+Name the client in the job file until the request ends (`with_job_file`).
 Run the job on a default thread with the client's environment, under the collector governor.
 End leftover child processes and release memory before DaemonMode sends the exit code.
 Fail the request if the job leaves an extension failed.
@@ -204,6 +229,11 @@ function run_request(script_module::Module, args::AbstractVector{<:AbstractStrin
         end
     end
     println(stdout, ACK_MARK)
+    return with_job_file(() -> serve_request(request, script_module, loaded), JOB_PATH[]::String, request.client_pid)
+end
+
+"""Serve the acknowledged `request` for `run_request`; `loaded` says whether the tree has loaded."""
+function serve_request(request::Request, script_module::Module, loaded::Bool)::Int
     # DaemonMode points stdout at the client's socket for the run.
     client = stdout
     client isa Base.LibuvStream || error("warmd: stdout is a $(typeof(client)), not the client's socket")

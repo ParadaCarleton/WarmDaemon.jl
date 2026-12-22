@@ -1,18 +1,30 @@
 using DaemonMode: DaemonMode
 using Supposition: Data, @check
 
-@testset "a request parses into its kind, environment, script and arguments" begin
-    fields = ["run", "2", "A=1", "B=x=y", "s.jl", "a", ""]
+@testset "a request parses into its kind, client, environment, script and arguments" begin
+    fields = ["run", "41", "2", "A=1", "B=x=y", "s.jl", "a", ""]
     for args in (fields, view(SubString.(fields), :))
         request = W.parse_request(args)
         @test request.kind === :run
+        @test request.client_pid == 41
         @test request.environment == Dict("A" => "1", "B" => "x=y")
         @test request.script == "s.jl"
         @test request.args == ["a", ""]
     end
-    @test W.parse_request(["test", "0", "", "a_tests.jl"]).args == ["a_tests.jl"]
-    @test_throws "unknown request kind" W.parse_request(["exec", "0", "s.jl"])
-    @test_throws "lacks '='" W.parse_request(["run", "1", "A", "s.jl"])
+    @test W.parse_request(["test", "41", "0", "", "a_tests.jl"]).args == ["a_tests.jl"]
+    @test_throws "unknown request kind" W.parse_request(["exec", "41", "0", "s.jl"])
+    @test_throws "lacks '='" W.parse_request(["run", "41", "1", "A", "s.jl"])
+    @test_throws "bad client pid" W.parse_request(["run", "0", "0", "s.jl"])
+    @test_throws ArgumentError W.parse_request(["run", "1", "A=1", "s.jl"])  # a request without the pid
+end
+
+@testset "the job file names the client until the request ends" begin
+    path = tempname()
+    @test W.with_job_file(() -> W.TOML.parsefile(path) == Dict("client_pid" => 41, "kill_seconds" => W.KILL_SECONDS) ? 7 : 0, path, 41) == 7
+    @test !ispath(path) && !ispath(path * ".partial")
+    @test_throws "asked to fail" W.with_job_file(() -> error("asked to fail"), path, 41)
+    @test !ispath(path)
+    @test W.KILL_SECONDS > W.INTERRUPT_SECONDS
 end
 
 @testset "any request survives its argument list" begin
@@ -20,7 +32,7 @@ end
     texts = Data.Text(Data.Characters(); max_len = 8)
     @check max_examples = 300 function round_trip(environment = Data.Vectors(Data.Pairs(keys, texts); max_size = 4), script = texts, args = Data.Vectors(texts; max_size = 4))
         entries = Dict(environment)
-        request = W.parse_request(["run", string(length(entries)), ["$key=$value" for (key, value) in entries]..., script, args...])
+        request = W.parse_request(["run", "41", string(length(entries)), ["$key=$value" for (key, value) in entries]..., script, args...])
         request.environment == entries && request.script == script && request.args == args
     end
 end
