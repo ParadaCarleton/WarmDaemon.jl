@@ -165,7 +165,8 @@ def test_the_supervisor_kills_a_daemon_only_when_its_request_loses_the_client_le
         path = fake_julia(tmp_path, '[[ $* == *serve* ]] || exit 0\n'
                           'touch "$WARMD_STATUS"\n'
                           f'printf "client_pid = {pid}\\nlease = \'{lease}\'\\nkill_seconds = 1.0\\n" > "$WARMD_JOB"\n'
-                          f'sleep 30 & echo $! > {tmp_path / "child"}\n'
+                          # Off the supervisor's pipes: a child that holds them keeps `start` waiting past the server's exit.
+                          f'sleep 30 > /dev/null 2>&1 & echo $! > {tmp_path / "child"}\n'
                           f'exec sleep {30 if client_exited else 4}\n')
         done = start(state, WARMD_THREADS="2", PATH=path)
     child = int((tmp_path / "child").read_text())
