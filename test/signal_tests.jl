@@ -57,6 +57,8 @@ end
     end
 end
 
+@test W.compile_trace_probe(Val(7), Int16(2)) == 9
+
 @testset "a full compile trace pipe cannot block the probe past its timeout" begin
     pipe = Pipe()
     Base.link_pipe!(pipe; reader_supports_async = true, writer_supports_async = true)

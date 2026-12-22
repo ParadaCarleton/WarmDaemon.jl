@@ -27,7 +27,7 @@ const PROBE_SECONDS = 30.0
 const PROBES = Threads.Atomic{Int}(0)
 
 """Compile once for each new `N`. The trace records only compiled code, and a constant result compiles nothing."""
-compile_trace_probe(::Val{N}, x::Int) where {N} = x + N
+compile_trace_probe(::Val{N}, input::Integer)::Integer where {N} = input + N
 
 """Compile a new specialization of `compile_trace_probe` with a dynamic call, and return its number."""
 function compile_probe()::Int
