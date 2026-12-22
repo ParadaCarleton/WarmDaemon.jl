@@ -41,7 +41,6 @@ const TOP_FUNCTIONS = 6
 const TOP_SERIAL = 3
 const TOP_WAITING = 4
 const SERIAL_SHARE = 0.2  # the least share of the run that makes a serial step worth a line
-const SERIAL_BUSY = 0.55  # a serial step keeps at most this share of the threads busy: half, and a little for hand-overs
 const SAME_GROUP = 0.95  # functions whose samples overlap this much share one entry
 const QUEUED_SHARE = 0.05  # the least share of the run with a queued task beside an idle thread that makes a line
 
@@ -162,13 +161,12 @@ threads were idle, the most idle thread-time first. Inner steps go first, and an
 """
 function serial_lines(observed::Vector{Moment}, threads::Integer)::Vector{String}
     (threads < 2 || isempty(observed)) && return String[]
-    sets, calls = incidence((number, stack) for (number, moment) in enumerate(observed) for stack in moment.stacks)
+    sets, calls = incidence((number, stack) for (number, moment) in enumerate(observed) if moment.busy <= threads ÷ 2 for stack in moment.stacks)
     busy(samples::BitSet)::Float64 = sum(number -> observed[number].busy, samples; init = 0) / length(samples)
-    serial(samples::BitSet)::Bool = length(samples) >= SERIAL_SHARE * length(observed) && busy(samples) <= SERIAL_BUSY * threads
     explained, steps = BitSet(), Group[]
     for group in sort!(grouped(sets, calls); by = group -> length(group.samples))
         rest = setdiff(group.samples, explained)
-        serial(rest) || continue
+        length(rest) >= SERIAL_SHARE * length(observed) || continue
         push!(steps, Group(group.functions, rest))
         union!(explained, rest)
     end

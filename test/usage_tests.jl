@@ -162,6 +162,12 @@ end
     @test Set(U.label.(U.grouped(sets, calls))) == Set(["solve (src/solve.jl)", "solve (test/solve.jl)"])
 end
 
+@testset "serial steps count only the samples with at least half of threads idle" begin
+    work = [[U.FunctionKey("mixed", "mixed.jl")]]
+    moments = [fill(U.Moment(2, work), 6); fill(U.Moment(1, work), 4)]
+    @test only(U.serial_lines(moments, 2)) == "serial step: mixed (mixed.jl) held 40% of the run with 1.0 of 2 threads busy"
+end
+
 @testset "a run names its serial step, not its parallel one, and what its tasks wait in" begin
     lines = report_of(HERE) do
         serial_searches()
