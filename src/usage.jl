@@ -121,17 +121,17 @@ function path_packages(project::AbstractString)::Vector{String}
 end
 
 """
-The code of a run: the directory `tree`, the packages that `project` takes by path from elsewhere, and `script` when
-it lies outside `tree`. Julia's own depots and this package do not count, unless they are in `tree`.
+Include `tree`, the path packages of `project`, and `script`.
+Exclude WarmDaemon's own package directory outside `tree`.
 """
 function sources(tree::AbstractString, project::Union{Nothing, AbstractString}, script::Union{Nothing, AbstractString})::Vector{Source}
     roots = spellings(tree)
     found = [Source(path, "") for path in roots]
     outside(path::AbstractString)::Bool = !any(root -> below(path, root), roots)
-    skipped = [Base.DEPOT_PATH; dirname(@__DIR__)]
+    warmd_package = spellings(dirname(@__DIR__))
     packages = isnothing(project) ? String[] : path_packages(project)
     for package in packages, path in spellings(package)
-        outside(path) && !any(directory -> below(path, directory), skipped) && push!(found, Source(path, basename(path) * "/"))
+        outside(path) && !any(directory -> below(path, directory), warmd_package) && push!(found, Source(path, basename(path) * "/"))
     end
     isnothing(script) || foreach(path -> outside(path) && push!(found, Source(path, basename(path))), spellings(script))
     return found

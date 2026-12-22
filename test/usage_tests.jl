@@ -357,6 +357,12 @@ end
         @test U.own_file(frame(:bake, app), own) == "src/Kitchen.jl"
         @test U.own_file(frame(:weigh, pantry), own) == "pantry/src/Pantry.jl"
         @test isnothing(U.own_file(frame(:mul!, "/depot/LinearAlgebra/src/matmul.jl"), own))
+        pushfirst!(Base.DEPOT_PATH, root)
+        try
+            @test U.own_file(frame(:weigh, pantry), U.sources(joinpath(root, "kitchen"), project, app)) == "pantry/src/Pantry.jl"
+        finally
+            popfirst!(Base.DEPOT_PATH)
+        end
         kitchen = Module(:KitchenRun)
         Base.include(kitchen, pantry)
         Base.include(kitchen, app)
