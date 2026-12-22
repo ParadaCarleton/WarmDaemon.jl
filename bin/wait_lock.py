@@ -1,5 +1,6 @@
 """Wait for an installer lock to become free."""
 
+import ctypes
 import fcntl
 import os
 import signal
@@ -39,17 +40,32 @@ def holds(process: Path, path: Path) -> bool:
         return False
 
 
+def kill_opened(descriptor: int) -> None:
+    """Send SIGKILL to the process whose proc directory is open. Call libc, since some Python builds lack `signal.pidfd_send_signal`."""
+    send = ctypes.CDLL(None, use_errno=True).pidfd_send_signal
+    send.argtypes, send.restype = (ctypes.c_int, ctypes.c_int, ctypes.c_void_p, ctypes.c_uint), ctypes.c_int
+    if send(descriptor, signal.SIGKILL, None, 0) != 0:
+        raise OSError(ctypes.get_errno(), "pidfd_send_signal failed")
+
+
 def kill_holder(process: Path, path: Path) -> None:
-    """Kill the process if it holds the lock. Some Python builds lack `signal.pidfd_send_signal`, so signal by process id."""
+    """Kill the process if it holds the lock. Inspect and signal it through one descriptor, so a reused process id is safe."""
     try:
-        if process.stat().st_uid != os.geteuid() or not holds(process, path):
+        if process.stat().st_uid != os.geteuid():
             return
-        os.kill(int(process.name), signal.SIGKILL)
-        print(f"install: process {process.name} still holds {path}; sent SIGKILL", file=sys.stderr)
+        descriptor = os.open(process, os.O_RDONLY | os.O_DIRECTORY)
     except (FileNotFoundError, ProcessLookupError):
+        return
+    try:
+        if holds(Path("/proc/self/fd") / str(descriptor), path):
+            kill_opened(descriptor)
+            print(f"install: process {process.name} still holds {path}; sent SIGKILL", file=sys.stderr)
+    except ProcessLookupError:
         return
     except PermissionError as problem:
         print(f"install: cannot inspect process {process.name}: {problem}", file=sys.stderr)
+    finally:
+        os.close(descriptor)
 
 
 def wait_lock(path: Path, system: str) -> int:

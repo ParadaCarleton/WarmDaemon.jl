@@ -1544,6 +1544,22 @@ def test_install_leaves_lock_recovery_to_the_supervisor(tmp_path: Path, monkeypa
     assert wait_lock.wait_lock(tmp_path / lock_name, system) == 1
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="recovery runs on Linux only")
+def test_install_never_signals_a_process_that_replaced_the_holder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                 capsys: pytest.CaptureFixture[str]) -> None:
+    """A holder that exits after the inspection gets no signal, and neither does a later process with its id."""
+    with subprocess.Popen(["sleep", "600"]) as holder:
+        def exits_after_inspection(process: Path, path: Path) -> bool:
+            subprocess.run(["kill", "-KILL", str(holder.pid)], check=True)
+            holder.wait()
+            return True
+
+        monkeypatch.setattr(wait_lock, "holds", exits_after_inspection)
+        monkeypatch.setattr(wait_lock.os, "kill", lambda pid, signum: pytest.fail(f"signaled process id {pid}"))
+        wait_lock.kill_holder(Path("/proc") / str(holder.pid), tmp_path / "daemon.lock")
+    assert capsys.readouterr().err == ""
+
+
 def test_install_reports_unexpected_errors_reading_a_holder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Proc I/O errors must surface during recovery."""
     def unreadable(path: Path) -> bytes:
