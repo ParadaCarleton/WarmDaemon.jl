@@ -1801,34 +1801,39 @@ def test_a_live_daemon_idles_unloaded_until_a_run_asks(tmp_path: Path) -> None:
 
 
 @JULIA_TESTS
-def test_a_live_profile_signal_reports_to_the_daemon_log_during_a_request(live: tuple[Path, Path]) -> None:
-    state, repo = live
-    (repo / "profile-wait.jl").write_text('touch("profile-ready")\nwhile !isfile("profile-finish")\n    sleep(0.05)\nend\n')
+def test_a_live_profile_signal_reports_to_the_daemon_log_during_a_request(tmp_path: Path) -> None:
+    """Start without an earlier profile, since Linux ignores peek requests just after the sampling timer stops."""
+    repo = tmp_path / "repo"
+    files = {name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/")}
+    files["profile-wait.jl"] = 'touch("profile-ready")\nwhile !isfile("profile-finish")\n    sleep(0.05)\nend\n'
     command = [str(CLIENT), "run", "profile-wait.jl"]
-    environment = {**os.environ, "WARMD_STATE": str(state), "OMP_NUM_THREADS": "2", "JULIA_PROFILE_PEEK_HEAP_SNAPSHOT": "false",
-                   "WARMD_SAMPLE": "no"}  # the usage sampler holds the profiler, which blocks the peek
-    running_client = subprocess.Popen(command, cwd=repo, env=environment, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
-    try:
-        deadline = time.monotonic() + 60
-        while not (repo / "profile-ready").exists():
-            assert running_client.poll() is None and time.monotonic() < deadline, (state / "loop.log").read_text()[-4000:]
-            time.sleep(0.05)
-        profile_signal = signal.SIGINFO if sys.platform == "darwin" else signal.SIGUSR1
-        os.kill(daemon_pid(state), profile_signal)
-        deadline = time.monotonic() + 60
-        while "Total snapshots" not in (log := (state / "loop.log").read_text(errors="replace")):
-            assert running_client.poll() is None and time.monotonic() < deadline, log[-4000:]
-            time.sleep(0.05)
-        assert "warmd: profile report on request:" in log and "Thread " in log and " Task " in log
-        (repo / "profile-finish").touch()
-        output, _ = running_client.communicate(timeout=15)
-        assert running_client.returncode == 0, output
-        assert "Total snapshots" not in output and "warmd: profile report on request:" not in output
-    finally:
-        if running_client.poll() is None:
-            (repo / "profile-finish").touch()
-            running_client.kill()
-            running_client.communicate(timeout=10)
+    with own_daemon(repo, files, LIVE_CONFIG, {"JULIA_PROFILE_PEEK_HEAP_SNAPSHOT": "false"}) as state:
+        environment = {**os.environ, "WARMD_STATE": str(state), "OMP_NUM_THREADS": "2", "WARMD_SAMPLE": "no"}
+        with (tmp_path / "profile-client.log").open("w+") as output:
+            running_client = subprocess.Popen(command, cwd=repo, env=environment, stdout=output, stderr=subprocess.STDOUT)
+            try:
+                deadline = time.monotonic() + 60
+                while not (repo / "profile-ready").exists():
+                    assert running_client.poll() is None and time.monotonic() < deadline, (state / "loop.log").read_text()[-4000:]
+                    time.sleep(0.05)
+                profile_signal = signal.SIGINFO if sys.platform == "darwin" else signal.SIGUSR1
+                os.kill(daemon_pid(state), profile_signal)
+                deadline = time.monotonic() + 60
+                while "Total snapshots" not in (log := (state / "loop.log").read_text(errors="replace")):
+                    assert running_client.poll() is None and time.monotonic() < deadline, log[-4000:]
+                    time.sleep(0.05)
+                assert "warmd: profile report on request:" in log and "Thread " in log and " Task " in log
+                (repo / "profile-finish").touch()
+                code = running_client.wait(timeout=15)
+                output.seek(0)
+                client_output = output.read()
+                assert code == 0, client_output
+                assert "Total snapshots" not in client_output and "warmd: profile report on request:" not in client_output
+            finally:
+                if running_client.poll() is None:
+                    (repo / "profile-finish").touch()
+                    running_client.kill()
+                    running_client.wait(timeout=10)
 
 
 @JULIA_TESTS

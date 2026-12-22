@@ -186,7 +186,9 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 
 - Send `SIGUSR1` (Linux) or `SIGINFO` (macOS) to the daemon's Julia process.
 - Julia writes each thread's backtrace at once to its current stderr. During a request, that is the running job's output.
-- Julia then samples for one second by default, unless a profiler already runs. Set a different duration with `Profile.set_peek_duration`.
+- Julia samples for one second by default when its profiler is free.
+- On Linux, wait at least two seconds after the previous profile ends before sending `SIGUSR1`.
+- Set a different sampling duration with `Profile.set_peek_duration`.
 - A script's run holds the profiler for its usage sampler, so Julia takes no profile then. Pass `WARMD_SAMPLE=no` to get one.
 - The daemon writes the sampled stacks, by thread and task, to its log.
   - For systemd, run `journalctl --user -u warmd@NAME`.
