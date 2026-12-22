@@ -45,7 +45,8 @@ STATE = Path(os.environ.get("WARMD_STATE", Path.home() / ".local" / "state" / "w
 CONFIG_FILE, COPIED_LIST = "warmd.toml", ".boxrun-files"
 WAIT_SECONDS = int(os.environ.get("WARMD_WAIT_SECONDS", 7200))
 DAEMON_ABSENCE_SECONDS = 90
-SKIPPED_ENV = {"JULIA_LOAD_PATH", "JULIA_PROJECT", "JULIA_DEPOT_PATH", "PWD", "OLDPWD", "_", "SHLVL"}
+SKIPPED_ENV = {"JULIA_LOAD_PATH", "JULIA_PROJECT", "JULIA_DEPOT_PATH", "PWD", "OLDPWD", "_", "SHLVL",
+               "WARMD_CLIENT_PID", "WARMD_CLIENT_LEASE"}
 # Reply marks; src/request.jl defines the same.
 ACK_MARK, REVISE_MARK = b"\x1eWARMD-ACK\n", b"\x1eWARMD-REVISE\n"
 END = b"DaemonMode::end_"
@@ -392,7 +393,8 @@ def quote_arguments(args: list[str]) -> str:
 def request_bytes(directory: Path, kind: str, script: str, args: list[str], lease: str) -> bytes:
     """A DaemonMode runfile request: the wrapper runs in `directory` with the kind, environment, script and arguments."""
     environment = [f"{key}={value}" for key, value in os.environ.items() if key not in SKIPPED_ENV]
-    fields = [kind, str(os.getpid()), lease, str(len(environment)), *environment, script, *args]
+    environment.extend((f"WARMD_CLIENT_PID={os.getpid()}", f"WARMD_CLIENT_LEASE={lease}"))
+    fields = [kind, str(len(environment)), *environment, script, *args]
     return f"DaemonMode::runfile\n{directory}\n{CODE / 'src' / 'wrapper.jl'}\n{quote_arguments(fields)}\n".encode("utf-8", "surrogateescape")
 
 

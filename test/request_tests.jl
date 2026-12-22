@@ -4,21 +4,22 @@ using Supposition: Data, @check
 const CLIENT_LEASE = repeat("a", 32)
 
 @testset "a request parses into its kind, client, environment, script and arguments" begin
-    fields = ["run", "41", CLIENT_LEASE, "2", "A=1", "B=x=y", "s.jl", "a", ""]
+    fields = ["run", "4", "A=1", "B=x=y", "WARMD_CLIENT_PID=41", "WARMD_CLIENT_LEASE=$CLIENT_LEASE", "s.jl", "a", ""]
     for args in (fields, view(SubString.(fields), :))
         request = W.parse_request(args)
         @test request.kind === :run
-        @test request.client_pid == 41
-        @test request.lease == CLIENT_LEASE
+        @test request.client.pid == 41
+        @test request.client.lease == CLIENT_LEASE
         @test request.environment == Dict("A" => "1", "B" => "x=y")
         @test request.script == "s.jl"
         @test request.args == ["a", ""]
     end
-    @test W.parse_request(["test", "41", CLIENT_LEASE, "0", "", "a_tests.jl"]).args == ["a_tests.jl"]
-    @test_throws "unknown request kind" W.parse_request(["exec", "41", CLIENT_LEASE, "0", "s.jl"])
-    @test_throws "lacks '='" W.parse_request(["run", "41", CLIENT_LEASE, "1", "A", "s.jl"])
-    @test_throws "bad client pid" W.parse_request(["run", "0", CLIENT_LEASE, "0", "s.jl"])
-    @test_throws "bad client lease" W.parse_request(["run", "41", "0", "s.jl"])
+    old_request = W.parse_request(["test", "0", "", "a_tests.jl"])
+    @test isnothing(old_request.client) && old_request.args == ["a_tests.jl"]
+    @test_throws "unknown request kind" W.parse_request(["exec", "0", "s.jl"])
+    @test_throws "lacks '='" W.parse_request(["run", "1", "A", "s.jl"])
+    @test_throws "bad client pid" W.parse_request(["run", "2", "WARMD_CLIENT_PID=0", "WARMD_CLIENT_LEASE=$CLIENT_LEASE", "s.jl"])
+    @test_throws "bad client lease" W.parse_request(["run", "1", "WARMD_CLIENT_PID=41", "s.jl"])
 end
 
 @testset "the job file names the client until the request ends" begin
@@ -36,7 +37,7 @@ end
     texts = Data.Text(Data.Characters(); max_len = 8)
     @check max_examples = 300 function round_trip(environment = Data.Vectors(Data.Pairs(keys, texts); max_size = 4), script = texts, args = Data.Vectors(texts; max_size = 4))
         entries = Dict(environment)
-        request = W.parse_request(["run", "41", CLIENT_LEASE, string(length(entries)), ["$key=$value" for (key, value) in entries]..., script, args...])
+        request = W.parse_request(["run", string(length(entries)), ["$key=$value" for (key, value) in entries]..., script, args...])
         request.environment == entries && request.script == script && request.args == args
     end
 end

@@ -227,8 +227,10 @@ class RunFields:
 
 def run_fields(request: list[str]) -> RunFields:
     fields = arguments(request)
-    count = int(fields[3])
-    return RunFields(fields[0], int(fields[1]), fields[2], fields[4:4 + count], fields[4 + count:])
+    count = int(fields[1])
+    environment = fields[2:2 + count]
+    entries = dict(entry.split("=", maxsplit=1) for entry in environment)
+    return RunFields(fields[0], int(entries["WARMD_CLIENT_PID"]), entries["WARMD_CLIENT_LEASE"], environment, fields[2 + count:])
 
 
 @pytest.mark.parametrize("command", [["run", SCRIPT], ["test"], ["stop"]])

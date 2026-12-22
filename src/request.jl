@@ -23,34 +23,45 @@ const LEFT_AT = Ref(UInt64(0))
 """The task of the running job, or `nothing` outside a job: during a load, or between requests."""
 const JOB = Ref{Union{Task, Nothing}}(nothing)
 
-"""A client's request: run a script, or the suite, with the client's environment and arguments. `client_pid` is the client's process."""
+"""The identity and lease of a client that supports watchdog cleanup."""
+struct RequestClient
+    pid::Int
+    lease::String
+end
+
+"""A client's request: run a script or the suite with the client's environment and arguments."""
 struct Request
     kind::Symbol
-    client_pid::Int
-    lease::String
+    client::Union{Nothing, RequestClient}
     environment::Dict{String, String}
     script::String
     args::Vector{String}
 end
 
 """
-The request in the wrapper's `ARGS`: the kind, the client's pid and lease, the count of environment entries, the
-`KEY=VALUE` entries, the script (empty for `test`), then the script's arguments.
+Read the kind, environment entries, script and arguments. Take watchdog metadata from reserved environment entries.
+Older clients omit both entries.
 """
 function parse_request(args::AbstractVector{<:AbstractString})::Request
     start = firstindex(args)
     kind = Symbol(args[start])
     kind in (:run, :test) || error("warmd: unknown request kind $(repr(args[start]))")
-    client_pid = parse(Int, args[start + 1])
-    client_pid > 0 || error("warmd: bad client pid $client_pid")
-    lease = args[start + 2]
-    occursin(r"\A[0-9a-f]{32}\z", lease) || error("warmd: bad client lease")
-    count = parse(Int, args[start + 3])
-    script = start + 4 + count
-    entries = args[(start + 4):(script - 1)]
+    count = parse(Int, args[start + 1])
+    script = start + 2 + count
+    entries = args[(start + 2):(script - 1)]
     all(contains('='), entries) || error("warmd: an environment entry lacks '='")
     environment = Dict(String(key) => String(value) for (key, value) in (split(entry, '='; limit = 2) for entry in entries))
-    return Request(kind, client_pid, lease, environment, args[script], args[(script + 1):end])
+    pid_text = pop!(environment, "WARMD_CLIENT_PID", nothing)
+    lease = pop!(environment, "WARMD_CLIENT_LEASE", nothing)
+    client = if isnothing(pid_text) && isnothing(lease)
+        nothing
+    else
+        pid = isnothing(pid_text) ? nothing : tryparse(Int, pid_text)
+        (isnothing(pid) || pid <= 0) && error("warmd: bad client pid")
+        (isnothing(lease) || !occursin(r"\A[0-9a-f]{32}\z", lease)) && error("warmd: bad client lease")
+        RequestClient(pid, lease)
+    end
+    return Request(kind, client, environment, args[script], args[(script + 1):end])
 end
 
 """
@@ -228,7 +239,9 @@ Fail the request if the job leaves an extension failed.
 """
 function run_request(script_module::Module, args::AbstractVector{<:AbstractString})::Int
     request = parse_request(args)
-    return with_job_file(JOB_PATH[]::String, request.client_pid, request.lease) do
+    client = request.client
+    isnothing(client) && return serve_request(request, script_module)
+    return with_job_file(JOB_PATH[]::String, client.pid, client.lease) do
         serve_request(request, script_module)
     end
 end
