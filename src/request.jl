@@ -181,6 +181,7 @@ Serve one request and return its exit code.
 Load the tree for the first request.
 Apply pending edits for later requests and fail when Revise cannot apply them.
 Send `REVISE_MARK` and restart if a device fails, a loaded dependency changes or an earlier revision threw mid-evaluation.
+Turn off a compile trace left on (`stop_left_trace!`); restart if its pipe stops answering.
 Run the job on a default thread with the client's environment, under the collector governor.
 End leftover child processes and release memory before DaemonMode sends the exit code.
 Fail the request if the job leaves an extension failed.
@@ -192,10 +193,15 @@ function run_request(script_module::Module, args::AbstractVector{<:AbstractStrin
     isnothing(restart) && loaded && (restart = device_problem(DEVICE_PROBES))
     # Before the first load too: the start loaded warmd's dependencies.
     isnothing(restart) && (restart = dependency_problem(INSTALLED_SOURCES, Revise.manifest_file()))
+    isnothing(restart) && (restart = stop_left_trace!())
     if !isnothing(restart)
-        print(stdout, REVISE_MARK, "\n", restart, "\n")
-        journal("warmd: restarting cold: ", restart)
-        hard_exit(3)
+        # A closed client or a full journal must not keep this daemon alive.
+        try
+            print(stdout, REVISE_MARK, "\n", restart, "\n")
+            journal("warmd: restarting cold: ", restart)
+        finally
+            hard_exit(3)
+        end
     end
     println(stdout, ACK_MARK)
     # DaemonMode points stdout at the client's socket for the run.

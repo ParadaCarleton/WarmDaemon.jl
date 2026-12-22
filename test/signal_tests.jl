@@ -1,3 +1,5 @@
+using WarmDaemon: WarmDaemon as W
+
 # A child process, so that nothing but `using WarmDaemon` can have loaded `Profile`.
 const SIGNAL_CHILD = """
 using WarmDaemon
@@ -35,6 +37,154 @@ println(stderr, "\\nwarmd-profile-world-delta: ", Base.get_world_counter() - wor
                 close(child)
                 close(errors)
             end
+        end
+    end
+end
+
+@testset "a marker between compiler writes does not split or hide a trace record" begin
+    journal, previous = IOBuffer(), W.JOURNAL[]
+    marker = W.PROBE_MARK * "12"
+    record = "#= 0.1 ms =# precompile(Tuple{typeof(example), Int64})"
+    input = IOBuffer("#= 0.1 ms =# precompile(" * marker * "\nTuple{typeof(example), Int64})\n")
+    answers = Channel{String}(2)
+    try
+        W.JOURNAL[] = journal
+        W.read_trace(input, answers)
+        @test isready(answers) && take!(answers) == marker
+        @test occursin("warmd: compile trace: " * record, String(take!(journal)))
+    finally
+        W.JOURNAL[] = previous
+    end
+end
+
+@testset "a failed journal write drops trace lines and the reader drains the pipe to its end" begin
+    # Linux's /dev/full fails each write with ENOSPC, as a full disk does. macOS has no such device.
+    if Sys.islinux()
+        previous, seen = W.JOURNAL[], W.TRACE_SEEN[]
+        full = open("/dev/full", "w")
+        input = IOBuffer("#= 0.1 ms =# precompile(Tuple{typeof(first_example), Int64})\n#= 0.1 ms =# precompile(Tuple{typeof(second_example), Int64})\n")
+        try
+            W.JOURNAL[] = full
+            W.TRACE_SEEN[] = false
+            @test_throws SystemError W.journal("warmd: a line the full journal refuses")
+            @test W.read_trace(input, Channel{String}(2)) === nothing
+            @test eof(input) && W.TRACE_SEEN[]
+        finally
+            W.JOURNAL[], W.TRACE_SEEN[] = previous, seen
+            # The close flushes the refused lines again, so it fails too.
+            try
+                close(full)
+            catch problem
+                problem isa SystemError || rethrow()
+            end
+        end
+    end
+end
+
+@testset "a full compile trace pipe cannot block the probe past its timeout" begin
+    pipe = Pipe()
+    Base.link_pipe!(pipe; reader_supports_async = true, writer_supports_async = true)
+    trace = W.CompileTrace(pipe.in, Channel{String}(Inf))
+    # No reader drains this pipe. Keep the write queued ahead of the marker.
+    filler = @async try
+        write(pipe.in, zeros(UInt8, 4 * 1024 * 1024))
+    catch problem
+        problem isa Base.IOError || rethrow()
+    end
+    yield()
+    probe = @async W.probe_recorded(trace, 1; timeout = 0.05)
+    try
+        @test !istaskdone(filler)
+        @test timedwait(() -> istaskdone(probe), 2.0) === :ok
+        @test istaskdone(probe) && fetch(probe) === nothing
+    finally
+        close(pipe.out)
+        close(pipe.in)
+        wait(filler)
+    end
+end
+
+# A child process: the runtime binds its compile trace once per process.
+const TRACE_CHILD = """
+using WarmDaemon: WarmDaemon as W
+using Profile: Profile
+outer_stderr = stderr
+fetch(Threads.@spawn :default W.own_compile_trace!())
+@assert stderr === outer_stderr
+# fd 2 is the daemon's own stderr again: these lines reach it, not the trace pipe. The second skips Julia's streams.
+println(stderr, "warmd-trace-fd2-restored")
+native = "warmd-trace-native-fd2\n"
+ccall(:write, Cssize_t, (Cint, Ptr{UInt8}, Csize_t), 2, native, sizeof(native))
+# With no trace line since the bind, a request only drains the pipe: it compiles no probe.
+probes() = count(Returns(true), Base.specializations(only(methods(W.compile_trace_probe))))
+before = probes()
+println("warmd-trace-quiet-request: ", W.stop_left_trace!() === nothing && probes() == before)
+# While a peek's profile runs, a request leaves the counter alone and keeps the cleanup for a later request.
+Profile.init(; n = 100_000, delay = 0.1)
+Profile.set_peek_duration(0.1)
+W.TRACE_SEEN[] = true
+Profile.start_timer()
+println("warmd-trace-peek-waits: ", W.stop_left_trace!() === nothing && W.TRACE_SEEN[] && probes() == before)
+Profile.stop_timer()
+W.TRACE_SEEN[] = false
+# A run's client socket is `stderr` while the profile signal turns the trace on, as under DaemonMode.
+client = Pipe()
+Base.link_pipe!(client; reader_supports_async = true, writer_supports_async = true)
+stream = cglobal(:jl_uv_stderr, Ptr{Cvoid})
+outer = unsafe_load(stream)
+unsafe_store!(stream, client.in.handle)
+# The usage sampler holds the profiler for the whole run.
+Profile.start_timer()
+run(`kill -s \$(Sys.isapple() ? "INFO" : "USR1") \$(getpid())`)
+signaled = timedwait(() -> W.compile_trace_on() === true, 120)
+Profile.stop_timer()
+@eval during_run(x::Int) = x + 1
+Base.invokelatest(during_run, 1)
+unsafe_store!(stream, outer)
+close(client.in)
+received = read(client.out, String)
+close(client.out)
+GC.gc()
+@eval after_run(x::Int) = x + 2
+Base.invokelatest(after_run, 1)
+println("warmd-trace-signaled: ", signaled)
+println("warmd-trace-client-clean: ", !occursin("precompile(", received))
+println("warmd-trace-stopped: ", W.stop_left_trace!() === nothing)
+println("warmd-trace-off: ", W.compile_trace_on() === false)
+"""
+
+@testset "a profile signal during a sampled run sends the compile trace to the journal, never to a client" begin
+    # Regression: the runtime kept the trace on the signaled run's client socket, so a later trace line failed with EBADF,
+    # and aborted the daemon once the socket's memory was used again. The sampler kept the trace on for every later run.
+    if Sys.islinux() || Sys.isapple()
+        output, errors = Pipe(), Pipe()
+        command = `$(Base.julia_cmd()) --startup-file=no --threads=2,1 --project=$(Base.active_project()) -e $TRACE_CHILD`
+        child = run(pipeline(addenv(command, "JULIA_PROFILE_PEEK_HEAP_SNAPSHOT" => "false"); stdout = output, stderr = errors); wait = false)
+        watchdog = Timer(_ -> kill(child, Base.SIGKILL), 300)
+        try
+            closewrite(output)
+            closewrite(errors)
+            # Read both at once: the thread dump can fill one pipe while the other waits.
+            said, journal = fetch.(((@async read(output, String)), (@async read(errors, String))))
+            wait(child)
+            @test success(child)
+            @test occursin("warmd-trace-signaled: ok", said)
+            @test occursin("warmd-trace-client-clean: true", said)
+            @test occursin("warmd-trace-stopped: true", said)
+            @test occursin("warmd-trace-off: true", said)
+            # The journal is the child's stderr here.
+            @test occursin(r"warmd: compile trace: .*during_run", journal)
+            @test occursin(r"warmd: compile trace: .*after_run", journal)
+            @test occursin("warmd-trace-quiet-request: true", said)
+            @test occursin("warmd-trace-peek-waits: true", said)
+            @test occursin("the profiler still runs between requests", journal)
+            @test occursin(r"(?m)^warmd-trace-fd2-restored$", journal)
+            @test occursin(r"(?m)^warmd-trace-native-fd2$", journal)
+            @test occursin("turned off a compile trace left on 1 time(s)", journal)
+            @test !occursin("jl_uv_writecb", journal)
+        finally
+            close(watchdog)
+            kill(child, Base.SIGKILL)
         end
     end
 end

@@ -150,6 +150,7 @@ run, inside the job that asked: hq owns every box's CPUs, so the daemon does no 
 function serve()::Union{}
     socket = ENV["WARMD_SOCKET"]
     status = ENV["WARMD_STATUS"]
+    own_compile_trace!()
     write_status(status)
     Governor.LOG_PATH[] = joinpath(dirname(status), "governor.log")
     Usage.REPORT_PATH[] = joinpath(dirname(status), "usage")
