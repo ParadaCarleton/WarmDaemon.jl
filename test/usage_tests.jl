@@ -134,7 +134,7 @@ serial_searches()::Nothing = foreach(_ -> fetch(Threads.@spawn busy_search(0.3))
 parallel_searches()::Nothing = @sync for _ in 1:Threads.nthreads(:default)
     Threads.@spawn spin(3.0)
 end
-reader(inbox::Channel{Item})::Item where {Item} = take!(inbox)
+reader(inbox::AbstractChannel{<:Integer})::Integer = take!(inbox)
 function blocked_step()::Nothing
     inbox = Channel{Int}(0)
     readers = [Threads.@spawn reader(inbox) for _ in 1:3]
@@ -143,12 +143,6 @@ function blocked_step()::Nothing
     foreach(wait, readers)
     return nothing
 end
-function pinned_step()::Nothing
-    @sync for _ in 1:3
-        @async spin(0.5)
-    end
-end
-
 """The lines of the report of a run of `program` on a default thread."""
 function report_of(program::Program, own::U.Sources)::Vector{String} where {Program}
     output = IOBuffer()
@@ -156,12 +150,11 @@ function report_of(program::Program, own::U.Sources)::Vector{String} where {Prog
     return split(chomp(String(take!(output))), '\n')
 end
 
-@testset "a call chain reads outermost first, although waiting stacks start at different heights" begin
-    key(name::AbstractString)::U.FunctionKey = W.Usage.FunctionKey(name, "a.jl")
-    # The running stack is `searches > search`. The waiting stack is `program > searches`.
-    stacks = [[key("search"), key("searches")], [key("searches"), key("program")]]
-    sets, calls = W.Usage.incidence([(1, stacks[1]), (1, stacks[2])])
-    @test W.Usage.label(only(W.Usage.grouped(sets, calls))) == "program > searches > search (a.jl)"
+@testset "a call chain reads outermost first, although stacks start at different heights" begin
+    key(name::AbstractString)::U.FunctionKey = U.FunctionKey(name, "a.jl")
+    stacks = [[key("search"), key("searches")], [key("searches"), key("program")], [key("search"), key("program")]]
+    sets, calls = U.incidence([(1, stack) for stack in stacks])
+    @test U.label(only(U.grouped(sets, calls))) == "program > searches > search (a.jl)"
 end
 
 @testset "a grouped chain reports the innermost function's samples" begin
@@ -183,32 +176,26 @@ end
 
 @testset "serial steps count only the samples with at least half of threads idle" begin
     work = [[U.FunctionKey("mixed", "mixed.jl")]]
-    moments = [fill(U.Moment(2, work), 6); fill(U.Moment(1, work), 4)]
-    @test only(U.serial_lines(view(moments, :), 2)) == "serial step: mixed (mixed.jl) held 40% of the run with 1.0 of 2 threads busy"
+    ticks = [fill(U.ThreadTick(2, work), 6); fill(U.ThreadTick(1, work), 4)]
+    @test only(U.serial_lines(view(ticks, :), 2)) == "serial step: mixed (mixed.jl) held 40% of the run with 1.0 of 2 threads busy"
 end
 
-@testset "the most common wait uses the sampling weights" begin
-    stack = [U.FunctionKey("receive", "comm.jl")]
-    tasks = [U.TaskTick(1, 1.0, fill(U.BlockedTask(:channel, stack), 2), 0),
-             U.TaskTick(2, 4.0, [U.BlockedTask(:lock, stack)], 0)]
-    @test U.waiting_line(tasks) == "waiting tasks (mean): receive (comm.jl) 3.0 on lock"
+@testset "two steps that overlap are both reported" begin
+    key(name::AbstractString)::U.FunctionKey = U.FunctionKey(name, "a.jl")
+    # Regression: one step erased the moments that it shared with another. Each step here runs the same helper.
+    left, right = [key("helper"), key("left")], [key("helper"), key("right")]
+    tick(stacks::Vector{U.Stack})::U.ThreadTick = U.ThreadTick(length(stacks), stacks)
+    ticks = [fill(tick([left]), 4); fill(tick([left, right]), 6); fill(tick([right]), 4)]
+    @test Set(U.serial_lines(ticks, 8)) == Set("serial step: $name (a.jl) held 71% of the run with 1.6 of 8 threads busy" for name in ("left", "right"))
+    together = fill(tick([left, right]), 10)
+    @test Set(U.serial_lines(together, 8)) == Set("serial step: $name (a.jl) held 100% of the run with 2.0 of 8 threads busy" for name in ("left", "right"))
 end
 
-@testset "decoded waiting stacks preserve the wait reason and function" begin
-    raw = U.RawTaskTick(1, 1.0, [(; id = UInt(1), stack = 1)], 0)
-    samples = U.TaskSamples([raw], Dict(UInt[42] => 1))
-    lookup(word::Unsigned)::Vector{StackFrame} = [frame(:take!, "/julia/base/channels.jl"), frame(:receive, "$TREE/comm.jl")]
-    blocked = only(only(U.task_ticks(samples, U.ThreadTick[], OWN, lookup)).blocked)
-    @test blocked.wait === :channel
-    @test blocked.functions == [U.FunctionKey("receive", "comm.jl")]
-end
-
-@testset "a run names its serial step, not its parallel one, and what its tasks wait in" begin
+@testset "a run names its serial step, not its parallel one" begin
     lines = report_of(HERE) do
         serial_searches()
         parallel_searches()
         blocked_step()
-        pinned_step()
     end
     found(start::AbstractString)::Vector{String} = filter(startswith("WARMD-USE " * start), lines)
     functions = only(found("functions"))
@@ -217,94 +204,8 @@ end
         serial = join(found("serial step"), "\n")
         @test occursin("serial_searches", serial)
         @test occursin("blocked_step", serial)
-        @test !occursin("busy_search > serial_searches", serial) && !occursin("reader > blocked_step", serial)
+        @test !occursin("busy_search > serial_searches", serial)
         @test !occursin("parallel_searches", serial)
-        waiting = only(found("waiting tasks"))
-        @test occursin(r"reader \(usage_tests.jl\) [0-9.]+ on channel", waiting)
-        @test !isempty(found("queued"))
-    end
-end
-
-sleeper()::Nothing = sleep(30.0)
-locker(guard::ReentrantLock)::Nothing = lock(() -> nothing, guard)
-listener(signal::Base.Event)::Nothing = wait(signal)
-joiner(other::Task)::Nothing = wait(other)
-
-"""Give every default thread another task, so that none still holds a waiting one."""
-move_threads_on()::Nothing = @sync for _ in 1:4 * Threads.nthreads(:default)
-    Threads.@spawn spin(0.02)
-end
-
-@testset "a waiting task says what it waits on, and reading it leaves it able to run" begin
-    @test U.knows_task_layout()
-    guard, signal, inbox, pause = ReentrantLock(), Base.Event(), Channel{Int}(0), Base.Event()
-    lock(guard)
-    held = Threads.@spawn wait(pause)
-    tasks = Dict(
-        :lock => Threads.@spawn(locker(guard)), :event => Threads.@spawn(listener(signal)),
-        :channel => Threads.@spawn(reader(inbox)), :task => Threads.@spawn(joiner(held)),
-        :sleep => Threads.@spawn(sleeper()),
-    )
-    sticky = @async listener(signal)
-    try
-        sleep(0.2)
-        queues = [Base.workqueue_for(tid).queue for tid in 1:Threads.maxthreadid()]
-        buffer = Vector{UInt}(undef, U.STACK_WORDS)
-        for (kind, task) in tasks
-            @test U.waits(task, queues)
-            # A pool of one thread is never read: nothing to check there.
-            Threads.nthreads(:default) > 1 || continue
-            words = nothing
-            for _ in 1:50
-                move_threads_on()
-                words = U.waiting_words!(buffer, task)
-                isnothing(words) || break
-            end
-            @test !isnothing(words)
-            frames = reduce(vcat, map(word -> Base.StackTraces.lookup(Ptr{Cvoid}(word)), words))
-            @test (kind, U.wait_kind(frames, HERE)) == (kind, kind)
-            @test Threads.threadid(task) == 0
-        end
-        @test isnothing(U.waiting_words!(buffer, sticky))
-        @test !U.waits(current_task(), queues)
-    finally
-        unlock(guard)
-        notify(signal)
-        notify(pause)
-        put!(inbox, 1)
-        schedule(tasks[:sleep], InterruptException(); error = true)
-    end
-    foreach(kind -> @test(timedwait(() -> istaskdone(tasks[kind]), 10.0) === :ok), keys(tasks))
-    wait(sticky)
-end
-
-# Regression: the sampler suspended the thread of a sticky task beside the thread profiler, and the process hung.
-@testset "sampling tasks beside the thread profiler neither hangs nor breaks them" begin
-    function churn()::Int
-        stop, done = time() + 10, Threads.Atomic{Int}(0)
-        inbox = Channel{Int}(4)
-        services = [Threads.@spawn(foreach(_ -> spin(1.0e-4), inbox)) for _ in 1:4]
-        while time() < stop
-            @sync for _ in 1:20
-                Threads.@spawn (yield(); put!(inbox, 1); Threads.atomic_add!(done, 1))
-                @async (sleep(1.0e-3 * rand()); yield())
-            end
-        end
-        close(inbox)
-        foreach(wait, services)
-        return done[]
-    end
-    U.with_report(tempname()) do output
-        U.reported(output, HERE; sample = true) do
-            worker = Threads.@spawn :default churn()
-            samples, buffer = U.TaskSamples(U.RawTaskTick[], Dict{Vector{UInt}, Int}()), Vector{UInt}(undef, U.STACK_WORDS)
-            # Far faster than the report samples, to meet the profiler's ticks often.
-            while !istaskdone(worker)
-                Threads.nthreads(:interactive) > 0 && fetch(Threads.@spawn :interactive U.sample_tasks!(samples, buffer))
-                yield()
-            end
-            @test fetch(worker) > 0
-        end
     end
 end
 
@@ -318,20 +219,6 @@ end
     lines = report_of(threaded_step, HERE)
     functions = only(filter(startswith("WARMD-USE functions"), lines))
     @test occursin("@threads loop", functions) && !occursin("threadsfor", functions) && !occursin("macro expansion", functions)
-    # The loop runs in tasks of its own, so only the waiting caller names the function around it.
-    Threads.nthreads(:interactive) > 0 && @test occursin("threaded_step", only(filter(startswith("WARMD-USE waiting"), lines)))
-end
-
-@testset "a run without an interactive thread says that it sampled no tasks" begin
-    lines = U.step_lines([U.ThreadTick(1, 1, [U.Stack()], Dict{UInt, U.BlockedTask}())], "no interactive thread", HERE, 8)
-    @test lines == ["waiting tasks: not sampled, no interactive thread"]
-end
-
-@testset "task samples stop when the thread sampler stops" begin
-    @test !Profile.is_running()
-    samples = U.TaskSamples(U.RawTaskTick[], Dict{Vector{UInt}, Int}())
-    U.sample_tasks!(samples, Vector{UInt}(undef, U.STACK_WORDS))
-    @test isempty(samples.ticks)
 end
 
 @testset "a closure and a keyword body count as the function that holds them" begin

@@ -1,7 +1,7 @@
 """
 Report how each `warmd run` used the box, so that no script has to measure it.
 A slow sampling profiler (`DELAY`) splits the default threads' time into idle, collector, CUDA and work, by file and
-function (`steps.jl`). A second sampler (`task_samples.jl`) reads the stacks of the tasks that wait.
+function (`steps.jl`).
 Julia threads without a task spin, so the box's CPU use counts them as busy; this report counts them as idle.
 Exact counters give the collector's seconds, the wait for threads to stop, compile seconds and allocated bytes.
 """
@@ -10,7 +10,6 @@ module Usage
 using Base.StackTraces: StackFrame
 using Profile: Profile
 using TOML: TOML
-using Random: shuffle!
 
 using ..WarmDaemon: JOURNAL, Pkg, journal
 
@@ -173,7 +172,6 @@ function thread_state(frames::Frames, asleep::Bool, own::Sources)::@NamedTuple{s
 end
 
 include("steps.jl")
-include("task_samples.jl")
 
 """
 The samples of the default threads in each state, of the working ones by source file, and each tick of the sampler.
@@ -182,11 +180,9 @@ The samples of the default threads in each state, of the working ones by source 
 function thread_counts(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, own::Sources)::NamedTuple
     states, files, first_word = Dict{Symbol, Int}(), Dict{String, Int}(), firstindex(data)
     pool = Threads.threadpooltids(:default)
-    ticks, seen, stacks, busy, last_end = ThreadTick[], Set{Int}(), Stack[], 0, 0
-    parked = Dict{UInt, BlockedTask}()
+    ticks, seen, stacks, busy = ThreadTick[], Set{Int}(), Stack[], 0
     function close_tick!()::Nothing
-        isempty(seen) || push!(ticks, ThreadTick(last_end, busy, copy(stacks), copy(parked)))
-        empty!(parked)
+        isempty(seen) || push!(ticks, ThreadTick(busy, copy(stacks)))
         empty!(seen)
         empty!(stacks)
         busy = 0
@@ -199,18 +195,12 @@ function thread_counts(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, o
         thread = Int(data[index - Profile.META_OFFSET_THREADID])
         thread in seen && close_tick!()
         push!(seen, thread)
-        last_end = index
         thread in pool || continue
         frames = Iterators.flatten(get(lookup, word, ()) for word in words)
         (; state, file) = thread_state(frames, data[index - Profile.META_OFFSET_SLEEPSTATE] == 2, own)
         states[state] = get(states, state, 0) + 1
         isnothing(file) || (files[file] = get(files, file, 0) + 1)
-        if state === :idle
-            functions = own_functions(frames, own)
-            id = UInt(data[index - Profile.META_OFFSET_TASKID])
-            isempty(functions) || (parked[id] = BlockedTask(wait_kind(frames, own), functions))
-            continue
-        end
+        state === :idle && continue
         busy += 1
         push!(stacks, own_functions(frames, own))
     end
@@ -296,17 +286,6 @@ function counters()::NamedTuple
     return (; clock = wall_ns, collector, compile_ns)
 end
 
-"""The lines about functions, serial steps and waiting tasks. `samples` is the reason when the tasks have no samples."""
-function step_lines(ticks::AbstractVector{ThreadTick}, samples::Union{TaskSamples, String}, own::Sources, threads::Integer)::Vector{String}
-    isempty(ticks) && return String[]
-    cache = Dict{UInt, Vector{StackFrame}}()
-    lookup!(word::UInt)::Vector{StackFrame} = get!(() -> Base.StackTraces.lookup(Ptr{Cvoid}(word)), cache, word)
-    tasks = samples isa TaskSamples ? task_ticks(samples, ticks, own, lookup!) : TaskTick[]
-    lines = [function_line(ticks); serial_lines(moments(ticks, tasks), threads); waiting_line(tasks); queued_line(ticks, tasks, threads)]
-    samples isa String && push!(lines, "waiting tasks: not sampled, $samples")
-    return String[line for line in lines if !isnothing(line)]
-end
-
 """
 Start the slow sampler. Return a function that stops it, restores the profiler settings and returns the report's thread lines.
 A script that reached the profiler anyway keeps its own samples, and the lines say so.
@@ -317,19 +296,17 @@ function start_samples(own::Sources)::Function
     sample_words, sample_delay = Profile.init()
     Profile.clear()
     Profile.start_timer()
-    finish_tasks = start_task_samples()
     function finish()::Vector{String}
-        task_samples = finish_tasks()
         full = Profile.is_buffer_full()  # Julia stops the timer when the buffer fills
         current_words, current_delay = Profile.init()
         ours = current_words == sample_words && current_delay == sample_delay && (full || Profile.is_running())
         Profile.stop_timer()
-        lines = full ? ["threads and tasks: the sample buffer filled, so the samples miss the end of the run"] : String[]
+        lines = full ? ["threads: the sample buffer filled, so the samples miss the end of the run"] : String[]
         if ours
             data, lookup = Profile.retrieve()
             (; states, files, ticks) = thread_counts(data, lookup, own)
             append!(lines, thread_lines(states, files, Threads.nthreads(:default)))
-            append!(lines, step_lines(ticks, task_samples, own, Threads.nthreads(:default)))
+            append!(lines, step_lines(ticks, Threads.nthreads(:default)))
             Profile.clear()
         else
             lines = ["threads: not sampled, since the script used the profiler"]
