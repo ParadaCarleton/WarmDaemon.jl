@@ -13,7 +13,12 @@ using TOML: TOML
 
 using ..WarmDaemon: JOURNAL, Pkg, journal
 
-const DELAY = 0.1  # seconds between samples: each one stops every thread for a moment, so a fast profiler would slow the run it measures
+"""
+Seconds between samples: each one stops every thread for a moment, so a fast profiler would slow the run it measures.
+macOS unwinds a stack far more slowly (libunwind's `findFDE` scans its table once per frame). At 0.1 s on macdev, the profiler
+thread was busy in 77% of its samples, and each Julia thread waits while its stack unwinds.
+"""
+const DELAY = Sys.isapple() ? 1.0 : 0.1
 const BUFFER_WORDS = 40_000_000  # an hour of samples of 32 threads with stacks of about 30 frames
 const TOP_FILES = 6
 const NVIDIA_SMI = ("nvidia-smi", "/usr/lib/wsl/lib/nvidia-smi")  # WSL keeps it off the PATH
