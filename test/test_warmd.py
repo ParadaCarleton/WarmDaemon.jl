@@ -171,6 +171,22 @@ def test_supervisor_rechecks_the_request_under_the_job_file_lock(state: Path, mo
         assert not warmd.kill_abandoned_request(server, home, "toy", expired)
 
 
+def test_supervisor_signals_before_it_writes_the_diagnostic(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A blocked supervisor log must not delay SIGKILL to the daemon."""
+    home = warmd.Home(state / "toy")
+    home.root.mkdir()
+    job = warmd.Job(client_pid=41, lease="old", kill_seconds=180.0)
+    signaled: list[bool] = []
+    server = SimpleNamespace(pid=42, kill=lambda: signaled.append(True))
+
+    def report(*args: object, **kwargs: object) -> None:
+        assert signaled == [True]
+
+    monkeypatch.setattr(warmd, "read_job", lambda home: job)
+    monkeypatch.setattr(warmd, "print", report, raising=False)
+    assert warmd.kill_abandoned_request(server, home, "toy", job)
+
+
 def repo_hash(repo: Path) -> str:
     return warmd.config_hash(repo)
 

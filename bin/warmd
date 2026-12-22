@@ -767,10 +767,10 @@ def kill_abandoned_request(server: subprocess.Popen[bytes], home: Home, name: st
             return False
         if read_job(home) != job:
             return False
-        print(f"warmd daemon {name}: client {job.client_pid} left over {job.kill_seconds:.0f} s ago, and the daemon "
-              f"(pid {server.pid}) still serves its request; killing it", file=sys.stderr, flush=True)
         server.kill()
-        return True
+    print(f"warmd daemon {name}: client {job.client_pid} left over {job.kill_seconds:.0f} s ago; "
+          f"sent SIGKILL to daemon {server.pid}", file=sys.stderr, flush=True)
+    return True
 
 
 def supervise(server: subprocess.Popen[bytes], home: Home, name: str) -> int:
