@@ -1598,6 +1598,10 @@ LIVE_FILES = {
     "orphan.jl": ('task = Threads.@spawn (stop = time() + 5; while time() < stop; GC.safepoint(); end)\n'
                   '@async (println("WAITING"); flush(stdout))\nwait(task)\n'),
     "check.jl": 'println("ENV-CHECK ", get(ENV, "WARMD_LEAK", "absent"), " ", haskey(ENV, "WARMD_TREE"), " ", get(ENV, "WARMD_FIRST", "absent"))\n',
+    # The signal thread turns the trace on after the dump; the sleep gives it time.
+    "peek.jl": ('run(`kill -s $(Sys.isapple() ? "INFO" : "USR1") $(getpid())`)\nsleep(3)\n'
+                '@eval peeked(x::Int) = x + 1\nprintln("PEEKED ", Base.invokelatest(peeked, 1))\n'),
+    "fresh.jl": '@eval fresh(x::Int) = x + 2\nprintln("FRESH ", Base.invokelatest(fresh, 1))\n',
 }
 
 
@@ -1660,6 +1664,22 @@ def own_daemon(repo: Path, files: dict[str, str], config: str, daemon_env: dict[
         finally:
             os.killpg(loop.pid, signal.SIGKILL)
             loop.wait()
+
+
+@JULIA_TESTS
+def test_a_profile_signal_during_a_run_leaves_the_next_run_its_output(live: tuple[Path, Path]) -> None:
+    """Regression: a profile signal during a sampled run turned on Julia's compile trace for good, on that run's client socket.
+    Later runs got EBADF errors in place of their lines, and the daemon aborted once the closed socket's memory was used again."""
+    peek = live_client(live, "run", "peek.jl")
+    fresh = live_client(live, "run", "fresh.jl")
+    journal = (live[0] / "loop.log").read_text()
+    # No client gets a trace line or a write error; the trace of the signaled run's compiles goes to the journal.
+    for run in (fresh, peek):
+        assert "jl_uv_writecb" not in run.stdout + run.stderr and "precompile(" not in run.stdout + run.stderr, run.stdout + run.stderr
+    assert fresh.returncode == 0 and "FRESH 3" in fresh.stdout, fresh.stdout + fresh.stderr
+    assert peek.returncode == 0 and "PEEKED 2" in peek.stdout, peek.stdout + peek.stderr
+    assert re.search(r"warmd: compile trace: .*peeked", journal), journal[-4000:]
+    assert "turned off a compile trace left on 1 time(s)" in journal, journal[-4000:]
 
 
 @JULIA_TESTS
