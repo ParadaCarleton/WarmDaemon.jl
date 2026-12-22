@@ -84,7 +84,9 @@ end
 const TRACE_CHILD = """
 using WarmDaemon: WarmDaemon as W
 using Profile: Profile
-W.own_compile_trace!()
+outer_stderr = stderr
+fetch(Threads.@spawn :default W.own_compile_trace!())
+@assert stderr === outer_stderr
 # A run's client socket is `stderr` while the profile signal turns the trace on, as under DaemonMode.
 client = Pipe()
 Base.link_pipe!(client; reader_supports_async = true, writer_supports_async = true)

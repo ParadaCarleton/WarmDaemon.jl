@@ -102,19 +102,14 @@ function own_compile_trace!()::Nothing
     errormonitor(@async read_trace(pipe.out, trace.answers))
     # A random start keeps the probes clear of any specialization that an image or a cache already compiled.
     PROBES[] = rand(Random.RandomDevice(), 1:typemax(Int32))
-    # The runtime takes `jl_uv_stderr` as the trace's stream at the first trace line; the store is undone before anything yields.
-    stream = cglobal(:jl_uv_stderr, Ptr{Cvoid})
-    previous = unsafe_load(stream)
-    unsafe_store!(stream, pipe.in.handle)
-    number = try
+    # The runtime binds the stream at its first trace line. Off the I/O thread it can also write directly to fd 2.
+    number = redirect_stderr(pipe.in) do
         ccall(:jl_force_trace_compile_timing_enable, Cvoid, ())
         try
             compile_probe()
         finally
             ccall(:jl_force_trace_compile_timing_disable, Cvoid, ())
         end
-    finally
-        unsafe_store!(stream, previous)
     end
     probe_recorded(trace, number) === true || error("warmd: the compile trace already writes to another stream, which a run can close")
     TRACE[] = trace
