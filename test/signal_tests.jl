@@ -87,6 +87,12 @@ using Profile: Profile
 outer_stderr = stderr
 fetch(Threads.@spawn :default W.own_compile_trace!())
 @assert stderr === outer_stderr
+# fd 2 is the daemon's own stderr again: this line reaches it, not the trace pipe.
+println(stderr, "warmd-trace-fd2-restored")
+# With no trace line since the bind, a request only drains the pipe: it compiles no probe.
+probes() = count(Returns(true), Base.specializations(only(methods(W.compile_trace_probe))))
+before = probes()
+println("warmd-trace-quiet-request: ", W.stop_left_trace!() === nothing && probes() == before)
 # A run's client socket is `stderr` while the profile signal turns the trace on, as under DaemonMode.
 client = Pipe()
 Base.link_pipe!(client; reader_supports_async = true, writer_supports_async = true)
@@ -136,6 +142,8 @@ println("warmd-trace-off: ", W.compile_trace_on() === false)
             # The journal is the child's stderr here.
             @test occursin(r"warmd: compile trace: .*during_run", journal)
             @test occursin(r"warmd: compile trace: .*after_run", journal)
+            @test occursin("warmd-trace-quiet-request: true", said)
+            @test occursin(r"(?m)^warmd-trace-fd2-restored$", journal)
             @test occursin("turned off a compile trace left on 1 time(s)", journal)
             @test !occursin("jl_uv_writecb", journal)
         finally

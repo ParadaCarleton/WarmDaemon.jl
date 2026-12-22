@@ -5,7 +5,8 @@ fails with EBADF, and aborts the process once the socket's memory is used again.
 keeps, and writes each trace line to its journal.
 
 A profile signal (SIGUSR1 on Linux, SIGINFO on macOS) turns the trace on until its one-second profile ends. While a run's usage
-sampler holds the profiler, that profile does not start, so the trace stays on. Each request turns off a trace left on.
+sampler holds the profiler, that profile does not start, so the trace stays on. A request that follows a trace line turns off a
+trace left on.
 A run's own `@trace_compile` writes to the journal too. It must end before its run ends: the runtime counts turn-ons in one byte,
 and a turn-off at a count of 0 leaves the trace on for good.
 =#
@@ -23,11 +24,13 @@ const TRACE = Ref{CompileTrace}()
 const PROBE_MARK = "\x1eWARMD-TRACE-MARK "
 """Seconds a probe waits for its mark to come back through the pipe."""
 const PROBE_SECONDS = 30.0
-"""The number of the next probe. Each probe compiles a new specialization of `compile_trace_probe`."""
+"""The number of the next mark. A probe also compiles a new specialization of `compile_trace_probe` with its number."""
 const PROBES = Threads.Atomic{Int}(0)
+"""Whether the reader journaled a trace line since the last probe. Only then can a trace be on that a request must turn off."""
+const TRACE_SEEN = Threads.Atomic{Bool}(false)
 
 """Compile once for each new `N`. The trace records only compiled code, and a constant result compiles nothing."""
-compile_trace_probe(::Val{N}, x::Int) where {N} = x + N
+compile_trace_probe(::Val{N}, x::Int)::Int where {N} = x + N
 
 """Compile a new specialization of `compile_trace_probe` with a dynamic call, and return its number."""
 function compile_probe()::Int
@@ -68,6 +71,20 @@ end
 """Return whether the compile trace is on, or `nothing` when the pipe gives no answer."""
 compile_trace_on(trace::CompileTrace = TRACE[])::Union{Bool, Nothing} = probe_recorded(trace, compile_probe())
 
+"""Wait until the reader took every line written so far, with no compile. Return `false` when the pipe gives no answer."""
+trace_drained(trace::CompileTrace = TRACE[])::Bool = !isnothing(probe_recorded(trace, Threads.atomic_add!(PROBES, 1)))
+
+"""Note a trace line, and journal it. A failed journal write drops the line: the pipe must keep draining."""
+function journal_trace(record::AbstractString)::Nothing
+    TRACE_SEEN[] = true
+    try
+        journal("warmd: compile trace: ", record)
+    catch problem
+        problem isa Base.IOError || rethrow()
+    end
+    return nothing
+end
+
 """
 Read trace lines until the pipe closes. Send probe lines and marks to `answers`, and journal each other line.
 A client gets no trace line: one written after DaemonMode's exit code line would hide the exit code from the client.
@@ -84,7 +101,7 @@ function read_trace(reader::IO, answers::AbstractChannel{String})::Nothing
         end
         write(pending, line)
         record = String(take!(pending))
-        occursin("compile_trace_probe", record) ? put!(answers, record) : journal("warmd: compile trace: ", record)
+        occursin("compile_trace_probe", record) ? put!(answers, record) : journal_trace(record)
     end
     journal("warmd: the compile trace pipe closed")
     return nothing
@@ -102,25 +119,52 @@ function own_compile_trace!()::Nothing
     errormonitor(@async read_trace(pipe.out, trace.answers))
     # A random start keeps the probes clear of any specialization that an image or a cache already compiled.
     PROBES[] = rand(Random.RandomDevice(), 1:typemax(Int32))
-    # The runtime binds the stream at its first trace line. Off the I/O thread it can also write directly to fd 2.
-    number = redirect_stderr(pipe.in) do
-        ccall(:jl_force_trace_compile_timing_enable, Cvoid, ())
-        try
-            compile_probe()
-        finally
-            ccall(:jl_force_trace_compile_timing_disable, Cvoid, ())
+    # The runtime binds the stream at its first trace line. Off the I/O thread it writes a line for `stderr` to fd 2, so fd 2 points
+    # at the pipe too. The restore of `redirect_stderr` leaves fd 2 on the pipe (the old stream's descriptor is 2), so fd 2 returns by hand.
+    saved = Libc.dup(RawFD(2))
+    number = try
+        redirect_stderr(pipe.in) do
+            ccall(:jl_force_trace_compile_timing_enable, Cvoid, ())
+            try
+                compile_probe()
+            finally
+                ccall(:jl_force_trace_compile_timing_disable, Cvoid, ())
+            end
         end
+    finally
+        Libc.dup(saved, RawFD(2))
+        ccall(:close, Cint, (RawFD,), saved)
     end
     probe_recorded(trace, number) === true || error("warmd: the compile trace already writes to another stream, which a run can close")
+    # The mark came back after every line of the bind's own window, and that trace is off.
+    TRACE_SEEN[] = false
     TRACE[] = trace
     return nothing
 end
 
 """
+Wait for the profile of a signal's peek to end, since Julia then turns off the trace it turned on.
+A turn-off before Julia's own would take the count below 0. Between requests no sampler runs, so only a peek holds the profiler.
+"""
+function await_peek()::Nothing
+    Profile.is_running() || return nothing
+    seconds = 2 * ccall(:jl_get_profile_peek_duration, Cdouble, ()) + 1
+    timedwait(() -> !Profile.is_running(), seconds; pollint = 0.05) === :ok ||
+        journal("warmd: the profiler still runs between requests after ", seconds, " s")
+    return nothing
+end
+
+"""
 Turn off a compile trace that is on, and journal it: no run turns the trace on and leaves it on on purpose.
+Probe only after a trace line, since each probe compiles a new specialization. Check the pipe at every call.
 Return a restart reason when the trace pipe gives no answer, else `nothing`.
 """
 function stop_left_trace!()::Union{String, Nothing}
+    await_peek()
+    # The drain takes far longer than the two statements between Julia's profiler stop and its turn-off.
+    trace_drained() || return "the compile trace pipe gave no answer in $PROBE_SECONDS s"
+    TRACE_SEEN[] || return nothing
+    TRACE_SEEN[] = false
     stopped = 0
     while true
         on = compile_trace_on()
