@@ -1534,9 +1534,11 @@ def test_install_leaves_lock_recovery_to_the_supervisor(tmp_path: Path, monkeypa
     assert wait_lock.wait_lock(tmp_path / lock_name, system) == 1
 
 
-def test_install_never_signals_a_recycled_pid(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_install_never_signals_a_recycled_pid(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                            capsys: pytest.CaptureFixture[str]) -> None:
     """Only the process identified by the open proc directory can receive the signal."""
-    process, descriptor = Path("/proc/123"), 7
+    process, descriptor = tmp_path / "123", 7
+    process.mkdir()
     closed: list[int] = []
 
     def open_process(path: Path, flags: int) -> int:
@@ -1552,11 +1554,21 @@ def test_install_never_signals_a_recycled_pid(monkeypatch: pytest.MonkeyPatch, c
         raise ProcessLookupError
 
     monkeypatch.setattr(wait_lock, "os", SimpleNamespace(open=open_process, close=closed.append,
-                                                         O_RDONLY=os.O_RDONLY, O_DIRECTORY=os.O_DIRECTORY))
+                                                         geteuid=os.geteuid, O_RDONLY=os.O_RDONLY, O_DIRECTORY=os.O_DIRECTORY))
     monkeypatch.setattr(wait_lock, "holds", holds)
     monkeypatch.setattr(wait_lock, "signal", SimpleNamespace(SIGKILL=signal.SIGKILL, pidfd_send_signal=signal_exited_process))
     wait_lock.kill_holder(process, "00:13:11691", Path("/some/daemon.lock"))
     assert closed == [descriptor] and capsys.readouterr().err == ""
+
+
+def test_install_reports_unexpected_errors_reading_a_holder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Proc I/O errors must surface during recovery."""
+    def unreadable(path: Path) -> bytes:
+        raise OSError(f"cannot read {path.name}")
+
+    monkeypatch.setattr(Path, "read_bytes", unreadable)
+    with pytest.raises(OSError, match="cannot read environ"):
+        wait_lock.holds(tmp_path, "00:13:11691")
 
 
 # The restart loop that install.sh starts on a box without systemd, with a 1 s pause.

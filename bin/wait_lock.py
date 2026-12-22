@@ -29,25 +29,35 @@ def holds(process: Path, lock_id: str) -> bool:
         for file in (process / "fdinfo").iterdir():
             try:
                 lines = file.read_text(encoding="ascii").splitlines()
-            except FileNotFoundError:
+            except (FileNotFoundError, ProcessLookupError):
                 continue
             for line in lines:
                 fields = line.split()
                 if fields[:1] == ["lock:"] and fields[2:5] == ["FLOCK", "ADVISORY", "WRITE"] and fields[6:7] == [lock_id]:
                     return True
         return False
-    except OSError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
 
 
 def kill_holder(process: Path, lock_id: str, path: Path) -> None:
     """Inspect and signal the same process through its proc directory descriptor."""
     try:
+        if process.stat().st_uid != os.geteuid():
+            return
         descriptor = os.open(process, os.O_RDONLY | os.O_DIRECTORY)
     except (FileNotFoundError, ProcessLookupError):
         return
+    except PermissionError as problem:
+        print(f"install: cannot inspect process {process.name}: {problem}", file=sys.stderr)
+        return
     try:
-        if holds(Path("/proc/self/fd") / str(descriptor), lock_id):
+        try:
+            holder = holds(Path("/proc/self/fd") / str(descriptor), lock_id)
+        except PermissionError as problem:
+            print(f"install: cannot inspect process {process.name}: {problem}", file=sys.stderr)
+            return
+        if holder:
             signal.pidfd_send_signal(descriptor, signal.SIGKILL)
             print(f"install: process {process.name} still holds {path}; sent SIGKILL", file=sys.stderr)
     except ProcessLookupError:
@@ -67,8 +77,9 @@ def wait_lock(path: Path, system: str) -> int:
             return 1
         stat = os.fstat(lock.fileno())
         lock_id = f"{os.major(stat.st_dev):02x}:{os.minor(stat.st_dev):02x}:{stat.st_ino}"
-        for process in Path("/proc").glob("[0-9]*"):
-            kill_holder(process, lock_id, path)
+        for process in Path("/proc").iterdir():
+            if process.name.isdecimal():
+                kill_holder(process, lock_id, path)
         return int(not freed(lock))
 
 
