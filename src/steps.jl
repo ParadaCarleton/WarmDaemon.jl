@@ -1,6 +1,6 @@
 # Turn thread and task samples into the report's lines about functions. Included in `Usage`.
 
-"""A function of the project: its name, and the base name of its file."""
+"""Identify a project function by its name and project-relative file."""
 struct FunctionKey
     name::String
     file::String
@@ -60,8 +60,10 @@ function own_functions(frames::Frames, own::Sources)::Stack where {Frames}
     found = Stack()
     for frame in frames
         # An inlined macro body has a frame of its own beside the frame of the function that holds it.
-        (frame.func === Symbol("macro expansion") || isnothing(own_file(frame, own))) && continue
-        key = FunctionKey(frame.func === Symbol("top-level scope") ? "top-level" : function_name(frame.func), basename(string(frame.file)))
+        frame.func === Symbol("macro expansion") && continue
+        file = own_file(frame, own)
+        isnothing(file) && continue
+        key = FunctionKey(frame.func === Symbol("top-level scope") ? "top-level" : function_name(frame.func), file)
         key in found || push!(found, key)
     end
     return found

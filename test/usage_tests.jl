@@ -154,6 +154,13 @@ end
     @test W.Usage.label(only(W.Usage.grouped(sets, calls))) == "program > searches > search (a.jl)"
 end
 
+@testset "functions in different files with the same basename stay separate" begin
+    source = U.own_functions((frame(:solve, "$TREE/src/solve.jl"),), OWN)
+    helper = U.own_functions((frame(:solve, "$TREE/test/solve.jl"),), OWN)
+    sets, calls = U.incidence(enumerate([source, helper]))
+    @test Set(U.label.(U.grouped(sets, calls))) == Set(["solve (src/solve.jl)", "solve (test/solve.jl)"])
+end
+
 @testset "a run names its serial step, not its parallel one, and what its tasks wait in" begin
     lines = report_of(HERE) do
         serial_searches()
@@ -306,7 +313,7 @@ end
         Base.include(kitchen, app)
         lines = report_of(() -> Base.invokelatest(() -> Base.invokelatest(kitchen.bake, kitchen.weigh, spin)), own)
         functions = only(filter(startswith("WARMD-USE functions"), lines))
-        @test occursin("bake > weigh (Pantry.jl)", functions)
+        @test occursin("bake > weigh (pantry/src/Pantry.jl)", functions)
 
         # A plain script outside every package: its own file is the project.
         script = write_file("loose/script.jl", "1 + 1\n")
