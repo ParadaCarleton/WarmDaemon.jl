@@ -27,13 +27,14 @@ const JOB = Ref{Union{Task, Nothing}}(nothing)
 struct Request
     kind::Symbol
     client_pid::Int
+    lease::String
     environment::Dict{String, String}
     script::String
     args::Vector{String}
 end
 
 """
-The request in the wrapper's `ARGS`: the kind (`run` or `test`), the client's pid, the count of environment entries, the
+The request in the wrapper's `ARGS`: the kind, the client's pid and lease, the count of environment entries, the
 `KEY=VALUE` entries, the script (empty for `test`), then the script's arguments.
 """
 function parse_request(args::AbstractVector{<:AbstractString})::Request
@@ -42,12 +43,14 @@ function parse_request(args::AbstractVector{<:AbstractString})::Request
     kind in (:run, :test) || error("warmd: unknown request kind $(repr(args[start]))")
     client_pid = parse(Int, args[start + 1])
     client_pid > 0 || error("warmd: bad client pid $client_pid")
-    count = parse(Int, args[start + 2])
-    script = start + 3 + count
-    entries = args[(start + 3):(script - 1)]
+    lease = args[start + 2]
+    occursin(r"\A[0-9a-f]{32}\z", lease) || error("warmd: bad client lease")
+    count = parse(Int, args[start + 3])
+    script = start + 4 + count
+    entries = args[(start + 4):(script - 1)]
     all(contains('='), entries) || error("warmd: an environment entry lacks '='")
     environment = Dict(String(key) => String(value) for (key, value) in (split(entry, '='; limit = 2) for entry in entries))
-    return Request(kind, client_pid, environment, args[script], args[(script + 1):end])
+    return Request(kind, client_pid, lease, environment, args[script], args[(script + 1):end])
 end
 
 """
@@ -178,11 +181,11 @@ function watch_client(client::IO, busy::Threads.Atomic{Bool})::Task
 end
 
 """
-Return `work()`, with the job file at `path` naming `client_pid` and `KILL_SECONDS` meanwhile. The supervisor kills
+Return `work()`, with the job file naming `client_pid`, its `lease`, and `KILL_SECONDS` meanwhile. The supervisor kills
 the daemon once that client has been gone that long and the file remains.
 """
-function with_job_file(work::Function, path::AbstractString, client_pid::Integer)::Int
-    open(io -> TOML.print(io, Dict("client_pid" => client_pid, "kill_seconds" => KILL_SECONDS)), path * ".partial", "w")
+function with_job_file(work::Function, path::AbstractString, client_pid::Integer, lease::AbstractString)::Int
+    open(io -> TOML.print(io, Dict("client_pid" => client_pid, "lease" => lease, "kill_seconds" => KILL_SECONDS)), path * ".partial", "w")
     mv(path * ".partial", path; force = true)
     try
         return work()
@@ -229,7 +232,7 @@ function run_request(script_module::Module, args::AbstractVector{<:AbstractStrin
         end
     end
     println(stdout, ACK_MARK)
-    return with_job_file(() -> serve_request(request, script_module, loaded), JOB_PATH[]::String, request.client_pid)
+    return with_job_file(() -> serve_request(request, script_module, loaded), JOB_PATH[]::String, request.client_pid, request.lease)
 end
 
 """Serve the acknowledged `request` for `run_request`; `loaded` says whether the tree has loaded."""

@@ -134,20 +134,21 @@ def test_the_server_holds_the_daemon_lock_after_its_supervisor_dies(state: Path,
 
 
 @pytest.mark.parametrize("client_exited", [True, False])
-def test_the_supervisor_kills_a_daemon_only_when_the_client_of_its_request_exited(state: Path, tmp_path: Path, client_exited: bool) -> None:
-    """Regression: a job that swapped the box outlived its client, and its daemon was too slow to end the job or exit."""
+def test_the_supervisor_kills_a_daemon_only_when_its_request_loses_the_client_lease(state: Path, tmp_path: Path, client_exited: bool) -> None:
+    """A live process with the same PID or a replacement lease cannot keep an abandoned request alive."""
     home = warmd.Home(state / "toy")
     make_repo(home.tree)
     pid = os.getpid()
-    if client_exited:
-        exited = subprocess.Popen(["true"])
-        exited.wait()
-        pid = exited.pid
-    path = fake_julia(tmp_path, '[[ $* == *serve* ]] || exit 0\n'
-                      'touch "$WARMD_STATUS"\n'
-                      f'printf "client_pid = {pid}\\nkill_seconds = 1.0\\n" > "$WARMD_JOB"\n'
-                      f'exec sleep {30 if client_exited else 4}\n')
-    done = start(state, WARMD_THREADS="2", PATH=path)
+    with warmd.client_lease(home) as departed:
+        assert warmd.client_still_connected(home, departed)
+    assert not warmd.client_still_connected(home, departed)
+    with warmd.client_lease(home) as current:
+        lease = departed if client_exited else current
+        path = fake_julia(tmp_path, '[[ $* == *serve* ]] || exit 0\n'
+                          'touch "$WARMD_STATUS"\n'
+                          f'printf "client_pid = {pid}\\nlease = \'{lease}\'\\nkill_seconds = 1.0\\n" > "$WARMD_JOB"\n'
+                          f'exec sleep {30 if client_exited else 4}\n')
+        done = start(state, WARMD_THREADS="2", PATH=path)
     if client_exited:
         assert done.returncode == 256 - signal.SIGKILL and f"client {pid} exited" in done.stderr, done.stderr
     else:
@@ -204,14 +205,15 @@ class RunFields:
     """The fields of a recorded runfile request, as `parse_request` reads them."""
     kind: str
     client_pid: int
+    lease: str
     environment: list[str]
     script_and_args: list[str]
 
 
 def run_fields(request: list[str]) -> RunFields:
     fields = arguments(request)
-    count = int(fields[2])
-    return RunFields(fields[0], int(fields[1]), fields[3:3 + count], fields[3 + count:])
+    count = int(fields[3])
+    return RunFields(fields[0], int(fields[1]), fields[2], fields[4:4 + count], fields[4 + count:])
 
 
 @pytest.mark.parametrize("command", [["run", SCRIPT], ["test"], ["stop"]])
@@ -683,6 +685,7 @@ def test_the_client_runs_the_script_with_its_arguments_and_environment(state: Pa
     assert directory == str(repo.resolve()) and wrapper == str(ROOT / "src" / "wrapper.jl")
     fields = run_fields(requests[0])
     assert fields.kind == "run" and fields.client_pid == running.pid and r'WARMD_PROBE=x\"y' in fields.environment
+    assert fields.lease == (state / "toy" / "client.lease").read_text()
     assert fields.script_and_args == [SCRIPT, "a b", ""]
 
 

@@ -29,6 +29,7 @@ import fcntl
 import hashlib
 import os
 import re
+import secrets
 import signal
 import socket
 import subprocess
@@ -37,7 +38,7 @@ import time
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, NoReturn
+from typing import IO, Iterator, NoReturn
 
 CODE = Path(__file__).resolve().parent.parent
 STATE = Path(os.environ.get("WARMD_STATE", Path.home() / ".local" / "state" / "warmd"))
@@ -150,7 +151,7 @@ class Home:
 
     def __getattr__(self, name: str) -> Path:
         files = {"tree": "tree", "sock": "sock", "status": "status", "fault": "fault", "lock": "lock", "sync_lock": "sync.lock",
-                 "daemon_lock": "daemon.lock", "image": "image", "usage": "usage", "job": "job"}
+                 "daemon_lock": "daemon.lock", "image": "image", "usage": "usage", "job": "job", "client_lease": "client.lease"}
         if name not in files:
             raise AttributeError(name)
         if name == "image":  # both lanes of a repository run one image; the image installer writes the main lane's folder
@@ -388,10 +389,10 @@ def quote_arguments(args: list[str]) -> str:
     return " ".join(map(quote, args))
 
 
-def request_bytes(directory: Path, kind: str, script: str, args: list[str]) -> bytes:
+def request_bytes(directory: Path, kind: str, script: str, args: list[str], lease: str) -> bytes:
     """A DaemonMode runfile request: the wrapper runs in `directory` with the kind, environment, script and arguments."""
     environment = [f"{key}={value}" for key, value in os.environ.items() if key not in SKIPPED_ENV]
-    fields = [kind, str(os.getpid()), str(len(environment)), *environment, script, *args]
+    fields = [kind, str(os.getpid()), lease, str(len(environment)), *environment, script, *args]
     return f"DaemonMode::runfile\n{directory}\n{CODE / 'src' / 'wrapper.jl'}\n{quote_arguments(fields)}\n".encode("utf-8", "surrogateescape")
 
 
@@ -486,15 +487,32 @@ def deliver(home: Home, request: bytes) -> socket.socket | None:
     return sock
 
 
+@contextlib.contextmanager
+def client_lease(home: Home) -> Iterator[str]:
+    """Publish a locked lease for one request while holding the client's main lock."""
+    token = secrets.token_hex(16)
+    temporary = home.client_lease.with_suffix(".partial")
+    try:
+        with temporary.open("w") as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX)
+            lease.write(token)
+            lease.flush()
+            temporary.replace(home.client_lease)
+            yield token
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def send_run(home: Home, found: Status, kind: str, script: str, args: list[str]) -> int | str:
     """Send the run to the daemon `found` and stream the reply (see `stream`). "GONE" only when that daemon exited, as for
     a restart, before it took the run. After a script, print the daemon's report of its use of the box to stderr."""
     home.usage.unlink(missing_ok=True)
-    if (sock := deliver(home, request_bytes(Path.cwd(), kind, script, args))) is None:
-        outcome: int | str = "GONE"
-    else:
-        with sock:
-            outcome = stream(sock)
+    with client_lease(home) as lease:
+        if (sock := deliver(home, request_bytes(Path.cwd(), kind, script, args, lease))) is None:
+            outcome: int | str = "GONE"
+        else:
+            with sock:
+                outcome = stream(sock)
     if isinstance(outcome, int) and home.usage.is_file():
         print(home.usage.read_text(), end="", file=sys.stderr, flush=True)
     # Closing the connection ends a busy daemon; a hung one may not run that task, so it is killed. Its supervisor restarts it.
@@ -708,6 +726,7 @@ class Job:
     """What a daemon wrote to its job file while it serves a request: the client's pid, and the seconds after that client
     exits that the supervisor kills a daemon still in the request."""
     client_pid: int
+    lease: str
     kill_seconds: float
 
 
@@ -719,15 +738,19 @@ def read_job(home: Home) -> Job | None:
         return None
 
 
-def process_exists(pid: int) -> bool:
-    """Whether process `pid` exists. A zombie counts; its parent reaps it at once."""
+def client_still_connected(home: Home, token: str) -> bool:
+    """Check whether the client still holds the lease for this request."""
     try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+        with home.client_lease.open() as lease:
+            if lease.read() != token:
+                return False
+            try:
+                fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+    except FileNotFoundError:
         return False
-    except PermissionError:
-        return True
-    return True
+    return False
 
 
 SUPERVISOR_POLL_SECONDS = 1.0
@@ -736,16 +759,16 @@ SUPERVISOR_POLL_SECONDS = 1.0
 def supervise(server: subprocess.Popen[bytes], home: Home, name: str) -> int:
     """Wait for `server` to exit and return its exit code. Kill it once the client of its request has been gone for the job
     file's `kill_seconds`. A daemon whose job swaps the box can be too slow to end the job or exit by itself."""
-    gone: tuple[int, float] | None = None  # the departed client and when this supervisor first saw it gone
+    gone: tuple[str, float] | None = None  # the expired lease and when this supervisor first saw it expire
     try:
         while True:
             with contextlib.suppress(subprocess.TimeoutExpired):
                 return server.wait(timeout=SUPERVISOR_POLL_SECONDS)
             job = read_job(home)
-            if job is None or process_exists(job.client_pid):
+            if job is None or client_still_connected(home, job.lease):
                 gone = None
-            elif gone is None or gone[0] != job.client_pid:
-                gone = (job.client_pid, time.monotonic())
+            elif gone is None or gone[0] != job.lease:
+                gone = (job.lease, time.monotonic())
             elif time.monotonic() - gone[1] > job.kill_seconds:
                 print(f"warmd daemon {name}: client {job.client_pid} exited over {job.kill_seconds:.0f} s ago, and the daemon "
                       f"(pid {server.pid}) still serves its request; killing it", file=sys.stderr, flush=True)
