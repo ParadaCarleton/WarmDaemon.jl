@@ -178,6 +178,10 @@ end
     solve, wrapper = frame(:solve, "$TREE/src/solve.jl"), frame(Symbol("#3#4"), "$TREE/src/threads.jl")
     @test U.own_functions((wrapper, solve), OWN) == [U.FunctionKey("solve", "src/solve.jl")]
     @test only(U.own_functions((wrapper,), OWN)).name == "anonymous function"
+    # A closure that a script calls directly keeps its own entry beside the script's.
+    script = frame(Symbol("top-level scope"), "$TREE/src/threads.jl")
+    @test [key.name for key in U.own_functions((wrapper, script), OWN)] == ["anonymous function", "top-level"]
+    @test [key.name for key in U.own_functions((wrapper, solve, script), OWN)] == ["solve", "top-level"]
 end
 
 @testset "the report ranks functions by their own code beside the threads inside" begin

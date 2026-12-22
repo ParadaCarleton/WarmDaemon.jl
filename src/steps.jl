@@ -32,7 +32,7 @@ end
 
 """
 The functions of `own` on the stack `frames`, innermost first, each once.
-An anonymous function has no name to search for, so its time goes to the named function outside it. It stays only where the stack has no named one.
+An anonymous function has no name to search for, so its time goes to the named function outside it. It stays where the stack has no named one but the script's top level.
 """
 function own_functions(frames::Frames, own::Sources)::Stack where {Frames}
     found = Stack()
@@ -45,7 +45,7 @@ function own_functions(frames::Frames, own::Sources)::Stack where {Frames}
         key in found || push!(found, key)
     end
     named = filter(key -> key.name != "anonymous function", found)
-    return isempty(named) ? found : named
+    return all(key -> key.name == "top-level", named) ? found : named
 end
 
 """Counts of the stacks on which the first function was outside the second."""
