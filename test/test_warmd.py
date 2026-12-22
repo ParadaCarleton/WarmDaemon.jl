@@ -191,13 +191,23 @@ def fake_server(signals: list[str]) -> SimpleNamespace:
     return SimpleNamespace(pid=42, send_signal=lambda sent: signals.append(signal.Signals(sent).name), kill=lambda: signals.append("SIGKILL"))
 
 
-def test_the_supervisor_spares_a_server_that_moved_to_the_next_request(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The stop freezes the request handoff, so the check after it sees a successor that took the server first."""
+@pytest.mark.parametrize("moved", ["before the scan", "during the scan", "during a scan that times out"])
+def test_the_supervisor_spares_a_server_that_moved_to_the_next_request(state: Path, monkeypatch: pytest.MonkeyPatch, moved: str) -> None:
+    """The stop freezes the request handoff, so a check after it sees a successor that took the server first. A scan
+    never runs for a successor seen before it, and a scan that times out still leads to the second check."""
     expired = warmd.Job(client_pid=41, lease="old", kill_seconds=180.0)
     successor = warmd.Job(client_pid=42, lease="new", kill_seconds=180.0)
     signals: list[str] = []
-    monkeypatch.setattr(warmd, "read_job", lambda home: successor)
-    monkeypatch.setattr(warmd, "stop_tree", lambda pid, stopped: None)
+    reads = iter([successor] if moved == "before the scan" else [expired, successor])
+    monkeypatch.setattr(warmd, "read_job", lambda home: next(reads))
+
+    def scan(pid: int, stopped: list[int]) -> bool:
+        assert moved != "before the scan", "scanned the tree of a server that had moved on"
+        if moved == "during a scan that times out":
+            raise subprocess.TimeoutExpired(["ps"], 1)
+        return True
+
+    monkeypatch.setattr(warmd, "stop_tree", scan)
     assert not warmd.kill_abandoned_request(fake_server(signals), warmd.Home(state / "toy"), "toy", expired)
     assert signals == ["SIGSTOP", "SIGCONT"]
 
@@ -211,7 +221,7 @@ def test_supervisor_signals_before_it_writes_the_diagnostic(state: Path, monkeyp
         assert signals == ["SIGSTOP", "SIGKILL"]
 
     monkeypatch.setattr(warmd, "read_job", lambda home: job)
-    monkeypatch.setattr(warmd, "stop_tree", lambda pid, stopped: None)
+    monkeypatch.setattr(warmd, "stop_tree", lambda pid, stopped: True)
     monkeypatch.setattr(warmd, "print", report, raising=False)
     assert warmd.kill_abandoned_request(fake_server(signals), warmd.Home(state / "toy"), "toy", job)
     assert signals == ["SIGSTOP", "SIGKILL"]
@@ -220,16 +230,17 @@ def test_supervisor_signals_before_it_writes_the_diagnostic(state: Path, monkeyp
 @contextmanager
 def stopped_root(inner: str) -> Iterator[subprocess.Popen[bytes]]:
     """A stopped bash, as a stopped server, whose child bash runs `inner`. End the whole tree on exit."""
+    table = warmd.process_table  # the teardown lists the tree even after a test replaces the listing
     root = subprocess.Popen(["bash", "-c", f"bash -c {shlex.quote(inner)} & wait"])
     try:
         deadline = time.monotonic() + 5
-        while not warmd.descendants(warmd.process_table(), root.pid):
+        while not warmd.descendants(warmd.process_table(10), root.pid):
             assert time.monotonic() < deadline, "the child bash never started"
             time.sleep(0.01)
         os.kill(root.pid, signal.SIGSTOP)
         yield root
     finally:
-        for pid in warmd.descendants(warmd.process_table(), root.pid):
+        for pid in warmd.descendants(table(10), root.pid):
             with suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
         root.kill()
@@ -243,10 +254,10 @@ def test_stopping_the_tree_catches_a_child_forked_after_the_first_listing(tmp_pa
         listings = 0
         real_table = warmd.process_table
 
-        def table() -> dict[int, warmd.ProcessRow]:
+        def table(seconds: float) -> dict[int, warmd.ProcessRow]:
             nonlocal listings
             listings += 1
-            listed = real_table()
+            listed = real_table(seconds)
             if listings == 1:  # fork once after this listing, before the child gets its SIGSTOP
                 os.kill(warmd.descendants(listed, root.pid)[0], signal.SIGUSR1)
                 deadline = time.monotonic() + 5
@@ -263,24 +274,28 @@ def test_stopping_the_tree_catches_a_child_forked_after_the_first_listing(tmp_pa
 
 
 def test_a_failed_listing_kills_the_processes_already_stopped(monkeypatch: pytest.MonkeyPatch, state: Path) -> None:
-    """A stopped child left behind would hold its memory for good."""
+    """A stopped child left behind would hold its memory for good. The failure leaves the tree judged as it stands."""
     with stopped_root("sleep 30") as root:
         listings = 0
         real_table = warmd.process_table
 
-        def table() -> dict[int, warmd.ProcessRow]:
+        def table(seconds: float) -> dict[int, warmd.ProcessRow]:
             nonlocal listings
             listings += 1
-            if listings > 1:
-                raise subprocess.CalledProcessError(1, ["ps"])
-            return real_table()
+            if listings == 2:
+                raise subprocess.TimeoutExpired(["ps"], seconds)
+            return real_table(seconds)
 
-        child = warmd.descendants(real_table(), root.pid)
+        child = warmd.descendants(real_table(10), root.pid)
         monkeypatch.setattr(warmd, "process_table", table)
         job = warmd.Job(client_pid=41, lease="old", kill_seconds=180.0)
-        with pytest.raises(subprocess.CalledProcessError):
-            warmd.kill_abandoned_request(root, warmd.Home(state / "toy"), "toy", job)
-        assert child and not any(map(running, child))
+        monkeypatch.setattr(warmd, "read_job", lambda home: job)
+        assert warmd.kill_abandoned_request(root, warmd.Home(state / "toy"), "toy", job)
+        deadline = time.monotonic() + 5
+        while any(map(running, child)) or root.poll() is None:
+            assert time.monotonic() < deadline, f"a stopped child {child} outlived the failed listing"
+            time.sleep(0.01)
+        assert child
 
 
 def test_descendants_lists_every_generation_below_a_process(tmp_path: Path) -> None:
@@ -291,12 +306,12 @@ def test_descendants_lists_every_generation_below_a_process(tmp_path: Path) -> N
         while not (tmp_path / "grandchild").exists() or not (tmp_path / "grandchild").read_text().strip():
             assert time.monotonic() < deadline, "the grandchild never started"
             time.sleep(0.05)
-        table = warmd.process_table()
+        table = warmd.process_table(10)
         below = warmd.descendants(table, child.pid)
         assert len(below) == 2 and int((tmp_path / "grandchild").read_text()) in below
         assert warmd.descendants(table, below[-1]) == []
     finally:
-        for pid in warmd.descendants(warmd.process_table(), child.pid):
+        for pid in warmd.descendants(warmd.process_table(10), child.pid):
             with suppress(ProcessLookupError):
                 os.kill(pid, signal.SIGKILL)
         child.kill()

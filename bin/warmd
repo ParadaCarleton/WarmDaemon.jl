@@ -765,17 +765,29 @@ class ExpiredLease:
     expired_at: float
 
 
+# A process that stopped, or ended: it runs no code, and any fork it began has finished. Linux writes `t` for a traced stop.
+HALTED_STATES = frozenset("TtZX")
+
+
 @dataclass(frozen=True)
 class ProcessRow:
-    """One process of a `ps` listing: its parent, and the first letter of its state."""
+    """One process of a `ps` listing: its parent, and whether every one of its threads has halted."""
     parent: int
-    state: str
+    halted: bool
 
 
-def process_table() -> dict[int, ProcessRow]:
-    """Every process on the box, from one `ps` listing."""
-    listing = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,stat="], capture_output=True, text=True, check=True).stdout
-    return {int(pid): ProcessRow(int(parent), state[0]) for pid, parent, state in (row.split(maxsplit=2) for row in listing.splitlines())}
+def process_table(seconds: float) -> dict[int, ProcessRow]:
+    """Every process on the box, from one `ps` listing that must end within `seconds`. On Linux the listing has a row per
+    thread: a SIGSTOP stops a process's threads one at a time, and the first thread's state alone can read stopped while
+    another finishes a fork. macOS suspends a task's threads together."""
+    columns = ["-L"] if sys.platform == "linux" else []
+    listing = subprocess.run(["ps", "-A", *columns, "-o", "pid=,ppid=,stat="], capture_output=True, text=True, check=True,
+                             timeout=seconds).stdout
+    table: dict[int, ProcessRow] = {}
+    for pid, parent, state in (row.split(maxsplit=2) for row in listing.splitlines()):
+        halted = state[0] in HALTED_STATES and table.get(int(pid), ProcessRow(int(parent), True)).halted
+        table[int(pid)] = ProcessRow(int(parent), halted)
+    return table
 
 
 def descendants(table: dict[int, ProcessRow], pid: int) -> list[int]:
@@ -790,29 +802,32 @@ def descendants(table: dict[int, ProcessRow], pid: int) -> list[int]:
     return found
 
 
-# A process that stopped, or ended: it runs no code, and any fork it began has finished. Linux writes `t` for a traced stop.
-HALTED_STATES = frozenset("TtZX")
 # Seconds to wait for a tree to halt. A process in uninterruptible sleep, as in a swap storm, stops only when it wakes.
 STOP_SECONDS = 10.0
 
 
-def stop_tree(pid: int, stopped: list[int]) -> None:
+def stop_tree(pid: int, stopped: list[int]) -> bool:
     """Halt the process `pid`, which has a SIGSTOP pending, and every process below it. Add each process to `stopped` as
-    it gets its SIGSTOP, so a caller can end it after a failure. List again until one listing shows the whole tree halted
-    and no process new to `stopped`. After STOP_SECONDS, return with the tree as it is."""
-    deadline = time.monotonic() + STOP_SECONDS
+    it gets its SIGSTOP, so a caller can end it after a failure. Return True once a listing shows the whole tree halted
+    and the next shows no process new to `stopped`. The first can miss a child born while `ps` ran; the second, of a
+    halted tree, misses none. After STOP_SECONDS, return False with the tree as it is: a process that halts later can
+    still fork a child no listing saw. A listing that runs past the deadline raises `subprocess.TimeoutExpired`."""
+    deadline, confirmed = time.monotonic() + STOP_SECONDS, False
     while True:
-        table = process_table()
+        table = process_table(max(deadline - time.monotonic(), 0.1))
         below = descendants(table, pid)
         new = [each for each in below if each not in stopped]
         for each in new:
             with contextlib.suppress(ProcessLookupError):
                 os.kill(each, signal.SIGSTOP)
             stopped.append(each)
-        halted = all(each not in table or table[each].state in HALTED_STATES for each in (pid, *below))
-        if (halted and not new) or time.monotonic() > deadline:
-            return
-        time.sleep(0.01)
+        if confirmed and not new:
+            return True
+        confirmed = not new and all(each not in table or table[each].halted for each in (pid, *below))
+        if time.monotonic() > deadline:
+            return False
+        if not confirmed:
+            time.sleep(0.01)
 
 
 def signal_each(pids: list[int], sent: signal.Signals) -> None:
@@ -822,17 +837,27 @@ def signal_each(pids: list[int], sent: signal.Signals) -> None:
 
 
 def kill_abandoned_request(server: subprocess.Popen[bytes], home: Home, name: str, job: Job) -> bool:
-    """Halt `server` and every process below it, then read the job file. If the server still serves `job`, SIGKILL them
-    all, journal why, and return True; otherwise resume them. A halted tree can neither hand off a request nor fork. A
+    """Halt `server` and every process below it. If the server still serves `job`, SIGKILL them all, journal why, and
+    return True; otherwise resume them. The job file is read once the server has its SIGSTOP, before the scan, so a failed
+    scan never kills a later request; and once more after the halt, which can neither hand off a request nor fork. A
     shell loop, unlike systemd and launchd, ends nothing the server left. The signals go before the print, since a full
-    journal can block it."""
+    journal can block it. A tree that does not halt in STOP_SECONDS, as one in a swap storm, or whose listing fails, is
+    judged as it stands by the second read: its server runs no request code until it wakes. A failed read kills what it
+    stopped, so no stopped process holds memory for good."""
     server.send_signal(signal.SIGSTOP)
+    # A later request needs the server's own code, which a pending SIGSTOP stops before it runs.
+    if read_job(home) != job:
+        server.send_signal(signal.SIGCONT)
+        return False
     stopped: list[int] = []
     try:
-        stop_tree(server.pid, stopped)
+        try:
+            halted = stop_tree(server.pid, stopped)
+        except (subprocess.SubprocessError, OSError):  # `ps` failed or hung
+            halted = False
         abandoned = read_job(home) == job
     except BaseException:
-        signal_each(stopped, signal.SIGKILL)  # a stopped process would hold its memory for good; `supervise` kills the server
+        signal_each(stopped, signal.SIGKILL)  # `supervise` kills the server
         raise
     if not abandoned:
         server.send_signal(signal.SIGCONT)
@@ -841,7 +866,8 @@ def kill_abandoned_request(server: subprocess.Popen[bytes], home: Home, name: st
     server.kill()
     signal_each(stopped, signal.SIGKILL)
     print(f"warmd daemon {name}: client {job.client_pid} left over {job.kill_seconds:.0f} s ago; "
-          f"sent SIGKILL to daemon {server.pid} and {len(stopped)} process(es) below it", file=sys.stderr, flush=True)
+          f"sent SIGKILL to daemon {server.pid} and {len(stopped)} process(es) below it"
+          f"{'' if halted else f', before the tree halted in {STOP_SECONDS:.0f} s'}", file=sys.stderr, flush=True)
     return True
 
 
