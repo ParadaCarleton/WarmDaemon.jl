@@ -1,18 +1,35 @@
 using DaemonMode: DaemonMode
 using Supposition: Data, @check
 
-@testset "a request parses into its kind, environment, script and arguments" begin
-    fields = ["run", "2", "A=1", "B=x=y", "s.jl", "a", ""]
+const CLIENT_LEASE = repeat("a", 32)
+
+@testset "a request parses into its kind, client, environment, script and arguments" begin
+    fields = ["run", "4", "A=1", "B=x=y", "WARMD_CLIENT_PID=41", "WARMD_CLIENT_LEASE=$CLIENT_LEASE", "s.jl", "a", ""]
     for args in (fields, view(SubString.(fields), :))
         request = W.parse_request(args)
         @test request.kind === :run
+        @test request.client.pid == 41
+        @test request.client.lease == CLIENT_LEASE
         @test request.environment == Dict("A" => "1", "B" => "x=y")
         @test request.script == "s.jl"
         @test request.args == ["a", ""]
     end
-    @test W.parse_request(["test", "0", "", "a_tests.jl"]).args == ["a_tests.jl"]
+    old_request = W.parse_request(["test", "0", "", "a_tests.jl"])
+    @test isnothing(old_request.client) && old_request.args == ["a_tests.jl"]
     @test_throws "unknown request kind" W.parse_request(["exec", "0", "s.jl"])
     @test_throws "lacks '='" W.parse_request(["run", "1", "A", "s.jl"])
+    @test_throws "bad client pid" W.parse_request(["run", "2", "WARMD_CLIENT_PID=0", "WARMD_CLIENT_LEASE=$CLIENT_LEASE", "s.jl"])
+    @test_throws "bad client lease" W.parse_request(["run", "1", "WARMD_CLIENT_PID=41", "s.jl"])
+end
+
+@testset "the job file names the client until the request ends" begin
+    path = tempname()
+    expected = Dict("client_pid" => 41, "lease" => CLIENT_LEASE, "kill_seconds" => W.KILL_SECONDS)
+    @test W.with_job_file(() -> W.TOML.parsefile(path) == expected ? 7 : 0, path, 41, CLIENT_LEASE) == 7
+    @test !ispath(path) && !ispath(path * ".partial")
+    @test_throws "asked to fail" W.with_job_file(() -> error("asked to fail"), path, 41, CLIENT_LEASE)
+    @test !ispath(path)
+    @test W.KILL_SECONDS > W.INTERRUPT_SECONDS
 end
 
 @testset "any request survives its argument list" begin

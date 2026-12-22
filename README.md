@@ -154,6 +154,8 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - When the job ends, the daemon ends its child processes and releases memory.
 - The daemon accepts the next request after a one-second sample below 0.25 cores of CPU use.
 - The daemon exits if it cannot interrupt the job or complete cleanup and obtain that sample within 120 s.
+- Its supervisor kills a daemon still in a request 180 s after the client exits, with every process below it. A job that swaps the box can keep the daemon from its own exit.
+- The supervisor first stops that tree. A process that does not stop within 10 s, or that no listing of the tree finds in that time, can escape the kill.
 - A task that the job started can sleep through that sample and wake during the next request.
 - A lost race between the wait check and the interrupt can end the daemon, as every stop did before.
 - Revise redefines structs, constants and types in the running daemon. A source edit that applies never restarts it.

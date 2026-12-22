@@ -29,6 +29,7 @@ import fcntl
 import hashlib
 import os
 import re
+import secrets
 import signal
 import socket
 import subprocess
@@ -37,14 +38,15 @@ import time
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, NoReturn
+from typing import IO, Iterator, NoReturn
 
 CODE = Path(__file__).resolve().parent.parent
 STATE = Path(os.environ.get("WARMD_STATE", Path.home() / ".local" / "state" / "warmd"))
 CONFIG_FILE, COPIED_LIST = "warmd.toml", ".boxrun-files"
 WAIT_SECONDS = int(os.environ.get("WARMD_WAIT_SECONDS", 7200))
 DAEMON_ABSENCE_SECONDS = 90
-SKIPPED_ENV = {"JULIA_LOAD_PATH", "JULIA_PROJECT", "JULIA_DEPOT_PATH", "PWD", "OLDPWD", "_", "SHLVL"}
+SKIPPED_ENV = {"JULIA_LOAD_PATH", "JULIA_PROJECT", "JULIA_DEPOT_PATH", "PWD", "OLDPWD", "_", "SHLVL",
+               "WARMD_CLIENT_PID", "WARMD_CLIENT_LEASE"}
 # Reply marks; src/request.jl defines the same.
 ACK_MARK, REVISE_MARK = b"\x1eWARMD-ACK\n", b"\x1eWARMD-REVISE\n"
 END = b"DaemonMode::end_"
@@ -150,7 +152,7 @@ class Home:
 
     def __getattr__(self, name: str) -> Path:
         files = {"tree": "tree", "sock": "sock", "status": "status", "fault": "fault", "lock": "lock", "sync_lock": "sync.lock",
-                 "daemon_lock": "daemon.lock", "image": "image", "usage": "usage"}
+                 "daemon_lock": "daemon.lock", "image": "image", "usage": "usage", "job": "job", "client_lease": "client.lease"}
         if name not in files:
             raise AttributeError(name)
         if name == "image":  # both lanes of a repository run one image; the image installer writes the main lane's folder
@@ -235,7 +237,7 @@ def read_status(home: Home) -> Status | None:
         table = tomllib.loads(home.status.read_text())
     except (FileNotFoundError, tomllib.TOMLDecodeError):
         return None
-    # A daemon of an older warmd writes no image; its code hash differs, so the client restarts it.
+    # A daemon of an older warmd writes no image. The client compares no code hash: an old daemon serves until it restarts.
     status = Status(**{"image": "", **table})
     try:
         os.kill(status.pid, 0)
@@ -388,9 +390,10 @@ def quote_arguments(args: list[str]) -> str:
     return " ".join(map(quote, args))
 
 
-def request_bytes(directory: Path, kind: str, script: str, args: list[str]) -> bytes:
+def request_bytes(directory: Path, kind: str, script: str, args: list[str], lease: str) -> bytes:
     """A DaemonMode runfile request: the wrapper runs in `directory` with the kind, environment, script and arguments."""
     environment = [f"{key}={value}" for key, value in os.environ.items() if key not in SKIPPED_ENV]
+    environment.extend((f"WARMD_CLIENT_PID={os.getpid()}", f"WARMD_CLIENT_LEASE={lease}"))
     fields = [kind, str(len(environment)), *environment, script, *args]
     return f"DaemonMode::runfile\n{directory}\n{CODE / 'src' / 'wrapper.jl'}\n{quote_arguments(fields)}\n".encode("utf-8", "surrogateescape")
 
@@ -486,15 +489,32 @@ def deliver(home: Home, request: bytes) -> socket.socket | None:
     return sock
 
 
+@contextlib.contextmanager
+def client_lease(home: Home) -> Iterator[str]:
+    """Publish a locked lease for one request while holding the client's main lock."""
+    token = secrets.token_hex(16)
+    temporary = home.client_lease.with_suffix(".partial")
+    try:
+        with temporary.open("w") as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX)
+            lease.write(token)
+            lease.flush()
+            temporary.replace(home.client_lease)
+            yield token
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def send_run(home: Home, found: Status, kind: str, script: str, args: list[str]) -> int | str:
     """Send the run to the daemon `found` and stream the reply (see `stream`). "GONE" only when that daemon exited, as for
     a restart, before it took the run. After a script, print the daemon's report of its use of the box to stderr."""
     home.usage.unlink(missing_ok=True)
-    if (sock := deliver(home, request_bytes(Path.cwd(), kind, script, args))) is None:
-        outcome: int | str = "GONE"
-    else:
-        with sock:
-            outcome = stream(sock)
+    with client_lease(home) as lease:
+        if (sock := deliver(home, request_bytes(Path.cwd(), kind, script, args, lease))) is None:
+            outcome: int | str = "GONE"
+        else:
+            with sock:
+                outcome = stream(sock)
     if isinstance(outcome, int) and home.usage.is_file():
         print(home.usage.read_text(), end="", file=sys.stderr, flush=True)
     # Closing the connection ends a busy daemon; a hung one may not run that task, so it is killed. Its supervisor restarts it.
@@ -703,6 +723,181 @@ def memory_budget(membership: Path = Path("/proc/self/cgroup"), mount: Path = Pa
     return budget
 
 
+@dataclass(frozen=True)
+class Job:
+    """What a daemon wrote to its job file while it serves a request: the client's pid, and the seconds after that client
+    exits that the supervisor kills a daemon still in the request."""
+    client_pid: int
+    lease: str
+    kill_seconds: float
+
+
+def read_job(home: Home) -> Job | None:
+    """The request the daemon at `home` serves, or None between requests."""
+    try:
+        return Job(**tomllib.loads(home.job.read_text()))
+    except FileNotFoundError:
+        return None
+
+
+def client_holds_lease(home: Home, token: str) -> bool:
+    """Check whether the client still holds the lease for this request."""
+    try:
+        with home.client_lease.open() as lease:
+            if lease.read() != token:
+                return False
+            try:
+                fcntl.flock(lease, fcntl.LOCK_SH | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+    except FileNotFoundError:
+        return False
+    return False
+
+
+SUPERVISOR_POLL_SECONDS = 1.0
+
+
+@dataclass(frozen=True)
+class ExpiredLease:
+    """A client lease and the time the supervisor first saw it expire."""
+    token: str
+    expired_at: float
+
+
+# A process that stopped, or ended: it runs no code, and any fork it began has finished. Linux writes `t` for a traced stop.
+HALTED_STATES = frozenset("TtZX")
+
+
+@dataclass(frozen=True)
+class ProcessRow:
+    """One process of a `ps` listing: its parent, and whether every one of its threads has halted."""
+    parent: int
+    halted: bool
+
+
+def process_table(seconds: float) -> dict[int, ProcessRow]:
+    """Every process on the box, from one `ps` listing that must end within `seconds`. On Linux the listing has a row per
+    thread: a SIGSTOP stops a process's threads one at a time, and the first thread's state alone can read stopped while
+    another finishes a fork. macOS suspends a task's threads together."""
+    columns = ["-L"] if sys.platform == "linux" else []
+    listing = subprocess.run(["ps", "-A", *columns, "-o", "pid=,ppid=,stat="], capture_output=True, text=True, check=True,
+                             timeout=seconds).stdout
+    table: dict[int, ProcessRow] = {}
+    for pid, parent, state in (row.split(maxsplit=2) for row in listing.splitlines()):
+        halted = state[0] in HALTED_STATES and table.get(int(pid), ProcessRow(int(parent), True)).halted
+        table[int(pid)] = ProcessRow(int(parent), halted)
+    return table
+
+
+def descendants(table: dict[int, ProcessRow], pid: int) -> list[int]:
+    """The processes below `pid` in `table`, each generation after the one above it."""
+    children: dict[int, list[int]] = {}
+    for child, row in table.items():
+        children.setdefault(row.parent, []).append(child)
+    found, frontier = [], [pid]
+    while frontier:
+        found.extend(below := [child for each in frontier for child in children.get(each, [])])
+        frontier = below
+    return found
+
+
+# Seconds to wait for a tree to halt. A process in uninterruptible sleep, as in a swap storm, stops only when it wakes.
+STOP_SECONDS = 10.0
+
+
+def stop_tree(pid: int, stopped: list[int]) -> bool:
+    """Halt the process `pid`, which has a SIGSTOP pending, and every process below it. Add each process to `stopped` as
+    it gets its SIGSTOP, so a caller can end it after a failure. Return True once a listing shows the whole tree halted
+    and the next shows no process new to `stopped`. The first can miss a child born while `ps` ran; the second, of a
+    halted tree, misses none. After STOP_SECONDS, return False with the tree as it is: a process that halts later can
+    still fork a child no listing saw. A failed listing, as when the box cannot fork `ps`, is tried again until the
+    deadline. A listing that runs past the deadline raises `subprocess.TimeoutExpired`."""
+    deadline, confirmed = time.monotonic() + STOP_SECONDS, False
+    while True:
+        try:
+            table = process_table(max(deadline - time.monotonic(), 0.1))
+        except (subprocess.CalledProcessError, OSError):
+            if time.monotonic() > deadline:
+                return False
+            time.sleep(0.1)
+            continue
+        below = descendants(table, pid)
+        new = [each for each in below if each not in stopped]
+        for each in new:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(each, signal.SIGSTOP)
+            stopped.append(each)
+        if confirmed and not new:
+            return True
+        confirmed = not new and all(each not in table or table[each].halted for each in (pid, *below))
+        if time.monotonic() > deadline:
+            return False
+        if not confirmed:
+            time.sleep(0.01)
+
+
+def signal_each(pids: list[int], sent: signal.Signals) -> None:
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, sent)
+
+
+def kill_abandoned_request(server: subprocess.Popen[bytes], home: Home, name: str, job: Job) -> bool:
+    """Halt `server` and every process below it. If the server still serves `job`, SIGKILL them all, journal why, and
+    return True; otherwise resume them. The job file is read once the server has its SIGSTOP, before the scan, so a failed
+    scan never kills a later request; and once more after the halt, which can neither hand off a request nor fork. A
+    shell loop, unlike systemd and launchd, ends nothing the server left. The signals go before the print, since a full
+    journal can block it. A tree that does not halt in STOP_SECONDS, as one in a swap storm, or whose listing fails, is
+    judged as it stands by the second read: its server runs no request code until it wakes. A failed read kills what it
+    stopped, so no stopped process holds memory for good."""
+    server.send_signal(signal.SIGSTOP)
+    # A later request needs the server's own code, which a pending SIGSTOP stops before it runs.
+    if read_job(home) != job:
+        server.send_signal(signal.SIGCONT)
+        return False
+    stopped: list[int] = []
+    try:
+        try:
+            halted = stop_tree(server.pid, stopped)
+        except (subprocess.SubprocessError, OSError):  # `ps` failed or hung
+            halted = False
+        abandoned = read_job(home) == job
+    except BaseException:
+        signal_each(stopped, signal.SIGKILL)  # `supervise` kills the server
+        raise
+    if not abandoned:
+        server.send_signal(signal.SIGCONT)
+        signal_each(stopped, signal.SIGCONT)
+        return False
+    server.kill()
+    signal_each(stopped, signal.SIGKILL)
+    print(f"warmd daemon {name}: client {job.client_pid} left over {job.kill_seconds:.0f} s ago; "
+          f"sent SIGKILL to daemon {server.pid} and {len(stopped)} process(es) below it"
+          f"{'' if halted else f', before the tree halted in {STOP_SECONDS:.0f} s'}", file=sys.stderr, flush=True)
+    return True
+
+
+def supervise(server: subprocess.Popen[bytes], home: Home, name: str) -> int:
+    """Wait for `server` to exit and return its exit code. Kill it once the client of its request has been gone for the job
+    file's `kill_seconds`. A daemon whose job swaps the box can be too slow to end the job or exit by itself."""
+    gone: ExpiredLease | None = None
+    try:
+        while True:
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                return server.wait(timeout=SUPERVISOR_POLL_SECONDS)
+            job = read_job(home)
+            if job is None or client_holds_lease(home, job.lease):
+                gone = None
+            elif gone is None or gone.token != job.lease:
+                gone = ExpiredLease(token=job.lease, expired_at=time.monotonic())
+            elif time.monotonic() - gone.expired_at >= job.kill_seconds and kill_abandoned_request(server, home, name, job):
+                return server.wait()
+    except BaseException:
+        server.kill()  # a supervisor that fails must not leave a server that its next start cannot replace
+        raise
+
+
 PLANNED_RESTART = 3  # the server's exit when a request finds a stale tree, stale types or new warmd code
 
 
@@ -726,7 +921,7 @@ def daemon(name: str) -> int:
             if attempt == 9:
                 die(f"daemon {name} already runs; `warmd stop` restarts it", 76)
             time.sleep(0.1)
-    for path in (home.fault, home.sock, home.status):
+    for path in (home.fault, home.sock, home.status, home.job):
         path.unlink(missing_ok=True)
 
     def fail(reason: str) -> NoReturn:
@@ -760,7 +955,7 @@ def daemon(name: str) -> int:
         image = find_image(home, home.tree, ignored=config.image_ignores)
         environment = {**os.environ, "WARMD_HASH": config_hash(home.tree), "WARMD_CODE_HASH": code_hash(), "WARMD_CODE": str(CODE),
                        "WARMD_PROJECT": str(project), "WARMD_TREE": str(home.tree), "WARMD_SOCKET": str(home.sock),
-                       "WARMD_STATUS": str(home.status), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),
+                       "WARMD_STATUS": str(home.status), "WARMD_JOB": str(home.job), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),
                        "JULIA_NUM_PRECOMPILE_TASKS": threads}
     julia = ["julia", f"+{config.julia}"] if config.julia else ["julia"]
     problem = image.problem or ("" if (built := julia_build(julia)) == image.julia else f"the image was built by Julia {image.julia}, and the daemon runs {built}")
@@ -777,11 +972,13 @@ def daemon(name: str) -> int:
     # Keep the lock in the server until it exits. A slow shutdown can still unlink its socket after the launcher exits.
     lock_fd = alive.fileno()
     environment["WARMD_DAEMON_LOCK_FD"] = str(lock_fd)
-    code = subprocess.run([*julia, *sysimage, "--startup-file=no", f"--project={project}", "-t", threads, f"--gcthreads={threads}", f"--heap-size-hint={heap}M", "-e", SERVE],
-                          env=environment, pass_fds=(lock_fd,)).returncode
+    server = subprocess.Popen([*julia, *sysimage, "--startup-file=no", f"--project={project}", "-t", threads, f"--gcthreads={threads}", f"--heap-size-hint={heap}M", "-e", SERVE],
+                              env=environment, pass_fds=(lock_fd,))
+    code = supervise(server, home, name)
     # An exit after the server wrote its status (a stop, a failed revision or load) leaves no fault.
     served = home.status.exists()
     home.status.unlink(missing_ok=True)
+    home.job.unlink(missing_ok=True)
     if not served:
         fail(f"julia exited with code {code} before it served; read the daemon log")
     if code == PLANNED_RESTART:
