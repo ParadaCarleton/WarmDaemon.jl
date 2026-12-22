@@ -184,7 +184,7 @@ end
     key(name::AbstractString)::U.FunctionKey = U.FunctionKey(name, "a.jl")
     # Regression: one step erased the moments that it shared with another. Each step here runs the same helper.
     left, right = [key("helper"), key("left")], [key("helper"), key("right")]
-    tick(stacks::Vector{U.Stack})::U.ThreadTick = U.ThreadTick(length(stacks), stacks)
+    tick(stacks::AbstractVector{U.Stack})::U.ThreadTick = U.ThreadTick(length(stacks), collect(stacks))
     ticks = [fill(tick([left]), 4); fill(tick([left, right]), 6); fill(tick([right]), 4)]
     @test Set(U.serial_lines(ticks, 8)) == Set("serial step: $name (a.jl) held 71% of the run with 1.6 of 8 threads busy" for name in ("left", "right"))
     together = fill(tick([left, right]), 10)
