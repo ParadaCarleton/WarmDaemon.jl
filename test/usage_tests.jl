@@ -35,6 +35,15 @@ frame(name::Symbol, file::AbstractString; from_c::Bool = false)::StackFrame = St
     @test state(own, device).state === :work
 end
 
+@testset "one profile stack supplies both file and function attribution" begin
+    thread = first(Threads.threadpooltids(:default))
+    data = UInt[11, thread, 1, 1, 1, 0, 0]
+    lookup = Dict(UInt(11) => [frame(:solve, "$TREE/src/solve.jl")])
+    counts = U.thread_counts(data, lookup, OWN)
+    @test counts.files == Dict("src/solve.jl" => 1)
+    @test only(only(counts.ticks).stacks) == [U.FunctionKey("solve", "src/solve.jl")]
+end
+
 @testset "the report turns samples into threads" begin
     lines = U.thread_lines(Dict(:work => 30, :idle => 10), Dict("a.jl" => 20, "b.jl" => 10), 8)
     @test lines == [

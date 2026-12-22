@@ -186,7 +186,7 @@ sample beside it saw, if an idle thread holds it. Tasks outside the project's co
 function task_ticks(samples::TaskSamples, ticks::Vector{ThreadTick}, own::Sources, lookup!::Function)::Vector{TaskTick}
     stacks = Dict{Int, Tuple{Symbol, Stack}}()
     for (words, number) in samples.stacks
-        frames = collect(StackFrame, Iterators.flatten(lookup!(word) for word in words))
+        frames = Iterators.flatten(lookup!(word) for word in words)
         stacks[number] = (wait_kind(frames, own), own_functions(frames, own))
     end
     return map(samples.ticks) do tick

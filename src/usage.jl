@@ -201,7 +201,7 @@ function thread_counts(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, o
         push!(seen, thread)
         last_end = index
         thread in pool || continue
-        frames = collect(StackFrame, Iterators.flatten(get(lookup, word, ()) for word in words))
+        frames = Iterators.flatten(get(lookup, word, ()) for word in words)
         (; state, file) = thread_state(frames, data[index - Profile.META_OFFSET_SLEEPSTATE] == 2, own)
         states[state] = get(states, state, 0) + 1
         isnothing(file) || (files[file] = get(files, file, 0) + 1)
