@@ -191,29 +191,17 @@ function watch_client(client::IO, busy::Threads.Atomic{Bool})::Task
     end
 end
 
-"""Update the job file under the watchdog's lock. Keep the lock outside the work itself."""
-function update_job_file(work::F, path::AbstractString) where {F}
-    return open(path * ".lock", "a") do guard
-        flock_exclusive(guard)
-        work()
-    end
-end
-
 """
 Return `work()`, with the job file naming `client_pid`, its `lease`, and `KILL_SECONDS` meanwhile. The supervisor kills
 the daemon once that client has been gone that long and the file remains.
 """
 function with_job_file(work::Function, path::AbstractString, client_pid::Integer, lease::AbstractString)::Int
     open(io -> TOML.print(io, Dict("client_pid" => client_pid, "lease" => lease, "kill_seconds" => KILL_SECONDS)), path * ".partial", "w")
-    update_job_file(path) do
-        mv(path * ".partial", path; force = true)
-    end
+    mv(path * ".partial", path; force = true)
     try
         return work()
     finally
-        update_job_file(path) do
-            rm(path; force = true)
-        end
+        rm(path; force = true)
     end
 end
 
@@ -246,7 +234,7 @@ function run_request(script_module::Module, args::AbstractVector{<:AbstractStrin
     end
 end
 
-"""Check whether `request` can run on the current daemon. Acknowledge it before loading or running the script."""
+"""Serve `request` for `run_request`, which names its client in the job file meanwhile."""
 function serve_request(request::Request, script_module::Module)::Int
     loaded = !isnothing(SETTINGS[])
     restart = HALF_REVISED[]

@@ -237,7 +237,7 @@ def read_status(home: Home) -> Status | None:
         table = tomllib.loads(home.status.read_text())
     except (FileNotFoundError, tomllib.TOMLDecodeError):
         return None
-    # A daemon of an older warmd writes no image; its code hash differs, so the client restarts it.
+    # A daemon of an older warmd writes no image. The client compares no code hash: an old daemon serves until it restarts.
     status = Status(**{"image": "", **table})
     try:
         os.kill(status.pid, 0)
@@ -765,18 +765,83 @@ class ExpiredLease:
     expired_at: float
 
 
+@dataclass(frozen=True)
+class ProcessRow:
+    """One process of a `ps` listing: its parent, and the first letter of its state."""
+    parent: int
+    state: str
+
+
+def process_table() -> dict[int, ProcessRow]:
+    """Every process on the box, from one `ps` listing."""
+    listing = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,stat="], capture_output=True, text=True, check=True).stdout
+    return {int(pid): ProcessRow(int(parent), state[0]) for pid, parent, state in (row.split(maxsplit=2) for row in listing.splitlines())}
+
+
+def descendants(table: dict[int, ProcessRow], pid: int) -> list[int]:
+    """The processes below `pid` in `table`, each generation after the one above it."""
+    children: dict[int, list[int]] = {}
+    for child, row in table.items():
+        children.setdefault(row.parent, []).append(child)
+    found, frontier = [], [pid]
+    while frontier:
+        found.extend(below := [child for each in frontier for child in children.get(each, [])])
+        frontier = below
+    return found
+
+
+# A process that stopped, or ended: it runs no code, and any fork it began has finished. Linux writes `t` for a traced stop.
+HALTED_STATES = frozenset("TtZX")
+# Seconds to wait for a tree to halt. A process in uninterruptible sleep, as in a swap storm, stops only when it wakes.
+STOP_SECONDS = 10.0
+
+
+def stop_tree(pid: int, stopped: list[int]) -> None:
+    """Halt the process `pid`, which has a SIGSTOP pending, and every process below it. Add each process to `stopped` as
+    it gets its SIGSTOP, so a caller can end it after a failure. List again until one listing shows the whole tree halted
+    and no process new to `stopped`. After STOP_SECONDS, return with the tree as it is."""
+    deadline = time.monotonic() + STOP_SECONDS
+    while True:
+        table = process_table()
+        below = descendants(table, pid)
+        new = [each for each in below if each not in stopped]
+        for each in new:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(each, signal.SIGSTOP)
+            stopped.append(each)
+        halted = all(each not in table or table[each].state in HALTED_STATES for each in (pid, *below))
+        if (halted and not new) or time.monotonic() > deadline:
+            return
+        time.sleep(0.01)
+
+
+def signal_each(pids: list[int], sent: signal.Signals) -> None:
+    for pid in pids:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, sent)
+
+
 def kill_abandoned_request(server: subprocess.Popen[bytes], home: Home, name: str, job: Job) -> bool:
-    """Confirm the expired request under the same lock used for job-file updates."""
-    with home.job.with_suffix(".lock").open("a") as guard:
-        try:
-            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            return False
-        if read_job(home) != job:
-            return False
-        server.kill()
+    """Halt `server` and every process below it, then read the job file. If the server still serves `job`, SIGKILL them
+    all, journal why, and return True; otherwise resume them. A halted tree can neither hand off a request nor fork. A
+    shell loop, unlike systemd and launchd, ends nothing the server left. The signals go before the print, since a full
+    journal can block it."""
+    server.send_signal(signal.SIGSTOP)
+    stopped: list[int] = []
+    try:
+        stop_tree(server.pid, stopped)
+        abandoned = read_job(home) == job
+    except BaseException:
+        signal_each(stopped, signal.SIGKILL)  # a stopped process would hold its memory for good; `supervise` kills the server
+        raise
+    if not abandoned:
+        server.send_signal(signal.SIGCONT)
+        signal_each(stopped, signal.SIGCONT)
+        return False
+    server.kill()
+    signal_each(stopped, signal.SIGKILL)
     print(f"warmd daemon {name}: client {job.client_pid} left over {job.kill_seconds:.0f} s ago; "
-          f"sent SIGKILL to daemon {server.pid}", file=sys.stderr, flush=True)
+          f"sent SIGKILL to daemon {server.pid} and {len(stopped)} process(es) below it", file=sys.stderr, flush=True)
     return True
 
 

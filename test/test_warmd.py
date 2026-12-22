@@ -133,9 +133,27 @@ def test_the_server_holds_the_daemon_lock_after_its_supervisor_dies(state: Path,
     assert not warmd.daemon_alive(home)
 
 
+def process_state(pid: int) -> str:
+    """The state letter of Linux process `pid`, or "" once it is gone."""
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+    except FileNotFoundError:
+        return ""
+
+
+def running(pid: int) -> bool:
+    """Whether Linux process `pid` runs: neither gone nor a zombie."""
+    return process_state(pid) not in ("", "Z")
+
+
+def stopped_state(pid: int) -> bool:
+    return process_state(pid) == "T"
+
+
 @pytest.mark.parametrize("client_exited", [True, False])
 def test_the_supervisor_kills_a_daemon_only_when_its_request_loses_the_client_lease(state: Path, tmp_path: Path, client_exited: bool) -> None:
-    """A live process with the same PID or a replacement lease cannot keep an abandoned request alive."""
+    """Regression: a job that swapped the box outlived its client, and its daemon was too slow to end the job or exit.
+    A live process with the client's pid, or a later client's lease, keeps no abandoned request alive."""
     home = warmd.Home(state / "toy")
     make_repo(home.tree)
     pid = os.getpid()
@@ -147,44 +165,142 @@ def test_the_supervisor_kills_a_daemon_only_when_its_request_loses_the_client_le
         path = fake_julia(tmp_path, '[[ $* == *serve* ]] || exit 0\n'
                           'touch "$WARMD_STATUS"\n'
                           f'printf "client_pid = {pid}\\nlease = \'{lease}\'\\nkill_seconds = 1.0\\n" > "$WARMD_JOB"\n'
+                          f'sleep 30 & echo $! > {tmp_path / "child"}\n'
                           f'exec sleep {30 if client_exited else 4}\n')
         done = start(state, WARMD_THREADS="2", PATH=path)
-    if client_exited:
-        assert done.returncode == 256 - signal.SIGKILL and f"client {pid} left" in done.stderr, done.stderr
-    else:
-        assert done.returncode == 0 and "killing" not in done.stderr, done.stderr
-    assert not home.job.exists() and not home.status.exists()
+    child = int((tmp_path / "child").read_text())
+    try:
+        if client_exited:
+            assert done.returncode == 256 - signal.SIGKILL and f"client {pid} left" in done.stderr, done.stderr
+            assert "and 1 process(es) below it" in done.stderr, done.stderr
+            # The server's child gets SIGKILL too: a shell loop, unlike systemd, ends nothing a killed server left.
+            deadline = time.monotonic() + 5
+            while running(child):
+                assert time.monotonic() < deadline, f"the server's child {child} outlived the kill"
+                time.sleep(0.05)
+        else:
+            assert done.returncode == 0 and "SIGKILL" not in done.stderr, done.stderr
+        assert not home.job.exists() and not home.status.exists()
+    finally:
+        with suppress(ProcessLookupError):
+            os.kill(child, signal.SIGKILL)
 
 
-def test_supervisor_rechecks_the_request_under_the_job_file_lock(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """An expired request cannot cause the watchdog to kill a successor."""
-    home = warmd.Home(state / "toy")
-    home.root.mkdir()
+def fake_server(signals: list[str]) -> SimpleNamespace:
+    """A server that records each signal it gets, by name."""
+    return SimpleNamespace(pid=42, send_signal=lambda sent: signals.append(signal.Signals(sent).name), kill=lambda: signals.append("SIGKILL"))
+
+
+def test_the_supervisor_spares_a_server_that_moved_to_the_next_request(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stop freezes the request handoff, so the check after it sees a successor that took the server first."""
     expired = warmd.Job(client_pid=41, lease="old", kill_seconds=180.0)
     successor = warmd.Job(client_pid=42, lease="new", kill_seconds=180.0)
-    server = SimpleNamespace(pid=43, kill=lambda: pytest.fail("killed while the expired request was unconfirmed"))
+    signals: list[str] = []
     monkeypatch.setattr(warmd, "read_job", lambda home: successor)
-    assert not warmd.kill_abandoned_request(server, home, "toy", expired)
-    monkeypatch.setattr(warmd, "read_job", lambda home: expired)
-    with home.job.with_suffix(".lock").open("a") as guard:
-        fcntl.flock(guard, fcntl.LOCK_EX)
-        assert not warmd.kill_abandoned_request(server, home, "toy", expired)
+    monkeypatch.setattr(warmd, "stop_tree", lambda pid, stopped: None)
+    assert not warmd.kill_abandoned_request(fake_server(signals), warmd.Home(state / "toy"), "toy", expired)
+    assert signals == ["SIGSTOP", "SIGCONT"]
 
 
 def test_supervisor_signals_before_it_writes_the_diagnostic(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A blocked supervisor log must not delay SIGKILL to the daemon."""
-    home = warmd.Home(state / "toy")
-    home.root.mkdir()
     job = warmd.Job(client_pid=41, lease="old", kill_seconds=180.0)
-    signaled: list[bool] = []
-    server = SimpleNamespace(pid=42, kill=lambda: signaled.append(True))
+    signals: list[str] = []
 
     def report(*args: object, **kwargs: object) -> None:
-        assert signaled == [True]
+        assert signals == ["SIGSTOP", "SIGKILL"]
 
     monkeypatch.setattr(warmd, "read_job", lambda home: job)
+    monkeypatch.setattr(warmd, "stop_tree", lambda pid, stopped: None)
     monkeypatch.setattr(warmd, "print", report, raising=False)
-    assert warmd.kill_abandoned_request(server, home, "toy", job)
+    assert warmd.kill_abandoned_request(fake_server(signals), warmd.Home(state / "toy"), "toy", job)
+    assert signals == ["SIGSTOP", "SIGKILL"]
+
+
+@contextmanager
+def stopped_root(inner: str) -> Iterator[subprocess.Popen[bytes]]:
+    """A stopped bash, as a stopped server, whose child bash runs `inner`. End the whole tree on exit."""
+    root = subprocess.Popen(["bash", "-c", f"bash -c {shlex.quote(inner)} & wait"])
+    try:
+        deadline = time.monotonic() + 5
+        while not warmd.descendants(warmd.process_table(), root.pid):
+            assert time.monotonic() < deadline, "the child bash never started"
+            time.sleep(0.01)
+        os.kill(root.pid, signal.SIGSTOP)
+        yield root
+    finally:
+        for pid in warmd.descendants(warmd.process_table(), root.pid):
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        root.kill()
+        root.wait()
+
+
+def test_stopping_the_tree_catches_a_child_forked_after_the_first_listing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A child that forks between a listing and its own stop must still end up stopped."""
+    late = tmp_path / "late"
+    with stopped_root(f"trap 'sleep 30 & echo $! > {late}' USR1; while :; do sleep 0.01; done") as root:
+        listings = 0
+        real_table = warmd.process_table
+
+        def table() -> dict[int, warmd.ProcessRow]:
+            nonlocal listings
+            listings += 1
+            listed = real_table()
+            if listings == 1:  # fork once after this listing, before the child gets its SIGSTOP
+                os.kill(warmd.descendants(listed, root.pid)[0], signal.SIGUSR1)
+                deadline = time.monotonic() + 5
+                while not late.exists() or not late.read_text().strip():
+                    assert time.monotonic() < deadline, "the late child never started"
+                    time.sleep(0.01)
+            return listed
+
+        monkeypatch.setattr(warmd, "process_table", table)
+        stopped: list[int] = []
+        warmd.stop_tree(root.pid, stopped)
+        late_child = int(late.read_text())
+        assert late_child in stopped and stopped_state(late_child) and listings >= 2
+
+
+def test_a_failed_listing_kills_the_processes_already_stopped(monkeypatch: pytest.MonkeyPatch, state: Path) -> None:
+    """A stopped child left behind would hold its memory for good."""
+    with stopped_root("sleep 30") as root:
+        listings = 0
+        real_table = warmd.process_table
+
+        def table() -> dict[int, warmd.ProcessRow]:
+            nonlocal listings
+            listings += 1
+            if listings > 1:
+                raise subprocess.CalledProcessError(1, ["ps"])
+            return real_table()
+
+        child = warmd.descendants(real_table(), root.pid)
+        monkeypatch.setattr(warmd, "process_table", table)
+        job = warmd.Job(client_pid=41, lease="old", kill_seconds=180.0)
+        with pytest.raises(subprocess.CalledProcessError):
+            warmd.kill_abandoned_request(root, warmd.Home(state / "toy"), "toy", job)
+        assert child and not any(map(running, child))
+
+
+def test_descendants_lists_every_generation_below_a_process(tmp_path: Path) -> None:
+    script = f"sleep 30 & echo $! > {tmp_path / 'grandchild'}; wait"
+    child = subprocess.Popen(["bash", "-c", f"bash -c {shlex.quote(script)} & wait"])
+    try:
+        deadline = time.monotonic() + 5
+        while not (tmp_path / "grandchild").exists() or not (tmp_path / "grandchild").read_text().strip():
+            assert time.monotonic() < deadline, "the grandchild never started"
+            time.sleep(0.05)
+        table = warmd.process_table()
+        below = warmd.descendants(table, child.pid)
+        assert len(below) == 2 and int((tmp_path / "grandchild").read_text()) in below
+        assert warmd.descendants(table, below[-1]) == []
+    finally:
+        for pid in warmd.descendants(warmd.process_table(), child.pid):
+            with suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        child.kill()
+        child.wait()
 
 
 def test_a_successor_has_its_own_expired_lease_deadline(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -200,7 +316,7 @@ def test_a_successor_has_its_own_expired_lease_deadline(state: Path, monkeypatch
         polled.append(timeout)
         raise subprocess.TimeoutExpired("warmd", timeout)
 
-    def kill(server: subprocess.Popen[bytes], home: Path, name: str, job: warmd.Job) -> bool:
+    def kill(server: subprocess.Popen[bytes], home: warmd.Home, name: str, job: warmd.Job) -> bool:
         assert job == successor and len(polled) == 4
         return True
 
