@@ -1126,7 +1126,7 @@ def test_the_stream_keeps_every_output_byte_and_reads_the_code(output: bytes, en
 def install_fixture(tmp_path: Path, systemd: str = "running") -> tuple[Path, Path, dict[str, str]]:
     """A warmd checkout, a repository, and stub `jj` and `systemctl` commands for install.sh on localhost."""
     code, repo, bins, home = tmp_path / "code", make_repo(tmp_path / "repo"), tmp_path / "bin", tmp_path / "home"
-    for path in ("install.sh", "bin/warmd", "systemd/warmd@.service", "launchd/warmd.plist"):
+    for path in ("install.sh", "bin/warmd", "bin/wait_lock.py", "systemd/warmd@.service", "launchd/warmd.plist"):
         (code / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / path, code / path)
     bins.mkdir()
@@ -1297,6 +1297,7 @@ def test_install_copies_the_code_and_tree_before_it_restarts_the_unit(tmp_path: 
     assert f"{home}/.local/state/warmd/toy/tree/{HASHED[1]}" in (tmp_path / "at_restart").read_text().split()
     unit = (home / ".config" / "systemd" / "user" / "warmd@.service").read_text()
     assert "Environment=WARMD_SUPERVISED=1" in unit and "MemoryHigh" not in unit
+    assert (home / ".local" / "share" / "warmd" / "bin" / "wait_lock.py").is_file()
     assert (home / ".local" / "share" / "warmd" / "bin" / "warmd").is_file() and (home / ".local" / "bin" / "warmd").is_symlink()
     with open(home / ".local" / "state" / "warmd" / "toy" / "lock") as lock:
         for _ in range(50):  # the lock holder ends a moment after install exits

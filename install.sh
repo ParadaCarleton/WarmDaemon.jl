@@ -138,33 +138,7 @@ fi
 # new loop beside it exits at once.
 # Regression: a daemon hung in its shutdown after SIGTERM, and jobs connected to it and waited. After 10 s, SIGKILL each
 # supervised daemon process that has the lock open. Install holds the client lock, so no job runs in it. Launchd does this on a Mac.
-free_lock="python3 -c 'import fcntl, os, signal, sys, time
-from pathlib import Path
-path = os.path.realpath(os.path.expanduser(sys.argv[1]))
-lock = open(path, \"a\")
-def freed():
-    for _ in range(100):
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            return True
-        except BlockingIOError:
-            time.sleep(0.1)
-    return False
-def holds(process):
-    try:
-        supervised = b\"WARMD_SUPERVISED=1\" in (process / \"environ\").read_bytes().split(bytes(1))
-        return supervised and any(os.path.realpath(file) == path for file in (process / \"fd\").iterdir())
-    except OSError:
-        return False
-if freed():
-    sys.exit(0)
-for process in filter(holds, Path(\"/proc\").glob(\"[0-9]*\")):
-    print(f\"install: process {process.name} ignored SIGTERM and holds {path}; killing it\", file=sys.stderr)
-    try:
-        os.kill(int(process.name), signal.SIGKILL)
-    except ProcessLookupError:
-        pass
-sys.exit(not freed())'"
+free_lock="python3 ~/$code/bin/wait_lock.py"
 $mac_box && free_lock="PATH=\"$agent_path\" $free_lock"
 wait_free() {  # LOCK: a lock file of this daemon
     run "$free_lock ~/$state/$1" || refuse "an old daemon or its loop on $box still holds ~/$state/$1; end it, then rerun install"
