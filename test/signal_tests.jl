@@ -38,3 +38,66 @@ println(stderr, "\\nwarmd-profile-world-delta: ", Base.get_world_counter() - wor
         end
     end
 end
+
+# A child process: the runtime binds its compile trace once per process.
+const TRACE_CHILD = """
+using WarmDaemon: WarmDaemon as W
+using Profile: Profile
+W.own_compile_trace!()
+# A run's client socket is `stderr` while the profile signal turns the trace on, as under DaemonMode.
+client = Pipe()
+Base.link_pipe!(client; reader_supports_async = true, writer_supports_async = true)
+stream = cglobal(:jl_uv_stderr, Ptr{Cvoid})
+outer = unsafe_load(stream)
+unsafe_store!(stream, client.in.handle)
+# The usage sampler holds the profiler for the whole run.
+Profile.init(; n = 100_000, delay = 0.1)
+Profile.start_timer()
+run(`kill -s \$(Sys.isapple() ? "INFO" : "USR1") \$(getpid())`)
+signaled = timedwait(() -> W.compile_trace_on() === true, 120)
+Profile.stop_timer()
+@eval during_run(x::Int) = x + 1
+Base.invokelatest(during_run, 1)
+unsafe_store!(stream, outer)
+close(client.in)
+received = read(client.out, String)
+close(client.out)
+GC.gc()
+@eval after_run(x::Int) = x + 2
+Base.invokelatest(after_run, 1)
+println("warmd-trace-signaled: ", signaled)
+println("warmd-trace-client-clean: ", !occursin("precompile(", received))
+println("warmd-trace-stopped: ", W.stop_left_trace!() === nothing)
+println("warmd-trace-off: ", W.compile_trace_on() === false)
+"""
+
+@testset "a profile signal during a sampled run sends the compile trace to the journal, never to a client" begin
+    # Regression: the runtime kept the trace on the signaled run's client socket, so a later trace line failed with EBADF,
+    # and aborted the daemon once the socket's memory was used again. The sampler kept the trace on for every later run.
+    if Sys.islinux() || Sys.isapple()
+        output, errors = Pipe(), Pipe()
+        command = `$(Base.julia_cmd()) --startup-file=no --threads=2,1 --project=$(Base.active_project()) -e $TRACE_CHILD`
+        child = run(pipeline(addenv(command, "JULIA_PROFILE_PEEK_HEAP_SNAPSHOT" => "false"); stdout = output, stderr = errors); wait = false)
+        watchdog = Timer(_ -> kill(child, Base.SIGKILL), 300)
+        try
+            closewrite(output)
+            closewrite(errors)
+            # Read both at once: the thread dump can fill one pipe while the other waits.
+            said, journal = fetch.(((@async read(output, String)), (@async read(errors, String))))
+            wait(child)
+            @test success(child)
+            @test occursin("warmd-trace-signaled: ok", said)
+            @test occursin("warmd-trace-client-clean: true", said)
+            @test occursin("warmd-trace-stopped: true", said)
+            @test occursin("warmd-trace-off: true", said)
+            # The journal is the child's stderr here.
+            @test occursin(r"warmd: compile trace: .*during_run", journal)
+            @test occursin(r"warmd: compile trace: .*after_run", journal)
+            @test occursin("turned off a compile trace left on 1 time(s)", journal)
+            @test !occursin("jl_uv_writecb", journal)
+        finally
+            close(watchdog)
+            kill(child, Base.SIGKILL)
+        end
+    end
+end

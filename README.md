@@ -182,6 +182,13 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - Install an image in a boxrun job. Rename `sysimage.so` into the image folder. Then rename `stamp.toml` into the same folder.
 - A daemon already using a custom image keeps it until its next start.
 
+## Profile signals
+
+- Send SIGUSR1 (Linux) or SIGINFO (macOS) to the daemon to print each thread's stack into the running job's output.
+- The signal also turns on Julia's compile trace. The daemon writes each trace line to its journal, never to a client.
+- The usage sampler holds the profiler, so Julia does not turn that trace off. The next request turns it off and journals it.
+- A run's own `@trace_compile` also writes to the journal. End it before the run ends.
+
 ## One run without a daemon
 
 Set `test.mode = "testitems"` in `warmd.toml`.
