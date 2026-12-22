@@ -66,9 +66,19 @@ compile_trace_on(trace::CompileTrace = TRACE[])::Union{Bool, Nothing} = probe_re
 Read trace lines until the pipe closes. Send probe lines and marks to `answers`, and journal each other line.
 A client gets no trace line: one written after DaemonMode's exit code line would hide the exit code from the client.
 """
-function read_trace(reader::Base.PipeEndpoint, answers::Channel{String})::Nothing
+function read_trace(reader::IO, answers::AbstractChannel{String})::Nothing
+    pending = IOBuffer()
     for line in eachline(reader)
-        startswith(line, PROBE_MARK) || occursin("compile_trace_probe", line) ? put!(answers, line) : journal("warmd: compile trace: ", line)
+        mark = findfirst(PROBE_MARK, line)
+        if !isnothing(mark)
+            start = first(mark)
+            write(pending, SubString(line, firstindex(line), prevind(line, start)))
+            put!(answers, SubString(line, start))
+            continue
+        end
+        write(pending, line)
+        record = String(take!(pending))
+        occursin("compile_trace_probe", record) ? put!(answers, record) : journal("warmd: compile trace: ", record)
     end
     journal("warmd: the compile trace pipe closed")
     return nothing

@@ -1,3 +1,5 @@
+using WarmDaemon: WarmDaemon as W
+
 # A child process, so that nothing but `using WarmDaemon` can have loaded `Profile`.
 const SIGNAL_CHILD = """
 using WarmDaemon
@@ -36,6 +38,22 @@ println(stderr, "\\nwarmd-profile-world-delta: ", Base.get_world_counter() - wor
                 close(errors)
             end
         end
+    end
+end
+
+@testset "a marker between compiler writes does not split or hide a trace record" begin
+    journal, previous = IOBuffer(), W.JOURNAL[]
+    marker = W.PROBE_MARK * "12"
+    record = "#= 0.1 ms =# precompile(Tuple{typeof(example), Int64})"
+    input = IOBuffer("#= 0.1 ms =# precompile(" * marker * "\nTuple{typeof(example), Int64})\n")
+    answers = Channel{String}(2)
+    try
+        W.JOURNAL[] = journal
+        W.read_trace(input, answers)
+        @test isready(answers) && take!(answers) == marker
+        @test occursin("warmd: compile trace: " * record, String(take!(journal)))
+    finally
+        W.JOURNAL[] = previous
     end
 end
 
