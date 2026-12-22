@@ -34,6 +34,10 @@ sys.dont_write_bytecode = True  # a cache file in bin/ would reach the installed
 loader = importlib.machinery.SourceFileLoader("warmd", str(CLIENT))
 warmd = importlib.util.module_from_spec(importlib.util.spec_from_loader("warmd", loader))
 loader.exec_module(warmd)
+lock_spec = importlib.util.spec_from_file_location("wait_lock", CLIENT.with_name("wait_lock.py"))
+assert lock_spec is not None and lock_spec.loader is not None
+wait_lock = importlib.util.module_from_spec(lock_spec)
+lock_spec.loader.exec_module(wait_lock)
 
 CONFIG = """name = "toy"
 package = "Toy"
@@ -1126,7 +1130,7 @@ def test_the_stream_keeps_every_output_byte_and_reads_the_code(output: bytes, en
 def install_fixture(tmp_path: Path, systemd: str = "running") -> tuple[Path, Path, dict[str, str]]:
     """A warmd checkout, a repository, and stub `jj` and `systemctl` commands for install.sh on localhost."""
     code, repo, bins, home = tmp_path / "code", make_repo(tmp_path / "repo"), tmp_path / "bin", tmp_path / "home"
-    for path in ("install.sh", "bin/warmd", "systemd/warmd@.service", "launchd/warmd.plist"):
+    for path in ("install.sh", "bin/warmd", "bin/wait_lock.py", "systemd/warmd@.service", "launchd/warmd.plist"):
         (code / path).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / path, code / path)
     bins.mkdir()
@@ -1297,6 +1301,7 @@ def test_install_copies_the_code_and_tree_before_it_restarts_the_unit(tmp_path: 
     assert f"{home}/.local/state/warmd/toy/tree/{HASHED[1]}" in (tmp_path / "at_restart").read_text().split()
     unit = (home / ".config" / "systemd" / "user" / "warmd@.service").read_text()
     assert "Environment=WARMD_SUPERVISED=1" in unit and "MemoryHigh" not in unit
+    assert (home / ".local" / "share" / "warmd" / "bin" / "wait_lock.py").is_file()
     assert (home / ".local" / "share" / "warmd" / "bin" / "warmd").is_file() and (home / ".local" / "bin" / "warmd").is_symlink()
     with open(home / ".local" / "state" / "warmd" / "toy" / "lock") as lock:
         for _ in range(50):  # the lock holder ends a moment after install exits
@@ -1484,6 +1489,85 @@ def test_install_starts_no_daemon_while_an_old_one_holds_its_lock(tmp_path: Path
     assert done.returncode == 1 and "still holds" in done.stderr, done.stderr
     assert not (tmp_path / "at_restart").exists()
     assert not subprocess.run(["pgrep", "-f", str(state / "loop.lock")], capture_output=True, text=True).stdout
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="launchd ends a hung daemon on a Mac")
+@pytest.mark.parametrize("systemd", ["running", "offline"])
+def test_install_kills_a_daemon_that_hangs_in_its_shutdown(tmp_path: Path, systemd: str) -> None:
+    """Check recovery when the server kept the flock acquired by its launcher."""
+    code, repo, env = install_fixture(tmp_path, systemd=systemd)
+    state = Path(env["HOME"]) / ".local" / "state" / "warmd" / "toy"
+    state.mkdir(parents=True)
+    hang = ("import os, signal, sys, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+            "lock = os.fdopen(int(sys.argv[1]), 'a') if sys.argv[1].isdigit() else open(sys.argv[1], 'a')\n"
+            "print('ready', flush=True)\ntime.sleep(600)\n")
+    (code / "bin" / "warmd").write_text("#!/bin/sh\nexec sleep 600\n")
+    command = [sys.executable, "-c", hang]
+    lock_path = state / "daemon.lock"
+    supervised = {**env, "WARMD_SUPERVISED": "1"}
+    with lock_path.open("a") as launch_lock:
+        fcntl.flock(launch_lock, fcntl.LOCK_EX)
+        descriptor = launch_lock.fileno()
+        hung = subprocess.Popen([*command, str(descriptor)], env=supervised, pass_fds=(descriptor,), stdout=subprocess.PIPE, text=True)
+    with hung:
+        try:
+            with subprocess.Popen([*command, str(lock_path)], env=supervised, stdout=subprocess.PIPE, text=True) as observer:
+                try:
+                    assert hung.stdout is not None and hung.stdout.readline() == "ready\n"
+                    assert observer.stdout is not None and observer.stdout.readline() == "ready\n"
+                    done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env,
+                                          capture_output=True, text=True, timeout=60)
+                    assert done.returncode == 0, done.stderr
+                    assert hung.wait(timeout=5) == -signal.SIGKILL and f"process {hung.pid} still holds" in done.stderr
+                    assert observer.poll() is None, done.stderr
+                finally:
+                    observer.kill()
+        finally:
+            hung.kill()
+            for pid in subprocess.run(["pgrep", "-f", str(state / "loop.lock")], capture_output=True, text=True).stdout.split():
+                with suppress(ProcessLookupError):
+                    os.killpg(int(pid), signal.SIGKILL)
+
+
+@pytest.mark.parametrize(("system", "lock_name"), [("Linux", "loop.lock"), ("Darwin", "daemon.lock")])
+def test_install_leaves_lock_recovery_to_the_supervisor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                       system: str, lock_name: str) -> None:
+    """Only a daemon lock on Linux can trigger forced recovery."""
+    def timed_out(lock: object) -> bool:
+        return False
+
+    def unexpected_recovery(process: Path, path: Path) -> None:
+        pytest.fail(f"attempted to kill process {process} for {path}")
+
+    monkeypatch.setattr(wait_lock, "freed", timed_out)
+    monkeypatch.setattr(wait_lock, "kill_holder", unexpected_recovery)
+    assert wait_lock.wait_lock(tmp_path / lock_name, system) == 1
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="recovery runs on Linux only")
+def test_install_never_signals_a_process_that_replaced_the_holder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                 capsys: pytest.CaptureFixture[str]) -> None:
+    """A holder that exits after the inspection gets no signal, and neither does a later process with its id."""
+    with subprocess.Popen(["sleep", "600"]) as holder:
+        def exits_after_inspection(process: Path, path: Path) -> bool:
+            subprocess.run(["kill", "-KILL", str(holder.pid)], check=True)
+            holder.wait()
+            return True
+
+        monkeypatch.setattr(wait_lock, "holds", exits_after_inspection)
+        monkeypatch.setattr(wait_lock.os, "kill", lambda pid, signum: pytest.fail(f"signaled process id {pid}"))
+        wait_lock.kill_holder(Path("/proc") / str(holder.pid), tmp_path / "daemon.lock")
+    assert capsys.readouterr().err == ""
+
+
+def test_install_reports_unexpected_errors_reading_a_holder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Proc I/O errors must surface during recovery."""
+    def unreadable(path: Path) -> bytes:
+        raise OSError(f"cannot read {path.name}")
+
+    monkeypatch.setattr(Path, "read_bytes", unreadable)
+    with pytest.raises(OSError, match="cannot read environ"):
+        wait_lock.holds(tmp_path, tmp_path / "daemon.lock")
 
 
 # The restart loop that install.sh starts on a box without systemd, with a 1 s pause.

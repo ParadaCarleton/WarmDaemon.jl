@@ -136,17 +136,11 @@ fi
 # A daemon holds daemon.lock for its life, so a free lock proves that each old daemon has exited, even one that never
 # served. A daemon that survives keeps its old code, and clients keep using it. A restart loop holds loop.lock, and a
 # new loop beside it exits at once.
-free_lock="python3 -c 'import fcntl, os, sys, time
-lock = open(os.path.expanduser(sys.argv[1]), \"a\")
-for _ in range(100):
-    try:
-        sys.exit(fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB))
-    except BlockingIOError:
-        time.sleep(0.1)
-sys.exit(1)'"
+# On Linux, recover a daemon lock still held after a ten-second wait. Install holds the client lock during shutdown.
+free_lock="python3 ~/$code/bin/wait_lock.py"
 $mac_box && free_lock="PATH=\"$agent_path\" $free_lock"
 wait_free() {  # LOCK: a lock file of this daemon
-    run "$free_lock ~/$state/$1" || refuse "an old daemon or its loop on $box still holds ~/$state/$1; end it, then rerun install"
+    run "$free_lock ~/$state/$1 '$system'" || refuse "an old daemon or its loop on $box still holds ~/$state/$1; end it, then rerun install"
 }
 # A fresh copy, swapped in whole: a file deleted here leaves no stale copy in the code hash.
 (cd "$here" && jj file list) | rsync -a --files-from=- "$here/" "$(target $code.new)"
