@@ -180,15 +180,18 @@ end
 """The line that gives the mean number of tasks that waited inside each function, and on what."""
 function waiting_line(tasks::Vector{TaskTick})::Union{Nothing, String}
     isempty(tasks) && return nothing
-    entries = [(sample, task) for sample in tasks for task in sample.blocked]
-    sets, calls = incidence((number, task.functions) for (number, (_, task)) in enumerate(entries))
+    entries = [(; sample.weight, task) for sample in tasks for task in sample.blocked]
+    sets, calls = incidence((number, entry.task.functions) for (number, entry) in enumerate(entries))
     isempty(sets) && return nothing
-    count(group::Group)::Float64 = sum(number -> entries[number][1].weight, group.samples) / length(tasks)
+    count(group::Group)::Real = sum(number -> entries[number].weight, group.samples) / length(tasks)
     shown = Iterators.take(filter(group -> count(group) >= 0.1, sort!(grouped(sets, calls); by = count, rev = true)), TOP_WAITING)
     parts = map(shown) do group
-        kinds = Dict{Symbol, Int}()
-        foreach(number -> (kind = entries[number][2].wait; kinds[kind] = get(kinds, kind, 0) + 1), group.samples)
-        "$(label(group)) $(tenths(count(group))) on $(first(argmax(last, collect(kinds))))"
+        kinds = Dict{Symbol, typeof(first(tasks).weight)}()
+        for number in group.samples
+            (; weight, task) = entries[number]
+            kinds[task.wait] = get(kinds, task.wait, zero(weight)) + weight
+        end
+        "$(label(group)) $(tenths(count(group))) on $(argmax(kind -> kinds[kind], keys(kinds)))"
     end
     isempty(parts) && return nothing
     return "waiting tasks (mean): " * join(parts, ", ")

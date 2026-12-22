@@ -168,6 +168,13 @@ end
     @test only(U.serial_lines(moments, 2)) == "serial step: mixed (mixed.jl) held 40% of the run with 1.0 of 2 threads busy"
 end
 
+@testset "the most common wait uses the sampling weights" begin
+    stack = [U.FunctionKey("receive", "comm.jl")]
+    tasks = [U.TaskTick(1, 1.0, fill(U.BlockedTask(:channel, stack), 2), 0),
+             U.TaskTick(2, 4.0, [U.BlockedTask(:lock, stack)], 0)]
+    @test U.waiting_line(tasks) == "waiting tasks (mean): receive (comm.jl) 3.0 on lock"
+end
+
 @testset "a run names its serial step, not its parallel one, and what its tasks wait in" begin
     lines = report_of(HERE) do
         serial_searches()
