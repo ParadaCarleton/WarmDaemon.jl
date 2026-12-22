@@ -103,7 +103,9 @@ end
 
 """Add one sample of all tasks to `samples`."""
 function sample_tasks!(samples::TaskSamples, buffer::Vector{UInt})::Nothing
-    offset, queued = Profile.len_data(), queued_tasks()
+    offset = Profile.len_data()
+    Profile.is_running() || return nothing
+    queued = queued_tasks()
     queues = [Base.workqueue_for(tid).queue for tid in 1:Threads.maxthreadid()]
     tasks = filter!(task -> task !== current_task() && waits(task, queues), Task[task for task in @ccall(jl_live_tasks()::Vector{Any})])
     total = length(tasks)
@@ -135,7 +137,7 @@ function start_task_samples()::Function
     timer = Timer(DELAY; interval = DELAY)
     sampler = Threads.@spawn :interactive begin
         samples, buffer = TaskSamples(RawTaskTick[], Dict{Vector{UInt}, Int}()), Vector{UInt}(undef, STACK_WORDS)
-        while isopen(timer)
+        while isopen(timer) && Profile.is_running()
             try
                 wait(timer)
             catch problem

@@ -324,7 +324,7 @@ function start_samples(own::Sources)::Function
         current_words, current_delay = Profile.init()
         ours = current_words == sample_words && current_delay == sample_delay && (full || Profile.is_running())
         Profile.stop_timer()
-        lines = full ? ["threads: the sample buffer filled, so the samples miss the end of the run"] : String[]
+        lines = full ? ["threads and tasks: the sample buffer filled, so the samples miss the end of the run"] : String[]
         if ours
             data, lookup = Profile.retrieve()
             (; states, files, ticks) = thread_counts(data, lookup, own)

@@ -299,6 +299,13 @@ end
     @test lines == ["waiting tasks: not sampled, no interactive thread"]
 end
 
+@testset "task samples stop when the thread sampler stops" begin
+    @test !Profile.is_running()
+    samples = U.TaskSamples(U.RawTaskTick[], Dict{Vector{UInt}, Int}())
+    U.sample_tasks!(samples, Vector{UInt}(undef, U.STACK_WORDS))
+    @test isempty(samples.ticks)
+end
+
 @testset "a closure and a keyword body count as the function that holds them" begin
     @test U.function_name(Symbol("#outer##0#outer##1")) == "outer"
     @test U.function_name(Symbol("#solve#12")) == "solve"
