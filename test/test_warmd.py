@@ -1510,13 +1510,28 @@ def test_install_kills_a_daemon_that_hangs_in_its_shutdown(tmp_path: Path, syste
             assert observer.stdout is not None and observer.stdout.readline() == "ready\n"
             done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], env=env, capture_output=True, text=True, timeout=60)
             assert done.returncode == 0, done.stderr
-            assert hung.wait(timeout=5) == -signal.SIGKILL and f"process {hung.pid} ignored SIGTERM" in done.stderr
+            assert hung.wait(timeout=5) == -signal.SIGKILL and f"process {hung.pid} still holds" in done.stderr
             assert observer.poll() is None, done.stderr
         finally:
             hung.kill()
             observer.kill()
             for pid in subprocess.run(["pgrep", "-f", str(state / "loop.lock")], capture_output=True, text=True).stdout.split():
                 os.killpg(int(pid), signal.SIGKILL)
+
+
+@pytest.mark.parametrize(("system", "lock_name"), [("Linux", "loop.lock"), ("Darwin", "daemon.lock")])
+def test_install_leaves_lock_recovery_to_the_supervisor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                       system: str, lock_name: str) -> None:
+    """Only a daemon lock on Linux can trigger forced recovery."""
+    def timed_out(lock: object) -> bool:
+        return False
+
+    def unexpected_recovery(process: Path, lock_id: str, path: Path) -> None:
+        pytest.fail(f"attempted to kill process {process} for {path} ({lock_id})")
+
+    monkeypatch.setattr(wait_lock, "freed", timed_out)
+    monkeypatch.setattr(wait_lock, "kill_holder", unexpected_recovery)
+    assert wait_lock.wait_lock(tmp_path / lock_name, system) == 1
 
 
 def test_install_never_signals_a_recycled_pid(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

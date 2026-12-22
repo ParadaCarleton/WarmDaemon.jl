@@ -49,19 +49,22 @@ def kill_holder(process: Path, lock_id: str, path: Path) -> None:
     try:
         if holds(Path("/proc/self/fd") / str(descriptor), lock_id):
             signal.pidfd_send_signal(descriptor, signal.SIGKILL)
-            print(f"install: process {process.name} ignored SIGTERM and holds {path}; killed it", file=sys.stderr)
+            print(f"install: process {process.name} still holds {path}; sent SIGKILL", file=sys.stderr)
     except ProcessLookupError:
         return
     finally:
         os.close(descriptor)
 
 
-def wait_lock(path: Path) -> int:
-    """Wait for the old daemon to release its lock. End holders after the first wait."""
+def wait_lock(path: Path, system: str) -> int:
+    """Wait for the lock. Recover a daemon lock held after a Linux shutdown."""
+    recover = system == "Linux" and path.name == "daemon.lock"
     path = path.expanduser().resolve()
     with path.open("a") as lock:
         if freed(lock):
             return 0
+        if not recover:
+            return 1
         stat = os.fstat(lock.fileno())
         lock_id = f"{os.major(stat.st_dev):02x}:{os.minor(stat.st_dev):02x}:{stat.st_ino}"
         for process in Path("/proc").glob("[0-9]*"):
@@ -70,4 +73,4 @@ def wait_lock(path: Path) -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(wait_lock(Path(sys.argv[1])))
+    sys.exit(wait_lock(Path(sys.argv[1]), sys.argv[2]))

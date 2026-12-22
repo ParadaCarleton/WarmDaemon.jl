@@ -136,12 +136,11 @@ fi
 # A daemon holds daemon.lock for its life, so a free lock proves that each old daemon has exited, even one that never
 # served. A daemon that survives keeps its old code, and clients keep using it. A restart loop holds loop.lock, and a
 # new loop beside it exits at once.
-# Regression: a daemon hung in its shutdown after SIGTERM, and jobs connected to it and waited. After 10 s, SIGKILL each
-# supervised daemon process that has the lock open. Install holds the client lock, so no job runs in it. Launchd does this on a Mac.
+# On Linux, recover a daemon lock still held after a ten-second wait. Install holds the client lock during shutdown.
 free_lock="python3 ~/$code/bin/wait_lock.py"
 $mac_box && free_lock="PATH=\"$agent_path\" $free_lock"
 wait_free() {  # LOCK: a lock file of this daemon
-    run "$free_lock ~/$state/$1" || refuse "an old daemon or its loop on $box still holds ~/$state/$1; end it, then rerun install"
+    run "$free_lock ~/$state/$1 '$system'" || refuse "an old daemon or its loop on $box still holds ~/$state/$1; end it, then rerun install"
 }
 # A fresh copy, swapped in whole: a file deleted here leaves no stale copy in the code hash.
 (cd "$here" && jj file list) | rsync -a --files-from=- "$here/" "$(target $code.new)"
