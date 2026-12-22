@@ -2225,7 +2225,8 @@ def test_a_live_daemon_fails_a_run_revise_cannot_apply_and_stays(live: tuple[Pat
 def test_a_live_daemon_restarts_after_a_revision_throws_while_evaluating(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     source = repo / "Toy" / "src" / "Toy.jl"
-    startup = r'startup = "push!(WarmDaemon.DEVICE_PROBES, () -> println(stderr, \"DEVICE PROBE\"))"' + "\n"
+    startup = (r'startup = "push!(WarmDaemon.DEVICE_PROBES, '
+               r'() -> println(stderr, \"DEVICE PROBE JOB \", isfile(WarmDaemon.JOB_PATH[])))"' + "\n")
     with own_daemon(repo, LIVE_FILES, startup + LIVE_CONFIG) as state:
         live = (state, repo)
         first = live_client(live, "run", "args.jl")
@@ -2235,7 +2236,7 @@ def test_a_live_daemon_restarts_after_a_revision_throws_while_evaluating(tmp_pat
         source.write_text(good.replace("module Toy\n", "module Toy\nusing NotADependencyOfToy\n", 1))
         broken = live_client(live, "run", "args.jl")
         assert broken.returncode == 1 and "Revise failed" in broken.stdout + broken.stderr, broken.stdout + broken.stderr
-        assert "DEVICE PROBE" in broken.stderr
+        assert "DEVICE PROBE JOB true" in broken.stderr
         assert daemon_pid(state) == pid
         source.write_text(good)
         fixed = live_client(live, "run", "args.jl")

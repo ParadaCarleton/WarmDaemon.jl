@@ -216,6 +216,13 @@ Fail the request if the job leaves an extension failed.
 """
 function run_request(script_module::Module, args::AbstractVector{<:AbstractString})::Int
     request = parse_request(args)
+    return with_job_file(JOB_PATH[]::String, request.client_pid, request.lease) do
+        serve_request(request, script_module)
+    end
+end
+
+"""Check whether `request` can run on the current daemon. Acknowledge it before loading or running the script."""
+function serve_request(request::Request, script_module::Module)::Int
     loaded = !isnothing(SETTINGS[])
     restart = HALF_REVISED[]
     isnothing(restart) && loaded && (restart = device_problem(DEVICE_PROBES))
@@ -232,11 +239,6 @@ function run_request(script_module::Module, args::AbstractVector{<:AbstractStrin
         end
     end
     println(stdout, ACK_MARK)
-    return with_job_file(() -> serve_request(request, script_module, loaded), JOB_PATH[]::String, request.client_pid, request.lease)
-end
-
-"""Serve the acknowledged `request` for `run_request`; `loaded` says whether the tree has loaded."""
-function serve_request(request::Request, script_module::Module, loaded::Bool)::Int
     # DaemonMode points stdout at the client's socket for the run.
     client = stdout
     client isa Base.LibuvStream || error("warmd: stdout is a $(typeof(client)), not the client's socket")
