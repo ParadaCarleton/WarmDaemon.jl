@@ -195,9 +195,13 @@ function run_request(script_module::Module, args::AbstractVector{<:AbstractStrin
     isnothing(restart) && (restart = dependency_problem(INSTALLED_SOURCES, Revise.manifest_file()))
     isnothing(restart) && (restart = stop_left_trace!())
     if !isnothing(restart)
-        print(stdout, REVISE_MARK, "\n", restart, "\n")
-        journal("warmd: restarting cold: ", restart)
-        hard_exit(3)
+        # A closed client or a full journal must not keep this daemon alive.
+        try
+            print(stdout, REVISE_MARK, "\n", restart, "\n")
+            journal("warmd: restarting cold: ", restart)
+        finally
+            hard_exit(3)
+        end
     end
     println(stdout, ACK_MARK)
     # DaemonMode points stdout at the client's socket for the run.

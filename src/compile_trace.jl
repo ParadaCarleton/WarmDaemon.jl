@@ -30,7 +30,9 @@ const PROBES = Threads.Atomic{Int}(0)
 const TRACE_SEEN = Threads.Atomic{Bool}(false)
 
 """Compile once for each new `N`. The trace records only compiled code, and a constant result compiles nothing."""
-compile_trace_probe(::Val{N}, x::Int)::Int where {N} = x + N
+function compile_trace_probe(::Val{N}, x::Int)::Int where {N}
+    return x + N
+end
 
 """Compile a new specialization of `compile_trace_probe` with a dynamic call, and return its number."""
 function compile_probe()::Int
@@ -52,8 +54,8 @@ function probe_recorded(trace::CompileTrace, number::Integer; timeout::Real = PR
             write(trace.writer, mark * "\n")
         catch problem
             problem isa Base.IOError || rethrow()
-            journal("warmd: cannot write a compile trace probe: ", sprint(showerror, problem))
             put!(trace.answers, late)
+            journal_or_drop("warmd: cannot write a compile trace probe: ", sprint(showerror, problem))
         end)
         recorded = false
         while true
@@ -74,13 +76,15 @@ compile_trace_on(trace::CompileTrace = TRACE[])::Union{Bool, Nothing} = probe_re
 """Wait until the reader took every line written so far, with no compile. Return `false` when the pipe gives no answer."""
 trace_drained(trace::CompileTrace = TRACE[])::Bool = !isnothing(probe_recorded(trace, Threads.atomic_add!(PROBES, 1)))
 
-"""Note a trace line, and journal it. A failed journal write drops the line: the pipe must keep draining."""
-function journal_trace(record::AbstractString)::Nothing
-    TRACE_SEEN[] = true
+"""
+Journal `parts`, or drop them when the journal cannot take them. A full journal must stop neither the trace reader nor a request.
+A failed write to the daemon's `IOStream` throws `SystemError` from its flush, and one to a pipe throws `IOError`.
+"""
+function journal_or_drop(parts...)::Nothing
     try
-        journal("warmd: compile trace: ", record)
+        journal(parts...)
     catch problem
-        problem isa Base.IOError || rethrow()
+        problem isa Union{Base.IOError, SystemError} || rethrow()
     end
     return nothing
 end
@@ -101,9 +105,14 @@ function read_trace(reader::IO, answers::AbstractChannel{String})::Nothing
         end
         write(pending, line)
         record = String(take!(pending))
-        occursin("compile_trace_probe", record) ? put!(answers, record) : journal_trace(record)
+        if occursin("compile_trace_probe", record)
+            put!(answers, record)
+        else
+            TRACE_SEEN[] = true
+            journal_or_drop("warmd: compile trace: ", record)
+        end
     end
-    journal("warmd: the compile trace pipe closed")
+    journal_or_drop("warmd: the compile trace pipe closed")
     return nothing
 end
 
@@ -144,23 +153,24 @@ end
 
 """
 Wait for the profile of a signal's peek to end, since Julia then turns off the trace it turned on.
-A turn-off before Julia's own would take the count below 0. Between requests no sampler runs, so only a peek holds the profiler.
+Return `false` when the profiler still runs: a turn-off before Julia's own would take the count below 0.
+Between requests no sampler runs, so only a peek holds the profiler.
 """
-function await_peek()::Nothing
-    Profile.is_running() || return nothing
+function peek_ended()::Bool
+    Profile.is_running() || return true
     seconds = 2 * ccall(:jl_get_profile_peek_duration, Cdouble, ()) + 1
-    timedwait(() -> !Profile.is_running(), seconds; pollint = 0.05) === :ok ||
-        journal("warmd: the profiler still runs between requests after ", seconds, " s")
-    return nothing
+    timedwait(() -> !Profile.is_running(), seconds; pollint = 0.05) === :ok && return true
+    journal_or_drop("warmd: the profiler still runs between requests after ", seconds, " s; a later request checks the compile trace")
+    return false
 end
 
 """
 Turn off a compile trace that is on, and journal it: no run turns the trace on and leaves it on on purpose.
-Probe only after a trace line, since each probe compiles a new specialization. Check the pipe at every call.
+Probe only after a trace line, since each probe compiles a new specialization. Check the pipe at every call after a peek.
 Return a restart reason when the trace pipe gives no answer, else `nothing`.
 """
 function stop_left_trace!()::Union{String, Nothing}
-    await_peek()
+    peek_ended() || return nothing
     # The drain takes far longer than the two statements between Julia's profiler stop and its turn-off.
     trace_drained() || return "the compile trace pipe gave no answer in $PROBE_SECONDS s"
     TRACE_SEEN[] || return nothing
@@ -175,6 +185,6 @@ function stop_left_trace!()::Union{String, Nothing}
         ccall(:jl_force_trace_compile_timing_disable, Cvoid, ())
         stopped += 1
     end
-    stopped > 0 && journal("warmd: turned off a compile trace left on ", stopped, " time(s); a profile signal during a sampled run turns it on")
+    stopped > 0 && journal_or_drop("warmd: turned off a compile trace left on ", stopped, " time(s); a profile signal during a sampled run turns it on")
     return nothing
 end

@@ -57,6 +57,30 @@ end
     end
 end
 
+@testset "a failed journal write drops trace lines and the reader drains the pipe to its end" begin
+    # Linux's /dev/full fails each write with ENOSPC, as a full disk does. macOS has no such device.
+    if Sys.islinux()
+        previous, seen = W.JOURNAL[], W.TRACE_SEEN[]
+        full = open("/dev/full", "w")
+        input = IOBuffer("#= 0.1 ms =# precompile(Tuple{typeof(first_example), Int64})\n#= 0.1 ms =# precompile(Tuple{typeof(second_example), Int64})\n")
+        try
+            W.JOURNAL[] = full
+            W.TRACE_SEEN[] = false
+            @test_throws SystemError W.journal("warmd: a line the full journal refuses")
+            @test W.read_trace(input, Channel{String}(2)) === nothing
+            @test eof(input) && W.TRACE_SEEN[]
+        finally
+            W.JOURNAL[], W.TRACE_SEEN[] = previous, seen
+            # The close flushes the refused lines again, so it fails too.
+            try
+                close(full)
+            catch problem
+                problem isa SystemError || rethrow()
+            end
+        end
+    end
+end
+
 @testset "a full compile trace pipe cannot block the probe past its timeout" begin
     pipe = Pipe()
     Base.link_pipe!(pipe; reader_supports_async = true, writer_supports_async = true)
@@ -93,6 +117,14 @@ println(stderr, "warmd-trace-fd2-restored")
 probes() = count(Returns(true), Base.specializations(only(methods(W.compile_trace_probe))))
 before = probes()
 println("warmd-trace-quiet-request: ", W.stop_left_trace!() === nothing && probes() == before)
+# While a peek's profile runs, a request leaves the counter alone and keeps the cleanup for a later request.
+Profile.init(; n = 100_000, delay = 0.1)
+Profile.set_peek_duration(0.1)
+W.TRACE_SEEN[] = true
+Profile.start_timer()
+println("warmd-trace-peek-waits: ", W.stop_left_trace!() === nothing && W.TRACE_SEEN[] && probes() == before)
+Profile.stop_timer()
+W.TRACE_SEEN[] = false
 # A run's client socket is `stderr` while the profile signal turns the trace on, as under DaemonMode.
 client = Pipe()
 Base.link_pipe!(client; reader_supports_async = true, writer_supports_async = true)
@@ -100,7 +132,6 @@ stream = cglobal(:jl_uv_stderr, Ptr{Cvoid})
 outer = unsafe_load(stream)
 unsafe_store!(stream, client.in.handle)
 # The usage sampler holds the profiler for the whole run.
-Profile.init(; n = 100_000, delay = 0.1)
 Profile.start_timer()
 run(`kill -s \$(Sys.isapple() ? "INFO" : "USR1") \$(getpid())`)
 signaled = timedwait(() -> W.compile_trace_on() === true, 120)
@@ -143,6 +174,8 @@ println("warmd-trace-off: ", W.compile_trace_on() === false)
             @test occursin(r"warmd: compile trace: .*during_run", journal)
             @test occursin(r"warmd: compile trace: .*after_run", journal)
             @test occursin("warmd-trace-quiet-request: true", said)
+            @test occursin("warmd-trace-peek-waits: true", said)
+            @test occursin("the profiler still runs between requests", journal)
             @test occursin(r"(?m)^warmd-trace-fd2-restored$", journal)
             @test occursin("turned off a compile trace left on 1 time(s)", journal)
             @test !occursin("jl_uv_writecb", journal)

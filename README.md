@@ -186,7 +186,9 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 
 - Send SIGUSR1 (Linux) or SIGINFO (macOS) to the daemon to print each thread's stack into the running job's output.
 - The signal also turns on Julia's compile trace. The daemon writes each trace line to its journal, never to a client.
-- The usage sampler holds the profiler, so Julia does not turn that trace off. The next request turns it off and journals it.
+- The usage sampler holds the profiler, so Julia does not turn that trace off. The first request after a trace line turns it off and journals it.
+- A signal to an idle daemon starts a short profile, and Julia turns the trace off when it ends. A request waits for that profile first.
+- A full journal drops trace lines. The daemon keeps reading them, so no run waits on the trace.
 - A run's own `@trace_compile` also writes to the journal. End it before the run ends.
 
 ## One run without a daemon
