@@ -170,6 +170,61 @@ end
     @test isempty(getglobal(script_module, :ARGS)) && isempty(Base.ARGS)
 end
 
+@testset "a run's plain globals are freed; its constants and typed globals stay and are measured" begin
+    script_module = Module()
+    # A method keeps its module alive, as in most scripts.
+    held = Base.include_string(script_module, """
+        plain = zeros(2^17)
+        typed::AbstractVector = zeros(2^17)
+        nullable::Union{Nothing, AbstractVector} = zeros(2^17)
+        const constant = zeros(2^17)
+        total() = sum(plain)
+        WeakRef(plain)
+        """)
+    kept = Base.invokelatest(W.clear_globals!, script_module)
+    GC.gc(true)
+    @test held.value === nothing
+    @test isnothing(Base.invokelatest(getglobal, script_module, :plain))
+    @test isnothing(Base.invokelatest(getglobal, script_module, :nullable))
+    @test Set(global_info.name for global_info in W.large_globals(kept, 2^20)) == Set([:typed, :constant])
+    @test W.kept_global_line((name = :constant, bytes = 72 * 2^20)) ==
+          "warmd: the run leaves constant or typed global `constant` (72 MiB reachable). Use a plain global to clear that binding after the run."
+end
+
+@testset "clearing the run leaves re-exported globals in their owning module" begin
+    source = Module()
+    shared = Ref(1)
+    Core.eval(source, :(shared = $shared))
+    script_module = Module()
+    Core.eval(script_module, :(const Source = $source))
+    Base.include_string(script_module, "import .Source: shared\nexport shared\nlocal_data = Ref(2)\n")
+    @test :shared in Base.invokelatest(names, script_module; all = true)
+    @test isempty(Base.invokelatest(W.clear_globals!, script_module))
+    @test Base.invokelatest(getglobal, source, :shared) === shared
+    @test Base.invokelatest(getglobal, script_module, :shared) === shared
+    @test isnothing(Base.invokelatest(getglobal, script_module, :local_data))
+end
+
+@testset "clearing a run reaches its submodules and leaves external modules alone" begin
+    script_module = Module()
+    external = Module()
+    Core.eval(external, :(cache = Ref(1)))
+    Core.eval(script_module, :(const External = $external))
+    held = Base.include_string(script_module, """
+        module Nested
+        cache = zeros(2^17)
+        const retained = zeros(2^17)
+        end
+        const Alias = Nested
+        WeakRef(Nested.cache)
+        """)
+    kept = Base.invokelatest(W.clear_globals!, script_module)
+    GC.gc(true)
+    @test held.value === nothing
+    @test Base.invokelatest(getglobal, external, :cache)[] == 1
+    @test count(global_info -> global_info.name === Symbol("Nested.retained"), kept) == 1
+end
+
 @testset "a run's leftover child processes end with the run" begin
     before = W.child_pids()
     polite = run(`sleep 60`; wait = false)

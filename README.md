@@ -80,6 +80,14 @@ For a `testitems` suite, run `warmd test --gpu-only` to select items with import
 The selection checks imports in item bodies and their setups.
 Pass `--gpus 1` to Boxrun for GPU jobs.
 
+## Script globals
+
+Julia frees no module, so a run's globals stay in the daemon unless warmd clears them.
+After each run, warmd sets the script's plain globals to `nothing`, also in its submodules.
+Make each task, timer and callback of a script end before the script does. Later, it reads `nothing` and fails.
+Keep big data in plain globals. A constant keeps its value. A typed global keeps it unless its type admits `nothing`.
+The run's output names each kept global that reaches 64 MiB.
+
 ## Usage report
 
 Each `warmd run` ends with `WARMD-USE` lines on stderr, so no script has to measure its own use of the box:

@@ -214,6 +214,66 @@ function set_arguments!(script_module::Module, args::Vector{String})::Nothing
     return nothing
 end
 
+"""Size from which the daemon names a constant or typed global that keeps its value after the run."""
+const KEPT_GLOBAL_BYTES = 64 * 2^20
+
+"""A global that keeps its value after the run: a constant, or a typed global that cannot hold `nothing`."""
+const KeptBinding = @NamedTuple{name::Symbol, value::Any}
+
+"""The name of a kept global and the size of the objects reachable from it."""
+const KeptGlobal = @NamedTuple{name::Symbol, bytes::Int}
+
+"""
+Set the globals of `script_module` and its submodules to `nothing`, and return the globals that keep their value.
+Julia frees no module (julia#48711): `Base` and `Core` keep every module that uses them, and a method keeps its module.
+So a run's globals stay in the daemon unless they are cleared.
+Call it in the latest world (`Base.invokelatest`): the run's globals are newer than the request.
+"""
+function clear_globals!(script_module::Module)::Vector{KeptBinding}
+    kept = KeptBinding[]
+    clear_owned_globals!(kept, script_module, "")
+    return kept
+end
+
+"""Clear globals owned by `script_module`. Use `prefix` for the names of kept values."""
+function clear_owned_globals!(kept::AbstractVector{KeptBinding}, script_module::Module,
+                              prefix::AbstractString)::Nothing
+    for name in names(script_module; all = true)
+        # `eval` and `include` hold the module itself.
+        (name in (:eval, :include) || !isdefinedglobal(script_module, name)) && continue
+        Base.binding_module(script_module, name) === script_module || continue
+        if !isconst(script_module, name) && Nothing <: Core.get_binding_type(script_module, name)
+            setglobal!(script_module, name, nothing)
+            continue
+        end
+        value = getglobal(script_module, name)
+        if value isa Module
+            if value !== script_module && parentmodule(value) === script_module && nameof(value) === name
+                clear_owned_globals!(kept, value, string(prefix, name, '.'))
+            end
+        elseif !(value isa Type)
+            push!(kept, (; name = Symbol(prefix, name), value))
+        end
+    end
+    return nothing
+end
+
+"""
+The globals of `kept` that reach `floor` bytes or more, with their sizes.
+Call it after the release: the size walk allocates a table of every object it reaches.
+"""
+function large_globals(kept::AbstractVector{KeptBinding}, floor::Integer)::Vector{KeptGlobal}
+    measured = KeptGlobal[(; binding.name, bytes = Base.summarysize(binding.value; exclude = Union{Module, DataType, Core.TypeName, Core.MethodInstance}))
+                          for binding in kept]
+    return filter(global_info -> global_info.bytes >= floor, measured)
+end
+
+"""Describe a retained binding and the approximate size of its reachable objects."""
+function kept_global_line(global_info::KeptGlobal)::String
+    mib = round(Int, global_info.bytes / 2^20)
+    return "warmd: the run leaves constant or typed global `$(global_info.name)` ($mib MiB reachable). Use a plain global to clear that binding after the run."
+end
+
 """
 Serve one request and return its exit code.
 Load the tree for the first request.
@@ -222,7 +282,7 @@ Send `REVISE_MARK` and restart if a device fails, a loaded dependency changes or
 Turn off a compile trace left on (`stop_left_trace!`); restart if its pipe stops answering.
 Name the client in the job file until the request ends (`with_job_file`).
 Run the job on a default thread with the client's environment, under the collector governor.
-End leftover child processes and release memory before DaemonMode sends the exit code.
+End leftover child processes, clear the run's globals (`clear_globals!`) and release memory before DaemonMode sends the exit code.
 Fail the request if the job leaves an extension failed.
 """
 function run_request(script_module::Module, args::AbstractVector{<:AbstractString})::Int
@@ -269,7 +329,7 @@ function serve_request(request::Request, script_module::Module)::Int
     end
     saved, program, failed_before = copy(ENV), Base.PROGRAM_FILE, extension_problems()
     active_project = Base.ACTIVE_PROJECT[]
-    children_before, ended = child_pids(), 0
+    children_before, ended, kept = child_pids(), 0, KeptGlobal[]
     code = try
         merge!(ENV, request.environment)
         set_arguments!(script_module, request.args)
@@ -288,7 +348,9 @@ function serve_request(request::Request, script_module::Module)::Int
             foreach(key -> delete!(ENV, key), setdiff(keys(ENV), keys(saved)))
             merge!(ENV, saved)
             Base.ACTIVE_PROJECT[] == active_project || Base.set_active_project(active_project)
+            bindings = Base.invokelatest(clear_globals!, script_module)
             release_memory()
+            kept = Base.invokelatest(large_globals, bindings, KEPT_GLOBAL_BYTES)
             # Tasks the job started may still run: the daemon serves the next request only once it is quiet.
             if CLIENT_LEFT[] && !await_quiet(LEFT_AT[])
                 journal("warmd: the job left work running that did not end in ", INTERRUPT_SECONDS, " s; exiting")
@@ -307,10 +369,12 @@ function serve_request(request::Request, script_module::Module)::Int
     isempty(failed) || code != 0 || (code = 1)
     if CLIENT_LEFT[]
         ended > 0 && journal("warmd: ended ", ended, " process(es) the run left running")
+        foreach(global_info -> journal(kept_global_line(global_info)), kept)
         foreach(problem -> journal("warmd: the run fails: ", problem), failed)
         return code
     end
     ended > 0 && println(stderr, "warmd: ended ", ended, " process(es) the run left running")
+    foreach(global_info -> println(stderr, kept_global_line(global_info)), kept)
     foreach(problem -> println(stderr, "warmd: the run fails: ", problem), failed)
     flush(stdout)
     flush(stderr)
