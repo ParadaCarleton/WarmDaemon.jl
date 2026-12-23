@@ -2292,7 +2292,7 @@ def test_a_live_run_gets_its_arguments_exactly(live: tuple[Path, Path]) -> None:
 @JULIA_TESTS
 def test_a_live_run_reports_the_threads_of_its_work(live: tuple[Path, Path]) -> None:
     """The daemon runs a script on one of its 2 default threads, so a busy script works on 1 thread, in its own file."""
-    done = live_client(live, "run", "busy.jl")
+    done = live_client(live, "run", "busy.jl", WARMD_SAMPLE="yes")
     assert done.returncode == 0, done.stdout + done.stderr
     # Regression: the report went into the script's output, after a last line without a newline.
     assert done.stdout == "1,2", done.stdout
