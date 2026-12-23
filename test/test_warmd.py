@@ -2066,14 +2066,17 @@ def test_a_live_daemon_idles_unloaded_until_a_run_asks(tmp_path: Path) -> None:
 
 
 @JULIA_TESTS
-def test_a_live_profile_signal_reports_to_the_daemon_log_during_a_request(tmp_path: Path) -> None:
-    """Start without an earlier profile, since Linux ignores peek requests just after the sampling timer stops."""
+def test_a_live_profile_signal_reports_to_the_daemon_log_during_a_request(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Start without earlier samples. On macOS, the default leaves the profiler available for a signal."""
+    monkeypatch.delenv("WARMD_SAMPLE", raising=False)
     repo = tmp_path / "repo"
     files = {name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/")}
     files["profile-wait.jl"] = 'touch("profile-ready")\nwhile !isfile("profile-finish")\n    sleep(0.05)\nend\n'
     command = [str(CLIENT), "run", "profile-wait.jl"]
     with own_daemon(repo, files, LIVE_CONFIG, {"JULIA_PROFILE_PEEK_HEAP_SNAPSHOT": "false"}) as state:
-        environment = {**os.environ, "WARMD_STATE": str(state), "OMP_NUM_THREADS": "2", "WARMD_SAMPLE": "no"}
+        environment = {**os.environ, "WARMD_STATE": str(state), "OMP_NUM_THREADS": "2"}
+        if sys.platform != "darwin":
+            environment["WARMD_SAMPLE"] = "no"
         with (tmp_path / "profile-client.log").open("w+") as output:
             running_client = subprocess.Popen(command, cwd=repo, env=environment, stdout=output, stderr=subprocess.STDOUT)
             try:
@@ -2292,7 +2295,7 @@ def test_a_live_run_gets_its_arguments_exactly(live: tuple[Path, Path]) -> None:
 @JULIA_TESTS
 def test_a_live_run_reports_the_threads_of_its_work(live: tuple[Path, Path]) -> None:
     """The daemon runs a script on one of its 2 default threads, so a busy script works on 1 thread, in its own file."""
-    done = live_client(live, "run", "busy.jl")
+    done = live_client(live, "run", "busy.jl", WARMD_SAMPLE="yes")
     assert done.returncode == 0, done.stdout + done.stderr
     # Regression: the report went into the script's output, after a last line without a newline.
     assert done.stdout == "1,2", done.stdout

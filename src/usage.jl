@@ -19,6 +19,12 @@ macOS unwinds a stack far more slowly (libunwind's `findFDE` scans its table onc
 thread was busy in 77% of its samples, and each Julia thread waits while its stack unwinds.
 """
 const DELAY = Sys.isapple() ? 1.0 : 0.1
+
+"""
+The `WARMD_SAMPLE` choice when it is unset: `no` on macOS. Apple's unwinder scans a table of every compiled function, so a
+sample costs more as a warm daemon compiles more. At 1 s, the profiler of a macdev run still kept a third of a core busy.
+"""
+const DEFAULT_SAMPLE = Sys.isapple() ? "no" : "yes"
 const BUFFER_WORDS = 40_000_000  # an hour of samples of 32 threads with stacks of about 30 frames
 const TOP_FILES = 6
 const NVIDIA_SMI = ("nvidia-smi", "/usr/lib/wsl/lib/nvidia-smi")  # WSL keeps it off the PATH
@@ -55,9 +61,12 @@ function uses_profiler(path::AbstractString, seen::Set{String} = Set{String}()):
     return any(file -> uses_profiler(joinpath(dirname(source), file), seen), included)
 end
 
-"""Whether to sample the threads of a run of the script at `path`. `WARMD_SAMPLE=no` leaves the profiler to a script that `uses_profiler` misses."""
+"""
+Whether to sample the threads of a run of the script at `path`. `WARMD_SAMPLE=no` leaves the profiler to a script that
+`uses_profiler` misses; `WARMD_SAMPLE=yes` samples on macOS (`DEFAULT_SAMPLE`).
+"""
 function samples_threads(path::AbstractString)::Bool
-    choice = get(ENV, "WARMD_SAMPLE", "yes")
+    choice = get(ENV, "WARMD_SAMPLE", DEFAULT_SAMPLE)
     choice in ("yes", "no") || throw(ArgumentError("WARMD_SAMPLE must be yes or no, got $choice"))
     return choice == "yes" && !uses_profiler(path)
 end
@@ -326,11 +335,11 @@ end
     reported(work, output, own; sample)
 
 Return `work()`, and write its usage report to `output` when it ends, also when it throws.
-Pass `sample = false` for a script that runs `Profile` itself (`uses_profiler`): the profiler stays the script's, and the report has no thread lines.
+Pass `sample = false` to leave the profiler available to the script.
 """
 function reported(work::F, output::IO, own::Sources; sample::Bool)::Any where {F}
     gpu_log = tempname()
-    finish_samples = sample ? start_samples(own) : () -> ["threads: not sampled, since the script uses the profiler"]
+    finish_samples = sample ? start_samples(own) : () -> ["threads: usage sampling disabled"]
     Base.cumulative_compile_timing(true)
     meter, before = start_gpu_meter(gpu_log), counters()
     try

@@ -112,9 +112,13 @@ The report reads only the stacks of running threads.
 A step that only waits, with no running thread, gets no line.
 
 Julia threads without a task spin, so the box's CPU use counts them as busy. The report counts them as idle.
-The report samples the threads every 0.1 s on Linux and every 1 s on macOS, where each sample costs far more.
-A script that uses `Profile`, itself or in a file it includes, gets no thread or function lines.
-Set `WARMD_SAMPLE=no` for a script whose use of `Profile` this check misses. Without it, Julia 1.14 refuses that script's `Profile.init`.
+On Linux, the report samples threads every 0.1 s by default.
+On macOS, set `WARMD_SAMPLE=yes` to sample threads once per second.
+On macOS, samples cost more as the daemon compiles more code.
+At that rate, the sampler used about one third of a core in one macdev run.
+The usage sampler skips scripts that name `Profile`, directly or in a detected include.
+Set `WARMD_SAMPLE=no` if a script needs the profiler and this check misses it.
+Julia 1.14 refuses `Profile.init` while the usage sampler runs.
 
 ## Collector
 
@@ -199,13 +203,14 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - Julia samples for one second by default when its profiler is free.
 - On Linux, wait at least two seconds after the previous profile ends before sending `SIGUSR1`.
 - Set a different sampling duration with `Profile.set_peek_duration`.
-- A script's run holds the profiler for its usage sampler, so Julia takes no profile then. Pass `WARMD_SAMPLE=no` to get one.
+- The usage sampler holds the profiler while sampling is enabled.
+- Pass `WARMD_SAMPLE=no` to leave the profiler available for a signal. Sampling is already off by default on macOS.
 - The daemon writes the sampled stacks, by thread and task, to its log.
   - For systemd, run `journalctl --user -u warmd@NAME`.
   - For a shell loop, read `~/.local/state/warmd/NAME/loop.log`.
   - For macOS, read `~/.local/state/warmd/NAME/daemon.log`.
 - The signal also turns on Julia's compile trace. The daemon writes each trace line to its journal, never to a client.
-- The usage sampler holds the profiler, so Julia does not turn that trace off. The first request after a trace line turns it off and journals it.
+- When the usage sampler holds the profiler, Julia leaves the trace on. The first request after a trace line turns it off and journals it.
 - A signal to an idle daemon starts a short profile, and Julia turns the trace off when it ends. A request waits for that profile first.
 - A full journal drops trace lines. The daemon keeps reading them, so no run waits on the trace.
 - A run's own `@trace_compile` also writes to the journal. End it before the run ends.

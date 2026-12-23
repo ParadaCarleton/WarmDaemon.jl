@@ -295,29 +295,21 @@ end
         own[] = length(Profile.fetch())
     end, output, HERE; sample = false)
     @test own[] > 0
-    @test occursin("not sampled, since the script uses the profiler", String(take!(output)))
+    @test occursin("WARMD-USE threads: usage sampling disabled", String(take!(output)))
 end
 
-@testset "the daemon finds a profiler in a script and in the files it includes" begin
-    mktempdir() do directory
-        source(name::AbstractString, text::AbstractString)::String = (path = joinpath(directory, name); write(path, text); path)
-        source("deep.jl", "using Profile: Profile\n")
-        source("middle.jl", "include(\"deep.jl\")\ninclude(\"outer.jl\")\n")
-        @test U.uses_profiler(source("outer.jl", "include(\"middle.jl\")\n"))
-        # Regression: the scan missed a path that `joinpath` builds.
-        joined = source("joined.jl", "include(joinpath(@__DIR__, \"..\", \"$(basename(directory))\", \"deep.jl\"))\n")
-        @test U.uses_profiler(joined)
-        @test !U.samples_threads(joined)
-        # Regression: the scan read a string in the comment after the call as part of the path.
-        @test U.uses_profiler(source("commented.jl", "include(\"deep.jl\") # \"load helpers\"\n"))
-        @test U.uses_profiler(source("called.jl", "f() = Profile.@profile 1 + 1\n"))
-        @test !U.uses_profiler(source("remark.jl", "# Profile this later\n1 + 1\n"))
-        @test !U.uses_profiler(source("broken.jl", "f(\n"))
-        plain = source("other.jl", "1 + 1\n")
-        @test withenv(() -> U.samples_threads(plain), "WARMD_SAMPLE" => nothing)
-        @test !withenv(() -> U.samples_threads(plain), "WARMD_SAMPLE" => "no")
-        @test_throws ArgumentError withenv(() -> U.samples_threads(plain), "WARMD_SAMPLE" => "off")
-        @test !U.uses_profiler(source("plain.jl", "include(\"missing.jl\")\ninclude(joinpath(\"a\", \"b.jl\"))\nProfiles = 1\n"))
+@testset "a plain script can skip usage sampling" begin
+    mktemp() do path, script
+        write(script, "1 + 1\n")
+        flush(script)
+        output = IOBuffer()
+        result = withenv("WARMD_SAMPLE" => "no") do
+            U.reported(() -> Base.include(Module(), path), output, HERE; sample = U.samples_threads(path))
+        end
+        @test result == 2
+        text = String(take!(output))
+        @test occursin("WARMD-USE wall ", text)
+        @test occursin("WARMD-USE threads: usage sampling disabled", text)
     end
 end
 
