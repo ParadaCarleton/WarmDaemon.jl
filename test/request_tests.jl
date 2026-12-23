@@ -189,6 +189,20 @@ end
           "warmd: the daemon keeps the run's constant or typed global `constant` (72 MiB); make it a plain global to free it after the run"
 end
 
+@testset "clearing the run leaves re-exported globals in their owning module" begin
+    source = Module()
+    shared = Ref(1)
+    Core.eval(source, :(shared = $shared))
+    script_module = Module()
+    Core.eval(script_module, :(const Source = $source))
+    Base.include_string(script_module, "import .Source: shared\nexport shared\nlocal_data = Ref(2)\n")
+    @test :shared in Base.invokelatest(names, script_module; all = true)
+    @test isempty(Base.invokelatest(W.clear_globals!, script_module))
+    @test Base.invokelatest(getglobal, source, :shared) === shared
+    @test Base.invokelatest(getglobal, script_module, :shared) === shared
+    @test isnothing(Base.invokelatest(getglobal, script_module, :local_data))
+end
+
 @testset "a run's leftover child processes end with the run" begin
     before = W.child_pids()
     polite = run(`sleep 60`; wait = false)
