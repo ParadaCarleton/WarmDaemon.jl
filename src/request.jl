@@ -229,7 +229,7 @@ function clear_globals!(script_module::Module)::Vector{Pair{Symbol, Int}}
         # `eval` and `include` hold the module itself.
         (name in (:eval, :include) || !isdefinedglobal(script_module, name)) && continue
         Base.binding_module(script_module, name) === script_module || continue
-        if !isconst(script_module, name) && Nothing <: Core.get_binding_type(script_module, name)
+        if !isconst(script_module, name) && Core.get_binding_type(script_module, name) === Any
             setglobal!(script_module, name, nothing)
             continue
         end

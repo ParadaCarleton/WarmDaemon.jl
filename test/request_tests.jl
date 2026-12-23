@@ -175,7 +175,8 @@ end
     # A method keeps its module alive, as in most scripts.
     held = Base.include_string(script_module, """
         plain = zeros(2^17)
-        typed::Vector{Float64} = zeros(2^17)
+        typed::AbstractVector = zeros(2^17)
+        nullable::Union{Nothing, AbstractVector} = zeros(2^17)
         const constant = zeros(2^17)
         total() = sum(plain)
         WeakRef(plain)
@@ -184,7 +185,8 @@ end
     GC.gc(true)
     @test held.value === nothing
     @test isnothing(Base.invokelatest(getglobal, script_module, :plain))
-    @test Set(name for (name, bytes) in kept if bytes >= 2^20) == Set([:typed, :constant])
+    @test length(Base.invokelatest(getglobal, script_module, :nullable)) == 2^17
+    @test Set(name for (name, bytes) in kept if bytes >= 2^20) == Set([:typed, :nullable, :constant])
     @test W.kept_global_line(:constant, 72 * 2^20) ==
           "warmd: the daemon keeps the run's constant or typed global `constant` (72 MiB); make it a plain global to free it after the run"
 end
