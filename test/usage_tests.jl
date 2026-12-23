@@ -314,7 +314,9 @@ end
         @test !U.uses_profiler(source("remark.jl", "# Profile this later\n1 + 1\n"))
         @test !U.uses_profiler(source("broken.jl", "f(\n"))
         plain = source("other.jl", "1 + 1\n")
-        @test withenv(() -> U.samples_threads(plain), "WARMD_SAMPLE" => nothing)
+        # macOS samples only when asked: each sample there costs more as the daemon compiles more.
+        @test withenv(() -> U.samples_threads(plain), "WARMD_SAMPLE" => nothing) == !Sys.isapple()
+        @test withenv(() -> U.samples_threads(plain), "WARMD_SAMPLE" => "yes")
         @test !withenv(() -> U.samples_threads(plain), "WARMD_SAMPLE" => "no")
         @test_throws ArgumentError withenv(() -> U.samples_threads(plain), "WARMD_SAMPLE" => "off")
         @test !U.uses_profiler(source("plain.jl", "include(\"missing.jl\")\ninclude(joinpath(\"a\", \"b.jl\"))\nProfiles = 1\n"))
