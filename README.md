@@ -86,7 +86,7 @@ Julia frees no module, so a run's globals stay in the daemon unless warmd clears
 After each run, warmd sets the script's plain globals to `nothing`, also in its submodules.
 Make each task, timer and callback of a script end before the script does. Later, it reads `nothing` and fails.
 Keep big data in plain globals. A constant keeps its value. A typed global keeps it unless its type admits `nothing`.
-warmd names each kept global that reaches 64 MiB on the run's stderr.
+The run's output names each kept global that reaches 64 MiB.
 
 ## Usage report
 
