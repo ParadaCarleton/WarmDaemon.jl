@@ -295,7 +295,22 @@ end
         own[] = length(Profile.fetch())
     end, output, HERE; sample = false)
     @test own[] > 0
-    @test occursin("not sampled, since the script uses the profiler", String(take!(output)))
+    @test occursin("WARMD-USE threads: usage sampling disabled", String(take!(output)))
+end
+
+@testset "a plain script can skip usage sampling" begin
+    mktemp() do path, script
+        write(script, "1 + 1\n")
+        flush(script)
+        output = IOBuffer()
+        result = withenv("WARMD_SAMPLE" => "no") do
+            U.reported(() -> Base.include(Module(), path), output, HERE; sample = U.samples_threads(path))
+        end
+        @test result == 2
+        text = String(take!(output))
+        @test occursin("WARMD-USE wall ", text)
+        @test occursin("WARMD-USE threads: usage sampling disabled", text)
+    end
 end
 
 @testset "the daemon finds a profiler in a script and in the files it includes" begin

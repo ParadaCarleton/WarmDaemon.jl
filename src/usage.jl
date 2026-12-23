@@ -335,11 +335,11 @@ end
     reported(work, output, own; sample)
 
 Return `work()`, and write its usage report to `output` when it ends, also when it throws.
-Pass `sample = false` for a script that runs `Profile` itself (`uses_profiler`): the profiler stays the script's, and the report has no thread lines.
+Pass `sample = false` to leave the profiler available to the script.
 """
 function reported(work::F, output::IO, own::Sources; sample::Bool)::Any where {F}
     gpu_log = tempname()
-    finish_samples = sample ? start_samples(own) : () -> ["threads: not sampled, since the script uses the profiler"]
+    finish_samples = sample ? start_samples(own) : () -> ["threads: usage sampling disabled"]
     Base.cumulative_compile_timing(true)
     meter, before = start_gpu_meter(gpu_log), counters()
     try
