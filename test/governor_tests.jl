@@ -15,7 +15,7 @@ const defaults = G.Limits()
     @test step(4gib) == gib
     @test step(7gib) == 5gib ÷ 2
     @test step(10gib) == 4gib
-    @test step(100gib) == 4gib
+    @test step(100gib) == 49gib  # no cap: half the free memory above the 2 GiB reserve
     @test step(big(4gib)) == gib
     @test step(typemin(Int)) == 0
 end

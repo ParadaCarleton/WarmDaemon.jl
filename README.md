@@ -121,11 +121,11 @@ It can release memory below 1 GiB free before that credit, with at least 10 seco
 A release that reduces resident memory by less than 256 MiB doubles the gap, up to 160 seconds.
 A drop of at least 256 MiB restores the 10-second gap.
 The gap also returns to 10 seconds when headroom reaches the pressure threshold.
-By default, the governor caps the increment at the room below the heap size hint.
-To set different limits, add this line to `startup`.
+By default, the governor caps the increment at the room below the heap size hint, and at no fixed size.
+To set different limits, add this line to `startup`. This one caps the increment at 4 GiB.
 
 ```julia
-WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 8 * 2^30)
+WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 4 * 2^30)
 ```
 
 `src/governor.jl` lists the limits.

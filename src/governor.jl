@@ -25,7 +25,7 @@ const SWAP_RATE = 16 * 2^20  # bytes swapped out per second that count as swappi
 @kwdef struct Limits{Share <: Real}
     reserve::Int = 2GIB  # free memory left alone
     smallest::Int = GIB  # a smaller step collects more often than Julia's default
-    largest::Int = 4GIB
+    largest::Int = typemax(Int)  # no cap: an uncapped step beat 4 GiB by about 7% in 3 of 3 rounds (macdev, 2026-12-22)
     pressure::Int = GIB  # with less free memory, release memory
     heap_cap::Bool = true  # false: the room below the heap size hint does not bound the step
     guard_share::Share = 0.1  # share of RAM that does not count as free: a system memory guard acts below it
@@ -45,7 +45,7 @@ const LIMITS = Ref{Limits}(Limits())
 disabled(limits::Limits)::Bool = iszero(limits.largest) && iszero(limits.pressure)
 
 """
-Limit the collector step to half the free memory above the reserve, the remaining heap room, and the largest step.
+Limit the collector step to half the free memory above the reserve, the remaining heap room, and `limits.largest` (no cap by default).
 Return zero during swap activity or when the result is below the smallest step.
 """
 function bounded_step(free::Integer, room::Integer, swapping::Bool, limits::Limits)::Int
