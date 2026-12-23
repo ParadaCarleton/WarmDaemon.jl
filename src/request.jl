@@ -214,6 +214,35 @@ function set_arguments!(script_module::Module, args::Vector{String})::Nothing
     return nothing
 end
 
+"""Size from which the daemon names a constant or typed global that keeps its value after the run."""
+const KEPT_GLOBAL_BYTES = 64 * 2^20
+
+"""
+Set each plain global of `script_module` to `nothing` and return the size of each constant or typed global's value.
+Julia frees no module (julia#48711): `Base` and `Core` keep every module that uses them, and a method keeps its module.
+So a run's globals stay in the daemon unless they are cleared. A constant or typed global keeps its value.
+Call it in the latest world (`Base.invokelatest`): the run's globals are newer than the request.
+"""
+function clear_globals!(script_module::Module)::Vector{Pair{Symbol, Int}}
+    kept = Pair{Symbol, Int}[]
+    for name in names(script_module; all = true)
+        # `eval` and `include` hold the module itself.
+        (name in (:eval, :include) || !isdefinedglobal(script_module, name)) && continue
+        if !isconst(script_module, name) && Nothing <: Core.get_binding_type(script_module, name)
+            setglobal!(script_module, name, nothing)
+            continue
+        end
+        value = getglobal(script_module, name)
+        value isa Union{Module, Type} && continue
+        push!(kept, name => Base.summarysize(value; exclude = Union{Module, DataType, Core.TypeName, Core.MethodInstance}))
+    end
+    return kept
+end
+
+"""The line that names `name`, a global the daemon keeps after the run, and its `bytes`."""
+kept_global_line(name::Symbol, bytes::Integer)::String =
+    "warmd: the daemon keeps the run's constant or typed global `$name` ($(round(Int, bytes / 2^20)) MiB); make it a plain global to free it after the run"
+
 """
 Serve one request and return its exit code.
 Load the tree for the first request.
@@ -222,7 +251,7 @@ Send `REVISE_MARK` and restart if a device fails, a loaded dependency changes or
 Turn off a compile trace left on (`stop_left_trace!`); restart if its pipe stops answering.
 Name the client in the job file until the request ends (`with_job_file`).
 Run the job on a default thread with the client's environment, under the collector governor.
-End leftover child processes and release memory before DaemonMode sends the exit code.
+End leftover child processes, clear the run's globals (`clear_globals!`) and release memory before DaemonMode sends the exit code.
 Fail the request if the job leaves an extension failed.
 """
 function run_request(script_module::Module, args::AbstractVector{<:AbstractString})::Int
@@ -269,7 +298,7 @@ function serve_request(request::Request, script_module::Module)::Int
     end
     saved, program, failed_before = copy(ENV), Base.PROGRAM_FILE, extension_problems()
     active_project = Base.ACTIVE_PROJECT[]
-    children_before, ended = child_pids(), 0
+    children_before, ended, kept = child_pids(), 0, Pair{Symbol, Int}[]
     code = try
         merge!(ENV, request.environment)
         set_arguments!(script_module, request.args)
@@ -288,6 +317,7 @@ function serve_request(request::Request, script_module::Module)::Int
             foreach(key -> delete!(ENV, key), setdiff(keys(ENV), keys(saved)))
             merge!(ENV, saved)
             Base.ACTIVE_PROJECT[] == active_project || Base.set_active_project(active_project)
+            kept = filter(((_, bytes),) -> bytes >= KEPT_GLOBAL_BYTES, Base.invokelatest(clear_globals!, script_module))
             release_memory()
             # Tasks the job started may still run: the daemon serves the next request only once it is quiet.
             if CLIENT_LEFT[] && !await_quiet(LEFT_AT[])
@@ -307,10 +337,12 @@ function serve_request(request::Request, script_module::Module)::Int
     isempty(failed) || code != 0 || (code = 1)
     if CLIENT_LEFT[]
         ended > 0 && journal("warmd: ended ", ended, " process(es) the run left running")
+        foreach(((name, bytes),) -> journal(kept_global_line(name, bytes)), kept)
         foreach(problem -> journal("warmd: the run fails: ", problem), failed)
         return code
     end
     ended > 0 && println(stderr, "warmd: ended ", ended, " process(es) the run left running")
+    foreach(((name, bytes),) -> println(stderr, kept_global_line(name, bytes)), kept)
     foreach(problem -> println(stderr, "warmd: the run fails: ", problem), failed)
     flush(stdout)
     flush(stderr)

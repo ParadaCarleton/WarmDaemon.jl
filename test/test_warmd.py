@@ -1850,6 +1850,10 @@ LIVE_FILES = {
                 'timedwait(() -> Main.WarmDaemon.compile_trace_on() === true, 60) === :ok || error("signal did not enable tracing")\n'
                 '@eval peeked(x::Int) = x + 1\nprintln("PEEKED ", Base.invokelatest(peeked, 1))\n'),
     "fresh.jl": '@eval fresh(x::Int) = x + 2\nprintln("FRESH ", Base.invokelatest(fresh, 1))\n',
+    # A method keeps its module, so only the clear frees `held`; `kept` is a constant just past the size the daemon names.
+    "hold.jl": ('held = zeros(2^20)\ntotal() = sum(held)\nCore.eval(Main, :(HELD = $(WeakRef(held))))\n'
+                'const kept = zeros(2^23 + 2^20)\nprintln("HOLD ", total())\n'),
+    "held.jl": 'GC.gc(true)\nprintln("HELD ", Main.HELD.value === nothing ? "freed" : "kept")\n',
 }
 
 
@@ -1930,6 +1934,18 @@ def test_a_profile_signal_during_a_run_leaves_the_next_run_its_output(live: tupl
     assert daemon_pid(live[0]) == pid, journal[-4000:]
     assert re.search(r"warmd: compile trace: .*peeked", journal), journal[-4000:]
     assert "turned off a compile trace left on 1 time(s)" in journal, journal[-4000:]
+
+
+@JULIA_TESTS
+def test_the_daemon_frees_a_runs_plain_globals_and_names_its_large_constants(live: tuple[Path, Path]) -> None:
+    """Regression: Julia frees no module, so every run's globals stayed in the daemon after the run.
+    A timing script's live heap grew about 1 GiB a run, and its collector time grew from 8 to 35 s in 8 runs."""
+    hold = live_client(live, "run", "hold.jl")
+    held = live_client(live, "run", "held.jl")
+    assert hold.returncode == 0 and "HOLD 0.0" in hold.stdout, hold.stdout + hold.stderr
+    assert "warmd: the daemon keeps the run's constant or typed global `kept` (72 MiB)" in hold.stderr, hold.stdout + hold.stderr
+    assert "`held`" not in hold.stderr and "`total`" not in hold.stderr, hold.stderr
+    assert held.returncode == 0 and "HELD freed" in held.stdout, held.stdout + held.stderr
 
 
 @JULIA_TESTS

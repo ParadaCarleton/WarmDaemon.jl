@@ -170,6 +170,25 @@ end
     @test isempty(getglobal(script_module, :ARGS)) && isempty(Base.ARGS)
 end
 
+@testset "a run's plain globals are freed; its constants and typed globals stay and are measured" begin
+    script_module = Module()
+    # A method keeps its module alive, as in most scripts.
+    held = Base.include_string(script_module, """
+        plain = zeros(2^17)
+        typed::Vector{Float64} = zeros(2^17)
+        const constant = zeros(2^17)
+        total() = sum(plain)
+        WeakRef(plain)
+        """)
+    kept = Base.invokelatest(W.clear_globals!, script_module)
+    GC.gc(true)
+    @test held.value === nothing
+    @test isnothing(Base.invokelatest(getglobal, script_module, :plain))
+    @test Set(name for (name, bytes) in kept if bytes >= 2^20) == Set([:typed, :constant])
+    @test W.kept_global_line(:constant, 72 * 2^20) ==
+          "warmd: the daemon keeps the run's constant or typed global `constant` (72 MiB); make it a plain global to free it after the run"
+end
+
 @testset "a run's leftover child processes end with the run" begin
     before = W.child_pids()
     polite = run(`sleep 60`; wait = false)
