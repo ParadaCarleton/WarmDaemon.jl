@@ -257,9 +257,11 @@ function clear_owned_globals!(kept::AbstractVector{KeptGlobal}, script_module::M
     return nothing
 end
 
-"""The line that names `name`, a global the daemon keeps after the run, and its `bytes`."""
-kept_global_line(name::Symbol, bytes::Integer)::String =
-    "warmd: the daemon keeps the run's constant or typed global `$name` ($(round(Int, bytes / 2^20)) MiB); make it a plain global to free it after the run"
+"""Describe a retained binding and the approximate size of its reachable objects."""
+function kept_global_line(global_info::KeptGlobal)::String
+    mib = round(Int, global_info.bytes / 2^20)
+    return "warmd: the run leaves constant or typed global `$(global_info.name)` ($mib MiB reachable). Use a plain global to clear that binding after the run."
+end
 
 """
 Serve one request and return its exit code.
@@ -355,12 +357,12 @@ function serve_request(request::Request, script_module::Module)::Int
     isempty(failed) || code != 0 || (code = 1)
     if CLIENT_LEFT[]
         ended > 0 && journal("warmd: ended ", ended, " process(es) the run left running")
-        foreach(global_info -> journal(kept_global_line(global_info.name, global_info.bytes)), kept)
+        foreach(global_info -> journal(kept_global_line(global_info)), kept)
         foreach(problem -> journal("warmd: the run fails: ", problem), failed)
         return code
     end
     ended > 0 && println(stderr, "warmd: ended ", ended, " process(es) the run left running")
-    foreach(global_info -> println(stderr, kept_global_line(global_info.name, global_info.bytes)), kept)
+    foreach(global_info -> println(stderr, kept_global_line(global_info)), kept)
     foreach(problem -> println(stderr, "warmd: the run fails: ", problem), failed)
     flush(stdout)
     flush(stderr)

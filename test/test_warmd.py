@@ -1943,7 +1943,7 @@ def test_the_daemon_frees_a_runs_plain_globals_and_names_its_large_constants(liv
     hold = live_client(live, "run", "hold.jl")
     held = live_client(live, "run", "held.jl")
     assert hold.returncode == 0 and "HOLD 0.0" in hold.stdout, hold.stdout + hold.stderr
-    assert "warmd: the daemon keeps the run's constant or typed global `kept` (72 MiB)" in hold.stderr, hold.stdout + hold.stderr
+    assert "warmd: the run leaves constant or typed global `kept` (72 MiB reachable)" in hold.stderr, hold.stdout + hold.stderr
     assert "`held`" not in hold.stderr and "`total`" not in hold.stderr, hold.stderr
     assert held.returncode == 0 and "HELD freed" in held.stdout, held.stdout + held.stderr
 

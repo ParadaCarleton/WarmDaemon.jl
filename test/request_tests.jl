@@ -187,8 +187,8 @@ end
     @test isnothing(Base.invokelatest(getglobal, script_module, :plain))
     @test length(Base.invokelatest(getglobal, script_module, :nullable)) == 2^17
     @test Set(global_info.name for global_info in kept if global_info.bytes >= 2^20) == Set([:typed, :nullable, :constant])
-    @test W.kept_global_line(:constant, 72 * 2^20) ==
-          "warmd: the daemon keeps the run's constant or typed global `constant` (72 MiB); make it a plain global to free it after the run"
+    @test W.kept_global_line((name = :constant, bytes = 72 * 2^20)) ==
+          "warmd: the run leaves constant or typed global `constant` (72 MiB reachable). Use a plain global to clear that binding after the run."
 end
 
 @testset "clearing the run leaves re-exported globals in their owning module" begin
