@@ -205,6 +205,26 @@ end
     @test isnothing(Base.invokelatest(getglobal, script_module, :local_data))
 end
 
+@testset "clearing a run reaches its submodules and leaves external modules alone" begin
+    script_module = Module()
+    external = Module()
+    Core.eval(external, :(cache = Ref(1)))
+    Core.eval(script_module, :(const External = $external))
+    held = Base.include_string(script_module, """
+        module Nested
+        cache = zeros(2^17)
+        const retained = zeros(2^17)
+        end
+        const Alias = Nested
+        WeakRef(Nested.cache)
+        """)
+    kept = Base.invokelatest(W.clear_globals!, script_module)
+    GC.gc(true)
+    @test held.value === nothing
+    @test Base.invokelatest(getglobal, external, :cache)[] == 1
+    @test count(pair -> first(pair) === Symbol("Nested.retained"), kept) == 1
+end
+
 @testset "a run's leftover child processes end with the run" begin
     before = W.child_pids()
     polite = run(`sleep 60`; wait = false)

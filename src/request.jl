@@ -218,13 +218,21 @@ end
 const KEPT_GLOBAL_BYTES = 64 * 2^20
 
 """
-Set each plain global of `script_module` to `nothing` and return the size of each constant or typed global's value.
+Set plain globals in `script_module` and its submodules to `nothing`.
+Return the size of each constant or typed global's value.
 Julia frees no module (julia#48711): `Base` and `Core` keep every module that uses them, and a method keeps its module.
 So a run's globals stay in the daemon unless they are cleared. A constant or typed global keeps its value.
 Call it in the latest world (`Base.invokelatest`): the run's globals are newer than the request.
 """
 function clear_globals!(script_module::Module)::Vector{Pair{Symbol, Int}}
     kept = Pair{Symbol, Int}[]
+    clear_owned_globals!(kept, script_module, "")
+    return kept
+end
+
+"""Clear globals owned by `script_module`. Use `prefix` for the names of retained values."""
+function clear_owned_globals!(kept::AbstractVector{Pair{Symbol, Int}}, script_module::Module,
+                              prefix::AbstractString)::Nothing
     for name in names(script_module; all = true)
         # `eval` and `include` hold the module itself.
         (name in (:eval, :include) || !isdefinedglobal(script_module, name)) && continue
@@ -234,10 +242,15 @@ function clear_globals!(script_module::Module)::Vector{Pair{Symbol, Int}}
             continue
         end
         value = getglobal(script_module, name)
-        value isa Union{Module, Type} && continue
-        push!(kept, name => Base.summarysize(value; exclude = Union{Module, DataType, Core.TypeName, Core.MethodInstance}))
+        if value isa Module
+            if value !== script_module && parentmodule(value) === script_module && nameof(value) === name
+                clear_owned_globals!(kept, value, string(prefix, name, '.'))
+            end
+        elseif !(value isa Type)
+            push!(kept, Symbol(prefix, name) => Base.summarysize(value; exclude = Union{Module, DataType, Core.TypeName, Core.MethodInstance}))
+        end
     end
-    return kept
+    return nothing
 end
 
 """The line that names `name`, a global the daemon keeps after the run, and its `bytes`."""
