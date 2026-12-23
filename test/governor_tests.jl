@@ -416,6 +416,15 @@ end
     @test_throws MethodError G.Limits(; heap_cap = 1)
 end
 
+@testset "the heap hint and the fixed increment cap apply independently" begin
+    free, room, memory = 30gib, 6gib, G.fresh_memory()
+    @test G.decide(free, room, false, memory, 0, defaults).step == room
+    without_hint = G.Limits(; heap_cap = false)
+    @test G.decide(free, room, false, memory, 0, without_hint).step == 14gib
+    fixed_cap = G.Limits(; largest = 4gib, heap_cap = false)
+    @test G.decide(free, room, false, memory, 0, fixed_cap).step == 4gib
+end
+
 @testset "the decision log writes a line per change, collection, release and heartbeat" begin
     """Make a governor reading for the log."""
     function reading(; at::Integer = 0, step::Integer = 2gib, wanted::Symbol = :none,
