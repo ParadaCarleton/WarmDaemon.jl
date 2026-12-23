@@ -186,7 +186,7 @@ end
     @test held.value === nothing
     @test isnothing(Base.invokelatest(getglobal, script_module, :plain))
     @test length(Base.invokelatest(getglobal, script_module, :nullable)) == 2^17
-    @test Set(name for (name, bytes) in kept if bytes >= 2^20) == Set([:typed, :nullable, :constant])
+    @test Set(global_info.name for global_info in kept if global_info.bytes >= 2^20) == Set([:typed, :nullable, :constant])
     @test W.kept_global_line(:constant, 72 * 2^20) ==
           "warmd: the daemon keeps the run's constant or typed global `constant` (72 MiB); make it a plain global to free it after the run"
 end
@@ -222,7 +222,7 @@ end
     GC.gc(true)
     @test held.value === nothing
     @test Base.invokelatest(getglobal, external, :cache)[] == 1
-    @test count(pair -> first(pair) === Symbol("Nested.retained"), kept) == 1
+    @test count(global_info -> global_info.name === Symbol("Nested.retained"), kept) == 1
 end
 
 @testset "a run's leftover child processes end with the run" begin
