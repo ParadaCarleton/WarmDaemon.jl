@@ -185,8 +185,8 @@ end
     GC.gc(true)
     @test held.value === nothing
     @test isnothing(Base.invokelatest(getglobal, script_module, :plain))
-    @test length(Base.invokelatest(getglobal, script_module, :nullable)) == 2^17
-    @test Set(global_info.name for global_info in kept if global_info.bytes >= 2^20) == Set([:typed, :nullable, :constant])
+    @test isnothing(Base.invokelatest(getglobal, script_module, :nullable))
+    @test Set(global_info.name for global_info in W.large_globals(kept, 2^20)) == Set([:typed, :constant])
     @test W.kept_global_line((name = :constant, bytes = 72 * 2^20)) ==
           "warmd: the run leaves constant or typed global `constant` (72 MiB reachable). Use a plain global to clear that binding after the run."
 end

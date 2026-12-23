@@ -217,30 +217,32 @@ end
 """Size from which the daemon names a constant or typed global that keeps its value after the run."""
 const KEPT_GLOBAL_BYTES = 64 * 2^20
 
-"""The name of a retained global and the size of the objects reachable from it."""
+"""A global that keeps its value after the run: a constant, or a typed global that cannot hold `nothing`."""
+const KeptBinding = @NamedTuple{name::Symbol, value::Any}
+
+"""The name of a kept global and the size of the objects reachable from it."""
 const KeptGlobal = @NamedTuple{name::Symbol, bytes::Int}
 
 """
-Set plain globals in `script_module` and its submodules to `nothing`.
-Return the size of each constant or typed global's value.
+Set the globals of `script_module` and its submodules to `nothing`, and return the globals that keep their value.
 Julia frees no module (julia#48711): `Base` and `Core` keep every module that uses them, and a method keeps its module.
-So a run's globals stay in the daemon unless they are cleared. A constant or typed global keeps its value.
+So a run's globals stay in the daemon unless they are cleared.
 Call it in the latest world (`Base.invokelatest`): the run's globals are newer than the request.
 """
-function clear_globals!(script_module::Module)::Vector{KeptGlobal}
-    kept = KeptGlobal[]
+function clear_globals!(script_module::Module)::Vector{KeptBinding}
+    kept = KeptBinding[]
     clear_owned_globals!(kept, script_module, "")
     return kept
 end
 
-"""Clear globals owned by `script_module`. Use `prefix` for the names of retained values."""
-function clear_owned_globals!(kept::AbstractVector{KeptGlobal}, script_module::Module,
+"""Clear globals owned by `script_module`. Use `prefix` for the names of kept values."""
+function clear_owned_globals!(kept::AbstractVector{KeptBinding}, script_module::Module,
                               prefix::AbstractString)::Nothing
     for name in names(script_module; all = true)
         # `eval` and `include` hold the module itself.
         (name in (:eval, :include) || !isdefinedglobal(script_module, name)) && continue
         Base.binding_module(script_module, name) === script_module || continue
-        if !isconst(script_module, name) && Core.get_binding_type(script_module, name) === Any
+        if !isconst(script_module, name) && Nothing <: Core.get_binding_type(script_module, name)
             setglobal!(script_module, name, nothing)
             continue
         end
@@ -250,11 +252,20 @@ function clear_owned_globals!(kept::AbstractVector{KeptGlobal}, script_module::M
                 clear_owned_globals!(kept, value, string(prefix, name, '.'))
             end
         elseif !(value isa Type)
-            bytes = Base.summarysize(value; exclude = Union{Module, DataType, Core.TypeName, Core.MethodInstance})
-            push!(kept, (; name = Symbol(prefix, name), bytes))
+            push!(kept, (; name = Symbol(prefix, name), value))
         end
     end
     return nothing
+end
+
+"""
+The globals of `kept` that reach `floor` bytes or more, with their sizes.
+Call it after the release: the size walk allocates a table of every object it reaches.
+"""
+function large_globals(kept::AbstractVector{KeptBinding}, floor::Integer)::Vector{KeptGlobal}
+    measured = KeptGlobal[(; binding.name, bytes = Base.summarysize(binding.value; exclude = Union{Module, DataType, Core.TypeName, Core.MethodInstance}))
+                          for binding in kept]
+    return filter(global_info -> global_info.bytes >= floor, measured)
 end
 
 """Describe a retained binding and the approximate size of its reachable objects."""
@@ -337,8 +348,9 @@ function serve_request(request::Request, script_module::Module)::Int
             foreach(key -> delete!(ENV, key), setdiff(keys(ENV), keys(saved)))
             merge!(ENV, saved)
             Base.ACTIVE_PROJECT[] == active_project || Base.set_active_project(active_project)
-            kept = filter(global_info -> global_info.bytes >= KEPT_GLOBAL_BYTES, Base.invokelatest(clear_globals!, script_module))
+            bindings = Base.invokelatest(clear_globals!, script_module)
             release_memory()
+            kept = Base.invokelatest(large_globals, bindings, KEPT_GLOBAL_BYTES)
             # Tasks the job started may still run: the daemon serves the next request only once it is quiet.
             if CLIENT_LEFT[] && !await_quiet(LEFT_AT[])
                 journal("warmd: the job left work running that did not end in ", INTERRUPT_SECONDS, " s; exiting")
