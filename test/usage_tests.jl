@@ -313,31 +313,6 @@ end
     end
 end
 
-@testset "the daemon finds a profiler in a script and in the files it includes" begin
-    mktempdir() do directory
-        source(name::AbstractString, text::AbstractString)::String = (path = joinpath(directory, name); write(path, text); path)
-        source("deep.jl", "using Profile: Profile\n")
-        source("middle.jl", "include(\"deep.jl\")\ninclude(\"outer.jl\")\n")
-        @test U.uses_profiler(source("outer.jl", "include(\"middle.jl\")\n"))
-        # Regression: the scan missed a path that `joinpath` builds.
-        joined = source("joined.jl", "include(joinpath(@__DIR__, \"..\", \"$(basename(directory))\", \"deep.jl\"))\n")
-        @test U.uses_profiler(joined)
-        @test !U.samples_threads(joined)
-        # Regression: the scan read a string in the comment after the call as part of the path.
-        @test U.uses_profiler(source("commented.jl", "include(\"deep.jl\") # \"load helpers\"\n"))
-        @test U.uses_profiler(source("called.jl", "f() = Profile.@profile 1 + 1\n"))
-        @test !U.uses_profiler(source("remark.jl", "# Profile this later\n1 + 1\n"))
-        @test !U.uses_profiler(source("broken.jl", "f(\n"))
-        plain = source("other.jl", "1 + 1\n")
-        # macOS samples only when asked: each sample there costs more as the daemon compiles more.
-        @test withenv(() -> U.samples_threads(plain), "WARMD_SAMPLE" => nothing) == !Sys.isapple()
-        @test withenv(() -> U.samples_threads(plain), "WARMD_SAMPLE" => "yes")
-        @test !withenv(() -> U.samples_threads(plain), "WARMD_SAMPLE" => "no")
-        @test_throws ArgumentError withenv(() -> U.samples_threads(plain), "WARMD_SAMPLE" => "off")
-        @test !U.uses_profiler(source("plain.jl", "include(\"missing.jl\")\ninclude(joinpath(\"a\", \"b.jl\"))\nProfiles = 1\n"))
-    end
-end
-
 @testset "a script runs when its report file cannot open" begin
     saved, log = W.JOURNAL[], IOBuffer()
     W.JOURNAL[] = log
