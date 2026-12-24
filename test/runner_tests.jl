@@ -612,26 +612,44 @@ end
     end
 end
 
-@testset "no worker takes an item after another worker's interrupt" begin
+@testset "interrupt on $lane stops admissions on both lanes" for lane in (:cpu, :gpu)
     setup = """
     @testsetup module Interrupted
-    const interrupted = Threads.Atomic{Bool}(false)
+    const INTERRUPT_LANE = $(repr(lane))
+    const failed_worker = Channel{Task}(1)
+    const peer_started = Threads.Atomic{Bool}(false)
+    const saw_failure = Threads.Atomic{Bool}(false)
     const pending_started = Threads.Atomic{Bool}(false)
-    end
-    @testitem "interrupts" setup = [Interrupted] begin
-        Interrupted.interrupted[] = true
+    """Interrupt this worker once a peer is holding another item."""
+    function interrupt()::Union{}
+        put!(failed_worker, current_task())
+        timedwait(() -> peer_started[], 30) === :ok || error("no peer started")
         throw(InterruptException())
     end
-    """
-    # The interrupted item and these items fill every worker, so the last item can start only after the interrupt.
-    holding = join("@testitem \"holds worker $index\" setup = [Interrupted] begin\n    timedwait(() -> Interrupted.interrupted[], 10)\n    sleep(1)\nend\n" for index in 2:Threads.nthreads())
-    pending = """
-    @testitem "pending after the interrupt" setup = [Interrupted] begin
-        Interrupted.pending_started[] = true
+    """Wait for the interrupted worker to finish publishing the failure."""
+    function hold()::Bool
+        timedwait(() -> isready(failed_worker), 30) === :ok || return false
+        worker = fetch(failed_worker)
+        peer_started[] = true
+        failed = timedwait(() -> istaskfailed(worker), 30) === :ok
+        failed && (saw_failure[] = true)
+        return failed
+    end
     end
     """
-    @test_throws TaskFailedException run_items(setup * holding * pending)
-    @test Base.invokelatest(() -> Main.Interrupted.interrupted[])
+    """Build an item on the selected lane. Include the interrupt lane in its timing key."""
+    function item(name::AbstractString, body::AbstractString; gpu::Bool = false)::String
+        import_gpu = gpu ? "    using LinearAlgebra: LinearAlgebra\n" : ""
+        return "@testitem \"$lane $name\" setup = [Interrupted] begin\n$(import_gpu)    $body\nend\n"
+    end
+    interrupt = item("interrupts", "Interrupted.interrupt()"; gpu = lane === :gpu)
+    gpu_hold = lane === :cpu ? item("GPU waits", "@test Interrupted.hold()"; gpu = true) : ""
+    cpu_holders = Threads.nthreads() - (lane === :cpu ? 2 : 1)
+    cpu_hold = join(item("CPU waits $index", "@test Interrupted.hold()") for index in 1:cpu_holders)
+    pending = item("CPU pending", "Interrupted.pending_started[] = true") *
+              item("GPU pending", "Interrupted.pending_started[] = true"; gpu = true)
+    @test_throws TaskFailedException run_items(setup * interrupt * gpu_hold * cpu_hold * pending; gpu_packages = ["LinearAlgebra"])
+    @test Base.invokelatest(() -> Main.Interrupted.saw_failure[])
     @test !Base.invokelatest(() -> Main.Interrupted.pending_started[])
 end
 
