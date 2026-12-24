@@ -12,7 +12,11 @@ end
 function callee_in_run(signature::Type, script_module::Module)::Bool
     parameters = Base.unwrap_unionall(signature).parameters
     # A method with keywords has a second method, `kwcall(keywords, f, arguments...)`.
-    return type_in_run(parameters[1] === typeof(Core.kwcall) ? parameters[3] : parameters[1], script_module)
+    callee = parameters[1]
+    if callee === typeof(Core.kwcall) && length(parameters) >= 3
+        callee = parameters[3]
+    end
+    return callee isa Union{Type, TypeVar} && type_in_run(callee, script_module)
 end
 
 """The type `T` that a `Type{T}` in a signature describes, or its type variable."""

@@ -252,6 +252,7 @@ end
             Lender.twice(x) = "second"
             Lender.Point(text::String) = Lender.Point(length(text))
             Lender.Box{T}(::Nothing) where {T} = Lender.Box{T}(zero(T))
+            Core.kwcall(::NamedTuple{(:warmd_probe,)}) = :raw_keyword
             struct Mine end
             own(x; scale = 2) = x * scale
             (::Mine)(x) = x
@@ -262,12 +263,14 @@ end
     end
     @test [called(name, 1) for name in (:caller, :evaluated, :twice)] == ["run", "run", "second"]
     @test Base.invokelatest(() -> package.Point(1)()) === :run
+    @test Base.invokelatest(Core.kwcall, (warmd_probe = true,)) === :raw_keyword
     @test called(:keyword, 1) == -5 && called(:keyword, 1; scale = 2) == -2 && called(:Point, "abc").a == 3
     Base.invokelatest(W.delete_lent_methods!, script_module, files, world)
     @test [called(name, 1) for name in (:caller, :evaluated, :twice)] == ["package", "package", "package"]
     @test called(:keyword, 1) == 1 && called(:keyword, 1; scale = 2) == 2
     @test_throws MethodError called(:Point, "abc")
     @test_throws MethodError Base.invokelatest(() -> package.Point(1)())
+    @test_throws MethodError Base.invokelatest(Core.kwcall, (warmd_probe = true,))
     @test_throws MethodError Base.invokelatest(package.Box{Int}, nothing)
     @test Base.invokelatest(() -> script_module.own(1; scale = 3)) == 3 && Base.invokelatest(() -> script_module.Mine()(4)) == 4
     recorders = length(Base.include_callbacks)
