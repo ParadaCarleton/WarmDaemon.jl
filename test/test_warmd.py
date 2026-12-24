@@ -1500,9 +1500,11 @@ def test_install_on_a_unit_box_ends_a_loop_of_an_earlier_install(tmp_path: Path)
         while len(loops := subprocess.run(["pgrep", "-f", f"^flock -n {lock} "], capture_output=True, text=True).stdout.split()) != 1:
             assert time.monotonic() < deadline, loops
             time.sleep(0.1)
+        assert lock.with_name("loop.sh").is_file()
         systemctl = tmp_path / "bin" / "systemctl"
         systemctl.write_text(systemctl.read_text().replace("echo offline", "echo running"))
         subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+        assert not lock.with_name("loop.sh").exists()
         deadline = time.monotonic() + 10
         while running(int(loops[0])):
             assert time.monotonic() < deadline, "the earlier loop outlived the unit install"

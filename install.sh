@@ -165,7 +165,8 @@ else
         if [ -n "$side_threads" ]; then
             run "mkdir -p ~/.config/systemd/user/warmd@$name.service.d && printf '[Service]\nEnvironment=WARMD_THREADS=$side_threads\n' > ~/.config/systemd/user/warmd@$name.service.d/threads.conf"
         fi
-        run "systemctl --user daemon-reload && systemctl --user stop warmd@$name"
+        # Retire the boot launcher before stopping the earlier loop.
+        run "rm -f ~/$state/loop.sh && systemctl --user daemon-reload && systemctl --user stop warmd@$name"
     fi
     run "$end_loops" || refuse "could not retire earlier warmd loops for $name on $box"
     wait_free daemon.lock
