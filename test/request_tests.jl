@@ -225,6 +225,60 @@ end
     @test count(global_info -> global_info.name === Symbol("Nested.retained"), kept) == 1
 end
 
+@testset "a run's methods for other modules end with the run; its own functions stay" begin
+    package = Core.eval(Main, :(module Lender
+        plain(x) = "package"
+        caller(x) = plain(x)
+        keyword(x; scale = 1) = x * scale
+        evaluated(x) = "package"
+        twice(x) = "package"
+        struct Point; a::Int; end
+        struct Box{T}; a::T; end
+    end))
+    script_module = Module()
+    isdefined(script_module, :include) || Core.eval(script_module, :(include(path) = Base.include($script_module, path)))
+    called(name, arguments...; keywords...) = Base.invokelatest(getglobal(package, name), arguments...; keywords...)
+    @test called(:caller, 1) == "package"
+    files, world = Set{Symbol}(), Base.get_world_counter()
+    mktempdir() do folder
+        script, stand_in = joinpath(folder, "script.jl"), joinpath(folder, "stand_in.jl")
+        write(stand_in, "@eval Main.Lender evaluated(x) = \"run\"\n")
+        write(script, """
+            include("stand_in.jl")
+            import Main.Lender
+            Lender.plain(x) = "run"
+            Lender.keyword(x; scale = 5) = -x * scale
+            Lender.twice(x) = "first"
+            Lender.twice(x) = "second"
+            Lender.Point(text::String) = Lender.Point(length(text))
+            Lender.Box{T}(::Nothing) where {T} = Lender.Box{T}(zero(T))
+            struct Mine end
+            own(x; scale = 2) = x * scale
+            (::Mine)(x) = x
+            """)
+        W.with_run_files(() -> Base.include(script_module, script), files, script_module)
+        @test files == Set(Symbol.([script, stand_in]))
+    end
+    @test [called(name, 1) for name in (:caller, :evaluated, :twice)] == ["run", "run", "second"]
+    @test called(:keyword, 1) == -5 && called(:keyword, 1; scale = 2) == -2 && called(:Point, "abc").a == 3
+    Base.invokelatest(W.delete_lent_methods!, script_module, files, world)
+    @test [called(name, 1) for name in (:caller, :evaluated, :twice)] == ["package", "package", "package"]
+    @test called(:keyword, 1) == 1 && called(:keyword, 1; scale = 2) == 2
+    @test_throws MethodError called(:Point, "abc")
+    @test_throws MethodError Base.invokelatest(package.Box{Int}, nothing)
+    @test Base.invokelatest(() -> script_module.own(1; scale = 3)) == 3 && Base.invokelatest(() -> script_module.Mine()(4)) == 4
+    recorders = length(Base.include_callbacks)
+    @test_throws "asked to fail" W.with_run_files(() -> error("asked to fail"), files, script_module)
+    @test length(Base.include_callbacks) == recorders
+end
+
+@testset "a package loaded during a run keeps the methods it adds to other packages" begin
+    world = Base.get_world_counter()
+    package = Core.eval(Main, :(module Late; struct Token end; Base.length(::Token) = 7; end))
+    Base.invokelatest(W.delete_lent_methods!, Module(), Set{Symbol}(), world)
+    @test Base.invokelatest(() -> length(package.Token())) == 7
+end
+
 @testset "a run's leftover child processes end with the run" begin
     before = W.child_pids()
     polite = run(`sleep 60`; wait = false)

@@ -1928,6 +1928,9 @@ LIVE_FILES = {
     "hold.jl": ('held = zeros(2^20)\ntotal() = sum(held)\nCore.eval(Main, :(HELD = $(WeakRef(held))))\n'
                 'const kept = zeros(2^23 + 2^20)\nprintln("HOLD ", total())\n'),
     "held.jl": 'GC.gc(true)\nprintln("HELD ", Main.HELD.value === nothing ? "freed" : "kept")\n',
+    "stand_in.jl": ('using Toy\nToy.norm1(::Toy.Point) = -1\n@eval Toy (point::Point)() = point.x\n'
+                    'println("STAND-IN ", Toy.norm1(Toy.Point(3)), " ", Toy.Point(3)())\n'),
+    "own_method.jl": 'using Toy\nprintln("OWN ", Toy.norm1(Toy.Point(3)), " ", hasmethod(Toy.Point(3), Tuple{}))\n',
 }
 
 
@@ -2021,6 +2024,15 @@ def test_the_daemon_frees_a_runs_plain_globals_and_names_its_large_constants(liv
     assert "warmd: the run leaves constant or typed global `kept` (72 MiB reachable)" in hold.stdout, hold.stdout + hold.stderr
     assert "`held`" not in hold.stdout and "`total`" not in hold.stdout, hold.stdout
     assert held.returncode == 0 and "HELD freed" in held.stdout, held.stdout + held.stderr
+
+
+@JULIA_TESTS
+def test_a_scripts_stand_in_for_a_package_method_ends_with_its_run(live: tuple[Path, Path]) -> None:
+    """Regression: a timing script replaced a package's method, and 23 tests of the next job called the stand-in."""
+    stand_in = live_client(live, "run", "stand_in.jl")
+    own = live_client(live, "run", "own_method.jl")
+    assert stand_in.returncode == 0 and "STAND-IN -1 3" in stand_in.stdout, stand_in.stdout + stand_in.stderr
+    assert own.returncode == 0 and "OWN 3 false" in own.stdout, own.stdout + own.stderr
 
 
 @JULIA_TESTS

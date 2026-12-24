@@ -90,6 +90,13 @@ Make each task, timer and callback of a script end before the script does. Later
 Keep big data in plain globals. A constant keeps its value. A typed global keeps it unless its type admits `nothing`.
 The run's output names each kept global that reaches 64 MiB.
 
+## Script methods
+
+A script can replace a method of a package, or add a method to a package's function (`Package.f(x) = 1`, `@eval Package f(x) = 1`).
+After each run, warmd deletes those methods, and Julia calls the package's own methods again.
+The methods of a test item stay, because the daemon keeps the item's module for the next run.
+A method that a script adds to an overlay table (`Base.Experimental.@overlay`) stays too.
+
 ## Usage report
 
 Each `warmd run` ends with `WARMD-USE` lines on stderr, so no script has to measure its own use of the box:

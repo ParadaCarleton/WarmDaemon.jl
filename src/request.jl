@@ -282,7 +282,8 @@ Send `REVISE_MARK` and restart if a device fails, a loaded dependency changes or
 Turn off a compile trace left on (`stop_left_trace!`); restart if its pipe stops answering.
 Name the client in the job file until the request ends (`with_job_file`).
 Run the job on a default thread with the client's environment, under the collector governor.
-End leftover child processes, clear the run's globals (`clear_globals!`) and release memory before DaemonMode sends the exit code.
+End leftover child processes, delete the methods the run gave to other modules (`delete_lent_methods!`), clear the run's globals
+(`clear_globals!`) and release memory before DaemonMode sends the exit code.
 Fail the request if the job leaves an extension failed.
 """
 function run_request(script_module::Module, args::AbstractVector{<:AbstractString})::Int
@@ -330,12 +331,15 @@ function serve_request(request::Request, script_module::Module)::Int
     saved, program, failed_before = copy(ENV), Base.PROGRAM_FILE, extension_problems()
     active_project = Base.ACTIVE_PROJECT[]
     children_before, ended, kept = child_pids(), 0, KeptGlobal[]
+    files, world = Set{Symbol}(), Base.get_world_counter()
     code = try
         merge!(ENV, request.environment)
         set_arguments!(script_module, request.args)
-        Governor.governed() do
-            JOB[] = Threads.@spawn :default perform(request, script_module)
-            job_exit_code(JOB[])
+        with_run_files(files, script_module) do
+            Governor.governed() do
+                JOB[] = Threads.@spawn :default perform(request, script_module)
+                job_exit_code(JOB[])
+            end
         end
     finally
         JOB[] = nothing
@@ -348,6 +352,7 @@ function serve_request(request::Request, script_module::Module)::Int
             foreach(key -> delete!(ENV, key), setdiff(keys(ENV), keys(saved)))
             merge!(ENV, saved)
             Base.ACTIVE_PROJECT[] == active_project || Base.set_active_project(active_project)
+            Base.invokelatest(delete_lent_methods!, script_module, files, world)
             bindings = Base.invokelatest(clear_globals!, script_module)
             release_memory()
             kept = Base.invokelatest(large_globals, bindings, KEPT_GLOBAL_BYTES)

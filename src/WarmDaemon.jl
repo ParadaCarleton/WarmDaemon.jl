@@ -25,6 +25,7 @@ include("governor.jl")
 include("usage.jl")
 include("runner.jl")
 include("gate.jl")
+include("run_methods.jl")
 include("request.jl")
 include("serve.jl")
 
