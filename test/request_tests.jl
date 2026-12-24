@@ -273,9 +273,7 @@ end
             """)
         included = Base.Lockable(Set{Symbol}())
         with(() -> fetch(Threads.@spawn Base.include(script_module, script)), W.RUN_FILES => included)
-        # Neither another scope's task nor a package that loads adds a file.
-        Base.include(Module(), patch)
-        with(() -> @lock(Base.require_lock, Base.include(Module(), late)), W.RUN_FILES => included)
+        Base.include(Module(), late)  # outside the scope
         @test included.value == Set(Symbol.([script, stand_in, patch]))
         included.value
     end
@@ -298,10 +296,30 @@ end
     source = String(only(methods(W.in_run)).file)
     @test W.own_source(W, source) && !W.own_source(W, @__FILE__) && !W.own_source(Main, source)
     @test isempty(W.lent_methods(Module(), Set([Symbol(source)]), UInt(0)))
-    world = Base.get_world_counter()
-    late = Core.eval(Main, :(module Late; struct Token end; Base.length(::Token) = 7; end))
-    Base.invokelatest(W.delete_lent_methods!, Module(), Set{Symbol}(), world)
-    @test Base.invokelatest(() -> length(late.Token())) == 7
+    folder, included = mktempdir(), Base.Lockable(Set{Symbol}())
+    package, script_module, world = joinpath(folder, "Late"), Module(), Base.get_world_counter()
+    mkpath(joinpath(package, "src"))
+    write(joinpath(package, "Project.toml"), "name = \"Late\"\nuuid = \"5e3f6f0a-2f7d-4a52-9a2a-0d8f3b1c9e11\"\n")
+    write(joinpath(package, "started.jl"), "Base.length(::Token) = 7\n")
+    write(joinpath(package, "called_back.jl"), "Base.first(::Token) = 8\n")
+    write(joinpath(package, "src", "Late.jl"), """
+        module Late
+        struct Token end
+        beside(name) = include(joinpath(dirname(@__DIR__), name))
+        __init__() = (beside("started.jl"); push!(Base.package_callbacks, _ -> beside("called_back.jl")))
+        end
+        """)
+    push!(LOAD_PATH, folder)
+    callbacks = copy(Base.package_callbacks)
+    try
+        with(() -> Core.eval(script_module, :(using Late)), W.RUN_FILES => included)
+    finally
+        copy!(Base.package_callbacks, callbacks)
+        pop!(LOAD_PATH)
+    end
+    @test isempty(included.value)
+    Base.invokelatest(W.delete_lent_methods!, script_module, included.value, world)
+    @test Core.eval(script_module, :(length(Late.Token()), first(Late.Token()))) == (7, 8)
 end
 
 @testset "a run's method goes also when a newer method hides it" begin

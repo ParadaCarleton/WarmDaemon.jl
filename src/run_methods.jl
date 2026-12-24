@@ -41,9 +41,8 @@ const RUN_FILES = Base.ScopedValues.ScopedValue{Union{Nothing, Base.Lockable{Set
 """`Base.include_callbacks` entry: note `path` in `RUN_FILES`, unless a package that loads includes it."""
 function note_run_include(::Module, path::AbstractString)::Nothing
     files = RUN_FILES[]
-    # A task holds this lock while it loads a package, also in `__init__` and in the package callbacks of Requires.
-    loads_package = Base.require_lock.locked_by === current_task()
-    isnothing(files) || loads_package || @lock files push!(files[], Symbol(path))
+    # `__init__` and package callbacks (Requires) run below `Base.require`, after it frees its lock.
+    isnothing(files) || any(frame -> frame.func === :require, stacktrace()) || @lock files push!(files[], Symbol(path))
     return nothing
 end
 
