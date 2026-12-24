@@ -1688,12 +1688,13 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
         assert log.read_text() == "a line of the live loop\n" and len(starts.read_text().splitlines()) == 2
         (loop,) = subprocess.run(["pgrep", "-f", f"^flock -n {re.escape(str(lock))} "], capture_output=True, text=True, check=True).stdout.split()
         os.killpg(int(loop), signal.SIGKILL)
+        subprocess.run(["flock", "-w", "5", str(lock), "true"], check=True, timeout=10)
         subprocess.run(["sh", "-c", f'sh "{script}" > /dev/null 2>&1 < /dev/null &'], check=True, env=env)
         for _ in range(50):
             if len(starts.read_text().splitlines()) == 3:
                 break
             time.sleep(0.1)
-        *_, last = [line.split() for line in starts.read_text().splitlines()]
+        _, _, last = [line.split() for line in starts.read_text().splitlines()]
         assert last[:2] + last[3:] == ["daemon", "toy", "1"] and running(int(last[2])), last
     finally:
         for pid in subprocess.run(["pgrep", "-f", str(lock)], capture_output=True, text=True).stdout.split():
