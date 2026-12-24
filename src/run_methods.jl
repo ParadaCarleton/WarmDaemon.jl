@@ -35,8 +35,9 @@ function type_in_run(@nospecialize(type::Type), script_module::Module)::Bool
     return unwrapped isa DataType && in_run(parentmodule(unwrapped), script_module)
 end
 
-"""One include during a run: the file, the world age before it, and whether the run did it."""
+"""One include during a run: the module that the file goes into, the file, the world age before it, and whether the run did it."""
 struct RunInclude
+    target::Module
     path::Symbol
     world::UInt
     by_run::Bool
@@ -50,8 +51,8 @@ struct ScriptRun
 end
 ScriptRun(script_module::Module) = ScriptRun(script_module, Base.get_world_counter(), Base.Lockable(RunInclude[]))
 
-"""The files that the run itself includes, into any module."""
-run_files(includes::Vector{RunInclude})::Set{Symbol} = Set(noted.path for noted in includes if noted.by_run)
+"""Whether the run did the last of `includes`."""
+run_did_last(includes::Vector{RunInclude})::Bool = !isempty(includes) && last(includes).by_run
 
 """The run that the current task belongs to; `nothing` outside a script's run."""
 const SCRIPT_RUN = Base.ScopedValues.ScopedValue{Union{Nothing, ScriptRun}}(nothing)
@@ -74,17 +75,23 @@ function note_run_include(target::Module, path::AbstractString)::Nothing
     caller = including_file()
     @lock script_run.includes begin
         includes = script_run.includes[]
-        by_run = target !== Base.__toplevel__ && (in_run(target, script_run.script_module) || caller in run_files(includes))
-        push!(includes, RunInclude(Symbol(path), Base.get_world_counter(), by_run))
+        by_run = target !== Base.__toplevel__ &&
+            (in_run(target, script_run.script_module) || run_did_last(filter(noted -> noted.path === caller, includes)))
+        push!(includes, RunInclude(target, Symbol(path), Base.get_world_counter(), by_run))
     end
     return nothing
 end
 
-"""Whether the run evaluated `method`: it did the last include of the file before `method`. An image's methods are a package's."""
+"""
+Whether the run evaluated `method`: it did the last include of the file into the method's module before `method`. Without
+such an include (`@eval Package f() = 1`), the file's last include into any module counts.
+The methods of a package image are the package's.
+"""
 function run_evaluated(method::Method, includes::Vector{RunInclude})::Bool
     ccall(:jl_object_in_image, UInt8, (Any,), method) == 0 || return false
-    source = findlast(noted -> noted.path === method.file && noted.world < method.primary_world, includes)
-    return !isnothing(source) && includes[source].by_run
+    earlier = filter(noted -> noted.path === method.file && noted.world < method.primary_world, includes)
+    into_module = filter(noted -> in_run(method.module, noted.target), earlier)
+    return run_did_last(isempty(into_module) ? earlier : into_module)
 end
 
 """
