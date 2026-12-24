@@ -1932,6 +1932,8 @@ LIVE_FILES = {
                     'println("STAND-IN ", Toy.norm1(Toy.Point(3)), " ", Toy.Point(3)())\n'),
     "failed_cleanup.jl": 'using Toy\nToy.norm1(::Toy.Point) = -2\nARGS = nothing\n',
     "own_method.jl": 'using Toy\nprintln("OWN ", Toy.norm1(Toy.Point(3)), " ", hasmethod(Toy.Point(3), Tuple{}))\n',
+    "shared_file.jl": 'Core.eval(Main, :(BEFORE_RESTART = 1))\ninclude("Toy/src/Toy.jl")\nprintln("SHARED ", Toy.norm1(Toy.Point(-3)))\n',
+    "restarted.jl": 'println("RESTARTED ", !isdefined(Main, :BEFORE_RESTART))\n',
 }
 
 
@@ -2034,6 +2036,14 @@ def test_a_scripts_stand_in_for_a_package_method_ends_with_its_run(live: tuple[P
     own = live_client(live, "run", "own_method.jl")
     assert stand_in.returncode == 0 and "STAND-IN -1 3" in stand_in.stdout, stand_in.stdout + stand_in.stderr
     assert own.returncode == 0 and "OWN 3 false" in own.stdout, own.stdout + own.stderr
+
+
+@JULIA_TESTS
+def test_the_daemon_restarts_after_a_script_includes_a_packages_file(live: tuple[Path, Path]) -> None:
+    """The methods of a file that a script and a package both include can be either's, so the next request starts cold."""
+    shared, after = live_client(live, "run", "shared_file.jl"), live_client(live, "run", "restarted.jl")
+    assert shared.returncode == 0 and "SHARED 3" in shared.stdout, shared.stdout + shared.stderr
+    assert after.returncode == 0 and "RESTARTED true" in after.stdout, after.stdout + after.stderr
 
 
 @JULIA_TESTS

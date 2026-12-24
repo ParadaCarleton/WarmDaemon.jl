@@ -35,24 +35,16 @@ function type_in_run(@nospecialize(type::Type), script_module::Module)::Bool
     return unwrapped isa DataType && in_run(parentmodule(unwrapped), script_module)
 end
 
-"""One include during a run: the module that the file goes into, the file, the world age before it, and whether the run did it."""
-struct RunInclude
-    target::Module
-    path::Symbol
-    world::UInt
-    by_run::Bool
-end
+"""The files that a run includes, and those that packages include during it."""
+const RunFiles = @NamedTuple{run::Set{Symbol}, packages::Set{Symbol}}
 
-"""One run of a script: its module, the world age before it, and the includes under it in their order."""
+"""One run of a script: its module, the world age before it, and the files included under it."""
 struct ScriptRun
     script_module::Module
     world::UInt
-    includes::Base.Lockable{Vector{RunInclude}, ReentrantLock}
+    files::Base.Lockable{RunFiles, ReentrantLock}
 end
-ScriptRun(script_module::Module) = ScriptRun(script_module, Base.get_world_counter(), Base.Lockable(RunInclude[]))
-
-"""Whether the run did the last of `includes`."""
-run_did_last(includes::Vector{RunInclude})::Bool = !isempty(includes) && last(includes).by_run
+ScriptRun(script_module::Module) = ScriptRun(script_module, Base.get_world_counter(), Base.Lockable(RunFiles((Set{Symbol}(), Set{Symbol}()))))
 
 """The run that the current task belongs to; `nothing` outside a script's run."""
 const SCRIPT_RUN = Base.ScopedValues.ScopedValue{Union{Nothing, ScriptRun}}(nothing)
@@ -65,7 +57,7 @@ function including_file()::Union{Nothing, Symbol}
 end
 
 """
-`Base.include_callbacks` entry: note the include in the current run. The run includes a file that goes into the run's
+`Base.include_callbacks` entry: note the file in the current run. The run includes a file that goes into the run's
 module, or that a file of the run includes. Any other include is a package's, whenever it happens. Julia loads a
 package's main file into `Base.__toplevel__`.
 """
@@ -73,49 +65,52 @@ function note_run_include(target::Module, path::AbstractString)::Nothing
     script_run = SCRIPT_RUN[]
     isnothing(script_run) && return nothing
     caller = including_file()
-    @lock script_run.includes begin
-        includes = script_run.includes[]
-        by_run = target !== Base.__toplevel__ &&
-            (in_run(target, script_run.script_module) || run_did_last(filter(noted -> noted.path === caller, includes)))
-        push!(includes, RunInclude(target, Symbol(path), Base.get_world_counter(), by_run))
+    @lock script_run.files begin
+        files = script_run.files[]
+        by_run = target !== Base.__toplevel__ && (in_run(target, script_run.script_module) || caller in files.run)
+        push!(by_run ? files.run : files.packages, Symbol(path))
     end
     return nothing
 end
 
-"""
-Whether the run evaluated `method`: it did the last include of the file into the method's module before `method`. Without
-such an include (`@eval Package f() = 1`), the file's last include into any module counts.
-The methods of a package image are the package's.
-"""
-function run_evaluated(method::Method, includes::Vector{RunInclude})::Bool
-    ccall(:jl_object_in_image, UInt8, (Any,), method) == 0 || return false
-    earlier = filter(noted -> noted.path === method.file && noted.world < method.primary_world, includes)
-    into_module = filter(noted -> in_run(method.module, noted.target), earlier)
-    return run_did_last(isempty(into_module) ? earlier : into_module)
-end
+"""Whether `method` comes from a package or system image."""
+in_image(method::Method)::Bool = ccall(:jl_object_in_image, UInt8, (Any,), method) != 0
 
 """
 The methods that `script_run` gave to functions and types of other modules. Their code stands in the run's module or a
 submodule, or in one of its files (`@eval Package f() = 1`, `Base.include(Package, file)`).
-A package keeps each method that it evaluated itself, also from a file that the run includes too.
 """
 function lent_methods(script_run::ScriptRun)::Vector{Method}
-    script_module, includes, lent = script_run.script_module, @lock(script_run.includes, copy(script_run.includes[])), Method[]
+    script_module, files, lent = script_run.script_module, @lock(script_run.files, copy(script_run.files[].run)), Method[]
     Base.visit(Core.methodtable) do method
         method.primary_world > script_run.world || return
-        from_run = in_run(method.module, script_module) || run_evaluated(method, includes)
+        from_run = in_run(method.module, script_module) || method.file in files
         from_run && !callee_in_run(method.sig, script_module) && push!(lent, method)
         return
     end
     return lent
 end
 
+"""The files that both `script_run` and a package include, now or into the package's image. A method of such a file can be either's."""
+function shared_files(script_run::ScriptRun)::Set{Symbol}
+    files = @lock script_run.files deepcopy(script_run.files[])
+    shared = intersect(files.run, files.packages)
+    Base.visit(Core.methodtable) do method
+        method.file in files.run && in_image(method) && push!(shared, method.file)
+        return
+    end
+    return shared
+end
+
 """
 Delete the methods that `script_run` gave to other modules (`lent_methods`), also those that a newer method hides. Julia
 then calls the methods they replaced again, so a script's stand-in for a package's function ends with its run.
+If the run and a package share a file, delete nothing and return the reason to restart the daemon.
 Call it in the latest world (`Base.invokelatest`): the methods are newer than the request.
 """
-function delete_lent_methods!(script_run::ScriptRun)::Nothing
+function delete_lent_methods!(script_run::ScriptRun)::Union{Nothing, String}
+    shared = shared_files(script_run)
+    isempty(shared) || return "a script and a package both include $(join(sort!(collect(shared)), ", ")), so its methods can be either's"
     for method in lent_methods(script_run)
         try
             Base.delete_method(method)

@@ -196,7 +196,7 @@ end
     end
     @test startswith(broken, "Revise failed:")
     @test isempty(W.MODULES)
-    @test W.HALF_REVISED[] === nothing  # a parse error changes no definition
+    @test W.RESTART_REASON[] === nothing  # a parse error changes no definition
     replace_file(source, "module GateBroken\nanswer() = 3\nend\n")
     @test W.apply_edits(tree) === nothing
     @test Base.invokelatest(gate_module.answer) == 3
@@ -211,10 +211,10 @@ end
         try
             replace_file(source, "module GateHalf\nusing NotADependencyOfGateHalf\nend\n")
             @test startswith(W.apply_edits(tree), "Revise failed:")
-            @test W.HALF_REVISED[] isa String
+            @test W.RESTART_REASON[] isa String
         finally
             replace_file(source, good)
-            W.HALF_REVISED[] = nothing
+            W.RESTART_REASON[] = nothing
             @test W.apply_edits(tree) === nothing
         end
     end
@@ -232,10 +232,10 @@ end
             @test startswith(broken, "Revise failed:")
             @test occursin("lowering returned an exception", broken)
             @test_throws MethodError Base.invokelatest(answer)
-            @test W.HALF_REVISED[] isa String
+            @test W.RESTART_REASON[] isa String
         finally
             replace_file(source, "module GateLowering\nanswer() = 2\nend\n")
-            W.HALF_REVISED[] = nothing
+            W.RESTART_REASON[] = nothing
             @test W.apply_edits(tree) === nothing
         end
     end
@@ -253,10 +253,10 @@ end
             @test startswith(broken, "Revise failed:")
             @test occursin("GateDeferred.jl", broken)
             @test Base.invokelatest(() -> gate_module.INPUT) == "one"
-            @test W.HALF_REVISED[] isa String
+            @test W.RESTART_REASON[] isa String
         finally
             replace_file(source, replace(original, "INPUT = 1" => "INPUT = 2"))
-            W.HALF_REVISED[] = nothing
+            W.RESTART_REASON[] = nothing
             @test W.apply_edits(tree) === nothing
             @test Base.invokelatest(gate_module.answer) == 2
         end

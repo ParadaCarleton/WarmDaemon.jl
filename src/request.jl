@@ -298,7 +298,7 @@ end
 """Serve `request` for `run_request`, which names its client in the job file meanwhile."""
 function serve_request(request::Request, script_module::Module)::Int
     loaded = !isnothing(SETTINGS[])
-    restart = HALF_REVISED[]
+    restart = RESTART_REASON[]
     isnothing(restart) && loaded && (restart = device_problem(DEVICE_PROBES))
     # Before the first load too: the start loaded warmd's dependencies.
     isnothing(restart) && (restart = dependency_problem(INSTALLED_SOURCES, Revise.manifest_file()))
@@ -346,7 +346,8 @@ function serve_request(request::Request, script_module::Module)::Int
         CLIENT_LEFT[] || (busy[] = false)
         try
             # First, so that a run that breaks a later step still loses its methods.
-            isnothing(script_run) || Base.invokelatest(delete_lent_methods!, script_run)
+            unclear = isnothing(script_run) ? nothing : Base.invokelatest(delete_lent_methods!, script_run)
+            isnothing(unclear) || (RESTART_REASON[] = unclear)
             ended = end_leftover_children!(children_before)
             set_arguments!(script_module, String[])
             Core.eval(Base, :(PROGRAM_FILE = $program))
