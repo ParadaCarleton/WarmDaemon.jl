@@ -100,9 +100,10 @@ A method that a script adds to an overlay table (`Base.Experimental.@overlay`) s
 In two cases, warmd cannot tell whose a new method is:
 
 - A script and other code, for example a package, both include its file.
-- It comes from text that something evaluated into a package (`Base.include_string(Package, text)`).
+- It comes from text that something evaluated outside the script's module (`Base.include_string(Package, text)`).
 
 The daemon then deletes nothing and restarts cold before the next request. The journal names the file or the method.
+To evaluate text without a restart, make a module inside the script's module (`module Scratch end`). A `Module(:Scratch)` is outside it.
 
 ## Usage report
 

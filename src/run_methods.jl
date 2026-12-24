@@ -8,15 +8,22 @@ function in_run(candidate::Module, script_module::Module)::Bool
     return true
 end
 
+"""The callee's type in a method's `signature`. A method with keywords has a second method, `kwcall(keywords, f, arguments...)`."""
+function callee_type(signature::Type)::Any
+    parameters = Base.unwrap_unionall(signature).parameters
+    return parameters[1] === typeof(Core.kwcall) && length(parameters) >= 3 ? parameters[3] : parameters[1]
+end
+
 """Check whether every callee of `signature` belongs to this run."""
 function callee_in_run(signature::Type, script_module::Module)::Bool
-    parameters = Base.unwrap_unionall(signature).parameters
-    # A method with keywords has a second method, `kwcall(keywords, f, arguments...)`.
-    callee = parameters[1]
-    if callee === typeof(Core.kwcall) && length(parameters) >= 3
-        callee = parameters[3]
-    end
+    callee = callee_type(signature)
     return callee isa Union{Type, TypeVar} && type_in_run(callee, script_module)
+end
+
+"""Whether `signature` calls a closure. Each evaluation makes a new closure type, so such a method replaces no other."""
+function calls_closure(signature::Type)::Bool
+    callee = Base.unwrap_unionall(callee_type(signature))
+    return callee isa DataType && count('#', String(nameof(callee))) > 1  # `#f` is the type of function `f`
 end
 
 """Return the type or type variable `T` described by `Type{T}`."""
@@ -43,8 +50,11 @@ struct ScriptRun
 end
 ScriptRun(script_module::Module) = ScriptRun(script_module, Base.get_world_counter(), Base.Lockable(Set{Symbol}()))
 
-"""The files that packages and other code outside a run included since the daemon started. A package image's includes are absent."""
-const OTHER_FILES = Base.Lockable(Set{Symbol}())
+"""
+The files that packages and other code outside a run included since the daemon started, each with the world age before its
+latest include. A package image's includes are absent.
+"""
+const OTHER_FILES = Base.Lockable(Dict{Symbol, UInt}())
 
 """The run that the current task belongs to; `nothing` outside a run."""
 const SCRIPT_RUN = Base.ScopedValues.ScopedValue{Union{Nothing, ScriptRun}}(nothing)
@@ -75,7 +85,7 @@ function note_run_include(target::Module, path::AbstractString)::Nothing
         by_run = @lock script_run.files in_run(target, script_run.script_module) || caller in script_run.files[]
         by_run && return add_run_files!([path])
     end
-    @lock OTHER_FILES push!(OTHER_FILES[], Symbol(path))
+    @lock OTHER_FILES OTHER_FILES[][Symbol(path)] = Base.get_world_counter()
     return nothing
 end
 
@@ -84,9 +94,9 @@ in_image(method::Method)::Bool = ccall(:jl_object_in_image, UInt8, (Any,), metho
 
 """
 The methods that came during `script_run` for functions and types outside it: `lent` by the run, and `unknown`, whose giver
-warmd cannot tell. A lent method stands in the run's module, in one of its files (`@eval Package f() = 1`,
-`Base.include(Package, file)`) or in a module of no package. An unknown one can come from text that the run evaluated into a
-package (`include_string`), or from the package.
+warmd cannot tell. A lent method stands in the run's module or in one of its files (`@eval Package f() = 1`,
+`Base.include(Package, file)`). Images and the files that other code included during the run explain the other code's
+methods; a closure in a macro call can carry the macro's file, or none, and needs no explanation. An unknown one can come from text that the run or a package evaluated (`include_string`), under any file's name.
 """
 function given_methods(script_run::ScriptRun)::@NamedTuple{lent::Vector{Method}, unknown::Vector{Method}}
     script_module, lent, unknown = script_run.script_module, Method[], Method[]
@@ -95,8 +105,8 @@ function given_methods(script_run::ScriptRun)::@NamedTuple{lent::Vector{Method},
         method.primary_world > script_run.world && !callee_in_run(method.sig, script_module) || return
         if in_run(method.module, script_module) || method.file in files
             push!(lent, method)
-        elseif !(method.file in others || in_image(method))
-            push!(Base.moduleroot(method.module) === Main ? lent : unknown, method)
+        elseif !(get(others, method.file, UInt(0)) >= script_run.world || in_image(method) || calls_closure(method.sig))
+            push!(unknown, method)
         end
         return
     end
@@ -106,7 +116,7 @@ end
 """The files that both `script_run` and other code include. A method of such a file can be either's."""
 function shared_files(script_run::ScriptRun)::Set{Symbol}
     files = @lock script_run.files copy(script_run.files[])
-    shared = @lock OTHER_FILES intersect(files, OTHER_FILES[])
+    shared = @lock OTHER_FILES intersect(files, keys(OTHER_FILES[]))
     Base.visit(Core.methodtable) do method
         method.file in files && in_image(method) && push!(shared, method.file)
         return
