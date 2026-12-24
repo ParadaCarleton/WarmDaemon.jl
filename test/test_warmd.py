@@ -1670,6 +1670,7 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
     """A box without user systemd runs one shell loop over `warmd daemon NAME`; a second install replaces it."""
     code, repo, env = install_fixture(tmp_path, systemd="offline")
     starts, lock = tmp_path / "starts", Path(env["HOME"]) / ".local" / "state" / "warmd" / "toy" / "loop.lock"
+    log = lock.with_name("loop.log")
     julia = Path(env["HOME"]) / ".juliaup" / "bin" / "julia"
     julia.parent.mkdir(parents=True)
     julia.write_text("#!/bin/sh\nexit 0\n")
@@ -1683,11 +1684,14 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
                 if starts.is_file() and len(starts.read_text().splitlines()) == count:
                     break
                 time.sleep(0.1)
+            if count == 1:
+                log.write_text("a line from the first loop\n")
+        assert log.read_text() == "a line from the first loop\n"
         lines = [line.split() for line in starts.read_text().splitlines()]
         assert [line[:2] + line[3:] for line in lines] == [["daemon", "toy", "1"]] * 2, lines
         assert not running(int(lines[0][2])) and running(int(lines[1][2]))
         # The box runs the loop's script when it boots. A copy beside a live loop exits and leaves the loop's log.
-        script, log = lock.with_name("loop.sh"), lock.with_name("loop.log")
+        script = lock.with_name("loop.sh")
         boot_env = {**env, "PATH": "/usr/bin:/bin"}
         log.write_text("a line of the live loop\n")
         assert subprocess.run([str(script)], env=boot_env, timeout=30, check=False).returncode == 1
@@ -1705,6 +1709,16 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
     finally:
         for pid in subprocess.run(["pgrep", "-f", str(lock)], capture_output=True, text=True).stdout.split():
             os.killpg(int(pid), signal.SIGKILL)
+
+
+def test_install_without_systemd_fails_when_it_cannot_open_the_loop_log(tmp_path: Path) -> None:
+    """Report log errors before starting a detached loop."""
+    code, repo, env = install_fixture(tmp_path, systemd="offline")
+    state = Path(env["HOME"]) / ".local/state/warmd/toy"
+    (state / "loop.log").mkdir(parents=True)
+    done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=False, env=env,
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode != 0 and str(state / "loop.log") in done.stderr
 
 
 @pytest.mark.parametrize(("daemon", "thread_counts"), [("toy", ()), ("toy-side", ("3", "4"))])
