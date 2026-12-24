@@ -650,13 +650,13 @@ end
     const peer_started = Threads.Atomic{Bool}(false)
     const saw_failure = Threads.Atomic{Bool}(false)
     const pending_started = Threads.Atomic{Bool}(false)
-    """Interrupt this worker once a peer is holding another item."""
+    \"\"\"Interrupt this worker once a peer is holding another item.\"\"\"
     function interrupt()::Union{}
         put!(failed_worker, current_task())
         timedwait(() -> peer_started[], 30) === :ok || error("no peer started")
         throw(InterruptException())
     end
-    """Wait for the interrupted worker to finish publishing the failure."""
+    \"\"\"Wait for the interrupted worker to finish publishing the failure.\"\"\"
     function hold()::Bool
         timedwait(() -> isready(failed_worker), 30) === :ok || return false
         worker = fetch(failed_worker)
