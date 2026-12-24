@@ -274,8 +274,7 @@ end
             """)
         with(() -> fetch(Threads.@spawn Base.include(script_module, script)), W.SCRIPT_RUN => script_run)
         Base.include(script_module, late)  # outside the scope
-        @test script_run.includes.value ==
-            Dict((script_module, Symbol(script)) => true, (script_module, Symbol(stand_in)) => true, (package, Symbol(patch)) => true)
+        @test [(noted.path, noted.by_run) for noted in script_run.includes.value] == [(Symbol(file), true) for file in (script, stand_in, patch)]
     end
     @test [called(name, 1) for name in (:caller, :evaluated, :patched, :twice, :deleted)] == ["run", "run", "run", "second", "package"]
     @test Base.invokelatest(() -> package.Point(1)()) === :run
@@ -292,32 +291,36 @@ end
     @test Base.invokelatest(() -> script_module.own(1; scale = 3)) == 3 && Base.invokelatest(() -> script_module.Mine()(4)) == 4
 end
 
-@testset "a package that a run loads keeps its own methods, whichever way it includes their files" begin
-    source = String(only(methods(W.in_run)).file)
-    @test W.own_source(W, source) && !W.own_source(W, @__FILE__) && !W.own_source(Main, source)
-    @test isempty(W.lent_methods(W.ScriptRun(Module(), UInt(0), Base.Lockable(Dict((Main, Symbol(source)) => true)))))
+@testset "a package keeps the methods that it evaluates during a run, also from files that the script includes too" begin
     folder, script_run = mktempdir(), W.ScriptRun(Module())
-    package, script = joinpath(folder, "Late"), joinpath(folder, "script.jl")
-    mkpath(joinpath(package, "src"))
-    write(joinpath(package, "Project.toml"), "name = \"Late\"\nuuid = \"5e3f6f0a-2f7d-4a52-9a2a-0d8f3b1c9e11\"\n")
-    names = (:started, :spawned, :called_back, :on_call, :shared)
-    foreach(name -> write(joinpath(package, "$name.jl"), "$name() = :package\n"), names)
-    write(joinpath(package, "src", "Late.jl"), """
-        module Late
-        beside(name) = include(joinpath(dirname(@__DIR__), name))
-        function __init__()
-            beside("started.jl")
-            wait(Threads.@spawn beside("spawned.jl"))
-            push!(Base.package_callbacks, _ -> beside("called_back.jl"))
-        end
-        end
-        """)
-    # The script includes `shared.jl` into its own module and into a third one too.
+    # `Late` comes from its image and `Raw` from its source files. `beside` includes a file outside `src`.
+    late_files = (:baked, :started, :spawned, :called_back, :on_call, :elsewhere, :then_script, :after_script)
+    for (package, id, head, names, body) in (
+            ("Late", "5e3f6f0a-2f7d-4a52-9a2a-0d8f3b1c9e11", "", late_files, """
+                include("../baked.jl")
+                beside(name) = include(joinpath(dirname(@__DIR__), "\$name.jl"))
+                function __init__()
+                    beside("started")
+                    wait(Threads.@spawn beside("spawned"))
+                    push!(Base.package_callbacks, _ -> beside("called_back"))
+                end
+                """),
+            ("Raw", "5e3f6f0a-2f7d-4a52-9a2a-0d8f3b1c9e12", "__precompile__(false)", (:raw,), "include(\"../raw.jl\")"))
+        mkpath(joinpath(folder, package, "src"))
+        write(joinpath(folder, package, "Project.toml"), "name = \"$package\"\nuuid = \"$id\"\n")
+        write(joinpath(folder, package, "src", "$package.jl"), "$head\nmodule $package\n$body\nend\n")
+        foreach(name -> write(joinpath(folder, package, "$name.jl"), "$name() = :package\n"), names)
+    end
+    script = joinpath(folder, "script.jl")
     write(script, """
-        using Late
-        foreach(Late.beside, ("on_call.jl", "shared.jl"))
-        include("Late/shared.jl")
-        Base.include(Third, "Late/shared.jl")
+        include("Late/baked.jl")
+        using Late, Raw
+        foreach(Late.beside, ("on_call", "elsewhere", "then_script"))
+        foreach(name -> include("Late/\$name.jl"), ("started", "elsewhere"))
+        include("Raw/raw.jl")
+        Base.include(Third, "Late/elsewhere.jl")
+        foreach(name -> Base.include(Late, "Late/\$name.jl"), ("then_script", "after_script"))
+        Late.beside("after_script")
         """)
     third = Module(:Third)
     Core.eval(script_run.script_module, :(const Third = $third))
@@ -331,11 +334,14 @@ end
         copy!(Base.package_callbacks, callbacks)
         pop!(LOAD_PATH)
     end
-    @test W.run_files(script_run) == Set(Symbol.([script, joinpath(package, "shared.jl")]))
+    latest(owner, name) = Base.invokelatest(getglobal, owner, name)
+    late, raw = latest.(Ref(script_run.script_module), (:Late, :Raw))
+    @test sort([(nameof(method.module), method.name) for method in W.lent_methods(script_run)]) ==
+        [(:Late, :after_script), (:Late, :then_script), (:Third, :elsewhere)]
     Base.invokelatest(W.delete_lent_methods!, script_run)
-    late = Base.invokelatest(getglobal, script_run.script_module, :Late)
-    @test all(name -> Base.invokelatest(Base.invokelatest(getglobal, late, name)) === :package, names)
-    @test isempty(methods(Base.invokelatest(getglobal, third, :shared)))
+    @test all(name -> Base.invokelatest(latest(late, name)) === :package, late_files)
+    @test Base.invokelatest(latest(raw, :raw)) === :package
+    @test isempty(methods(latest(third, :elsewhere)))
 end
 
 @testset "a run's method goes also when a newer method hides it" begin
