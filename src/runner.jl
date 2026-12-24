@@ -167,11 +167,12 @@ function build_item!(mod::Module, item::Item)::Nothing
     for setup in item.setups
         Core.eval(mod, Expr(:using, Expr(:., :Main, setup)))
     end
-    body, imported = Any[], imported_names(item.body.args)
+    body, imported, line = Any[], imported_names(item.body.args), LineNumberNode(1, Symbol(item.file))
     for statement in item.body.args
+        statement isa LineNumberNode && (line = statement)
         # Hoisted code (modules, imports, method extensions) runs here at build time, so it keeps its docstrings.
         if hoistable(statement, imported)
-            Core.eval(mod, statement)
+            Core.eval(mod, Expr(:toplevel, line, statement))  # with its line, so that the stack names the item's file
         elseif Meta.isexpr(statement, :const)
             push!(body, without_docstrings(statement.args[1]))
         else

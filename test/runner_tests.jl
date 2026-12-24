@@ -156,7 +156,7 @@ end
     Base.include_string(outside, "load_hook() = Base.include(@__MODULE__, $(repr(hook)))", joinpath(dir, "outside.jl"))
     Core.eval(Main, :(const load_hook = $(Base.invokelatest(getglobal, outside, :load_hook))))
     source = "@testsetup module Includes\ninclude($(repr(setup)))\nend\n" *
-             "@testitem \"includes\" setup = [Includes] begin\n    include($(repr(direct)))\n    f() = include($(repr(called)))\n    f()\n" *
+             "@testitem \"includes\" setup = [Includes] tags = [:alone] begin\n    include($(repr(direct)))\n    f() = include($(repr(called)))\n    f()\n" *
              "    fetch(Threads.@spawn include($(repr(spawned))))\n    @test Main.load_hook() == 1\nend\n"
     suite_run = W.ScriptRun(Module(:Suite))
     code, printed = Base.ScopedValues.with(() -> run_gated(dir, source), W.SCRIPT_RUN => suite_run)

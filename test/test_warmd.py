@@ -1933,6 +1933,8 @@ LIVE_FILES = {
     "failed_cleanup.jl": 'using Toy\nToy.norm1(::Toy.Point) = -2\nARGS = nothing\n',
     "own_method.jl": 'using Toy\nprintln("OWN ", Toy.norm1(Toy.Point(3)), " ", hasmethod(Toy.Point(3), Tuple{}))\n',
     "shared_file.jl": 'Core.eval(Main, :(BEFORE_RESTART = 1))\ninclude("Toy/src/Toy.jl")\nprintln("SHARED ", Toy.norm1(Toy.Point(-3)))\n',
+    "text.jl": ('using Toy\nCore.eval(Main, :(BEFORE_RESTART = 1))\nBase.include_string(Toy, "norm1(::Point) = -1")\n'
+                'println("TEXT ", Toy.norm1(Toy.Point(3)))\n'),
     "restarted.jl": 'println("RESTARTED ", !isdefined(Main, :BEFORE_RESTART))\n',
 }
 
@@ -2039,10 +2041,11 @@ def test_a_scripts_stand_in_for_a_package_method_ends_with_its_run(live: tuple[P
 
 
 @JULIA_TESTS
-def test_the_daemon_restarts_after_a_script_includes_a_packages_file(live: tuple[Path, Path]) -> None:
-    """The methods of a file that a script and a package both include can be either's, so the next request starts cold."""
-    shared, after = live_client(live, "run", "shared_file.jl"), live_client(live, "run", "restarted.jl")
-    assert shared.returncode == 0 and "SHARED 3" in shared.stdout, shared.stdout + shared.stderr
+@pytest.mark.parametrize(("script", "printed"), [("shared_file.jl", "SHARED 3"), ("text.jl", "TEXT -1")])
+def test_the_daemon_restarts_when_it_cannot_tell_a_scripts_methods(live: tuple[Path, Path], script: str, printed: str) -> None:
+    """A package can include the script's file too, or evaluate text itself, so the next request starts cold."""
+    unclear, after = live_client(live, "run", script), live_client(live, "run", "restarted.jl")
+    assert unclear.returncode == 0 and printed in unclear.stdout, unclear.stdout + unclear.stderr
     assert after.returncode == 0 and "RESTARTED true" in after.stdout, after.stdout + after.stderr
 
 

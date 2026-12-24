@@ -237,6 +237,7 @@ end
         patched(x) = "package"
         deleted(x) = "package"
         twice(x) = "package"
+        from_text(x) = "package"
         struct Point; a::Int; end
         struct Box{T}; a::T; end
     end))
@@ -264,6 +265,9 @@ end
             Lender.twice(x) = "second"
             Lender.deleted(x) = "run"
             Base.delete_method(which(Lender.deleted, (Int,)))
+            scratch = Module(:Scratch)
+            Core.eval(scratch, :(const Lender = $Lender))
+            Base.include_string(scratch, "Lender.from_text(x) = \\\"run\\\"")
             Lender.Point(text::String) = Lender.Point(length(text))
             Lender.Box{T}(::Nothing) where {T} = Lender.Box{T}(zero(T))
             Core.kwcall(::NamedTuple{(:warmd_probe,)}) = :raw_keyword
@@ -276,13 +280,13 @@ end
         Base.include(script_module, late)  # outside the scope
         @test script_run.files.value == Set(Symbol.([script, stand_in, patch]))
     end
-    @test [called(name, 1) for name in (:caller, :evaluated, :patched, :twice, :deleted)] == ["run", "run", "run", "second", "package"]
+    @test [called(name, 1) for name in (:caller, :evaluated, :patched, :from_text, :twice, :deleted)] == ["run", "run", "run", "run", "second", "package"]
     @test Base.invokelatest(() -> package.Point(1)()) === :run
     @test Base.invokelatest(Core.kwcall, (warmd_probe = true,)) === :raw_keyword
     @test called(:keyword, 1) == -5 && called(:keyword, 1; scale = 2) == -2 && called(:Point, "abc").a == 3
-    @test isempty(W.lent_methods(W.ScriptRun(script_module, Base.get_world_counter(), script_run.files)))
+    @test all(isempty, W.given_methods(W.ScriptRun(script_module, Base.get_world_counter(), script_run.files)))
     @test Base.invokelatest(W.delete_lent_methods!, script_run) === nothing
-    @test all(called(name, 1) == "package" for name in (:caller, :evaluated, :patched, :twice, :deleted))
+    @test all(called(name, 1) == "package" for name in (:caller, :evaluated, :patched, :from_text, :twice, :deleted))
     @test called(:keyword, 1) == 1 && called(:keyword, 1; scale = 2) == 2
     @test_throws MethodError called(:Point, "abc")
     @test_throws MethodError Base.invokelatest(() -> package.Point(1)())
@@ -307,7 +311,10 @@ end
                     push!(Base.package_callbacks, _ -> beside("called_back"))
                 end
                 """),
-            (:Raw, "", "__precompile__(false)", "include(\"../raw.jl\")"))
+            (:Raw, "", "__precompile__(false)", """
+                include("../raw.jl")
+                macro stand_in(callee) :(\$(esc(callee))() = :run) end
+                """))
         mkpath(joinpath(folder, "$package", "src"))
         isempty(project) || write(joinpath(folder, "$package", "Project.toml"), project)
         write(joinpath(folder, "$package", "src", "$package.jl"), "$head\nmodule $package\n$body\nend\n")
@@ -326,7 +333,7 @@ end
     callbacks = copy(Base.package_callbacks)
     try
         script_run = finished_run("using Late, Raw\nLate.beside(\"on_call\")\nLate.beside(\"hook\", Third)\n")
-        @test isempty(W.lent_methods(script_run))
+        @test all(isempty, W.given_methods(script_run))
         @test Base.invokelatest(W.delete_lent_methods!, script_run) === nothing
         late = Base.invokelatest(getglobal, script_module, :Late)
         # Between two runs, code includes files into a package, its submodule and a module of no package.
@@ -347,6 +354,17 @@ end
             @test occursin(join(sort(paths), ", "), Base.invokelatest(W.delete_lent_methods!, script_run))
         end
         @test Base.invokelatest(Base.invokelatest(getglobal, third, :on_call)) === :package  # nothing deleted
+        # A run's file evaluates a method into a package; a macro of a package defines one in the run's module.
+        for (code, name) in (("@eval Late started() = :run", :started), ("Raw.@stand_in Late.spawned", :spawned))
+            script_run, replaced = finished_run(code), Base.invokelatest(getglobal, late, name)
+            @test Base.invokelatest(replaced) === :run
+            @test Base.invokelatest(W.delete_lent_methods!, script_run) === nothing
+            @test Base.invokelatest(replaced) === :package
+        end
+        # No file tells who evaluated a text into a package.
+        script_run = finished_run("Base.include_string(Late, \"baked() = :text\")")
+        @test only(W.given_methods(script_run).unknown).name === :baked
+        @test occursin("the script or a package defined baked()", Base.invokelatest(W.delete_lent_methods!, script_run))
     finally
         copy!(Base.package_callbacks, callbacks)
         pop!(LOAD_PATH)
@@ -357,7 +375,9 @@ end
     package = Core.eval(Main, :(module Hiding; hidden() = "package"; end))
     script_run = W.ScriptRun(Module())
     Core.eval(script_run.script_module, :($package.hidden() = "run"))
-    Core.eval(package, :(hidden() = "newer"))
+    other = joinpath(mktempdir(), "other.jl")
+    write(other, "hidden() = \"newer\"\n")
+    Base.include(package, other)  # outside the run
     newer = which(package.hidden, ())
     Base.invokelatest(W.delete_lent_methods!, script_run)
     @test Base.invokelatest(package.hidden) == "newer"

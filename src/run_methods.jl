@@ -83,18 +83,24 @@ end
 in_image(method::Method)::Bool = ccall(:jl_object_in_image, UInt8, (Any,), method) != 0
 
 """
-The methods that `script_run` gave to functions and types of other modules. Their code stands in the run's module or a
-submodule, or in one of its files (`@eval Package f() = 1`, `Base.include(Package, file)`).
+The methods that came during `script_run` for functions and types outside it: `lent` by the run, and `unknown`, whose giver
+warmd cannot tell. A lent method stands in the run's module, in one of its files (`@eval Package f() = 1`,
+`Base.include(Package, file)`) or in a module of no package. An unknown one can come from text that the run evaluated into a
+package (`include_string`), or from the package.
 """
-function lent_methods(script_run::ScriptRun)::Vector{Method}
-    script_module, files, lent = script_run.script_module, @lock(script_run.files, copy(script_run.files[])), Method[]
+function given_methods(script_run::ScriptRun)::@NamedTuple{lent::Vector{Method}, unknown::Vector{Method}}
+    script_module, lent, unknown = script_run.script_module, Method[], Method[]
+    files, others = @lock(script_run.files, copy(script_run.files[])), @lock(OTHER_FILES, copy(OTHER_FILES[]))
     Base.visit(Core.methodtable) do method
-        method.primary_world > script_run.world || return
-        from_run = in_run(method.module, script_module) || method.file in files
-        from_run && !callee_in_run(method.sig, script_module) && push!(lent, method)
+        method.primary_world > script_run.world && !callee_in_run(method.sig, script_module) || return
+        if in_run(method.module, script_module) || method.file in files
+            push!(lent, method)
+        elseif !(method.file in others || in_image(method))
+            push!(Base.moduleroot(method.module) === Main ? lent : unknown, method)
+        end
         return
     end
-    return lent
+    return (; lent, unknown)
 end
 
 """The files that both `script_run` and other code include. A method of such a file can be either's."""
@@ -109,15 +115,17 @@ function shared_files(script_run::ScriptRun)::Set{Symbol}
 end
 
 """
-Delete the methods that `script_run` gave to other modules (`lent_methods`), also those that a newer method hides. Julia
+Delete the methods that `script_run` gave to other modules (`given_methods`), also those that a newer method hides. Julia
 then calls the methods they replaced again, so a script's stand-in for a package's function ends with its run.
-If the run and other code share a file, delete nothing and return the reason to restart the daemon.
+If warmd cannot tell the run's methods from those of other code, delete nothing and return the reason to restart the daemon.
 Call it in the latest world (`Base.invokelatest`): the methods are newer than the request.
 """
 function delete_lent_methods!(script_run::ScriptRun)::Union{Nothing, String}
     shared = shared_files(script_run)
     isempty(shared) || return "a script and other code both include $(join(sort!(collect(shared)), ", ")), so its methods can be either's"
-    for method in lent_methods(script_run)
+    (; lent, unknown) = given_methods(script_run)
+    isempty(unknown) || return "the script or a package defined $(first(unknown)), and warmd cannot tell which"
+    for method in lent
         try
             Base.delete_method(method)
         catch problem
