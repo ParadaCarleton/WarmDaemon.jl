@@ -237,16 +237,12 @@ julia --project=/path/to/tree/package/test -t auto --trace-compile=trace.jl \
   -e 'import WarmDaemon; exit(WarmDaemon.run_tree(ARGS[1]) ? 0 : 1)' -- /path/to/tree
 ```
 
-## Item order and `:serial` items
+## Item order
 
 Within each lane, workers prefer items without a recorded duration, then the longest eligible items.
 The daemon keeps timing history in `durations.toml` beside its status file.
 `install.sh` seeds the file from the installing machine when the destination box has no copy.
 
-Tag items that derive AD rules with `tags = [:serial]`.
-Those items contend for one global lock.
-At most two `:serial` items run at once across the CPU and GPU lanes.
-CPU workers can take untagged items while both slots are occupied.
 After shared items finish, run `:alone` items one at a time.
 
 ## Tests

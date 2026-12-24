@@ -590,41 +590,6 @@ end
     end
 end
 
-@testset "the runner runs at most two :serial items at once and keeps the other threads busy" begin
-    setup = """
-    @testsetup module Serial
-    const entered = Threads.Atomic{Int}(0)
-    const active = Threads.Atomic{Int}(0)
-    const peak = Threads.Atomic{Int}(0)
-    const plain_ran_during_serial = Threads.Atomic{Bool}(false)
-    \"\"\"Keep the first serial items active until their peers arrive.\"\"\"
-    function hold()::Bool
-        now = Threads.atomic_add!(active, 1) + 1
-        Threads.atomic_max!(peak, now)
-        ordinal = Threads.atomic_add!(entered, 1) + 1
-        try
-            ordinal > 2 && return true
-            timedwait(() -> entered[] >= 2, 10) === :ok || return false
-            Threads.nthreads() == 2 && return true
-            return timedwait(() -> plain_ran_during_serial[], 10) === :ok
-        finally
-            Threads.atomic_sub!(active, 1)
-        end
-    end
-    end
-    """
-    serial = join("@testitem \"serial $index\" setup = [Serial] tags = [:serial] begin\n    @test Serial.hold()\nend\n" for index in 1:4)
-    # A plain item waits until a serial item is active, so the result does not depend on which thread starts first. The two first
-    # dispatches are serial items, so a waiting plain item never starves them; on two threads no thread is spare, so plain items do not wait.
-    plain = join("@testitem \"plain $index\" setup = [Serial] begin\n    Threads.nthreads() > 2 && !Serial.plain_ran_during_serial[] && timedwait(() -> Serial.active[] > 0, 10) === :ok && (Serial.plain_ran_during_serial[] = true)\nend\n" for index in 1:4)
-    outcome, _ = run_items(setup * serial * plain)
-    @test outcome.passed
-    @test Base.invokelatest(() -> Main.Serial.peak[]) == W.SERIAL_ITEMS_AT_ONCE
-    if Threads.nthreads() > 2
-        @test Base.invokelatest(() -> Main.Serial.plain_ran_during_serial[])
-    end
-end
-
 @testset "an interrupt in an alone item saves completed durations" begin
     path = joinpath(mktempdir(), "durations.toml")
     old = W.TestOrder.PATH[]
@@ -647,31 +612,27 @@ end
     end
 end
 
-@testset "an interrupted worker closes serial admissions before freeing its slot" begin
-    source = """
-    @testsetup module InterruptedAdmission
+@testset "no worker takes an item after another worker's interrupt" begin
+    setup = """
+    @testsetup module Interrupted
     const interrupted = Threads.Atomic{Bool}(false)
     const pending_started = Threads.Atomic{Bool}(false)
     end
-    @testitem "holds the GPU lane during an interrupt" setup = [InterruptedAdmission] begin
-        using LinearAlgebra: LinearAlgebra
-        timedwait(() -> InterruptedAdmission.interrupted[], 10)
-        sleep(0.25)
-    end
-    @testitem "interrupts while serial" setup = [InterruptedAdmission] tags = [:serial] begin
-        InterruptedAdmission.interrupted[] = true
+    @testitem "interrupts" setup = [Interrupted] begin
+        Interrupted.interrupted[] = true
         throw(InterruptException())
     end
-    @testitem "lets the interrupt close admissions" setup = [InterruptedAdmission] tags = [:serial] begin
-        timedwait(() -> InterruptedAdmission.interrupted[], 10)
-        sleep(0.25)
-    end
-    @testitem "pending after the interrupt" setup = [InterruptedAdmission] tags = [:serial] begin
-        InterruptedAdmission.pending_started[] = true
+    """
+    # The interrupted item and these items fill every worker, so the last item can start only after the interrupt.
+    holding = join("@testitem \"holds worker $index\" setup = [Interrupted] begin\n    timedwait(() -> Interrupted.interrupted[], 10)\n    sleep(1)\nend\n" for index in 2:Threads.nthreads())
+    pending = """
+    @testitem "pending after the interrupt" setup = [Interrupted] begin
+        Interrupted.pending_started[] = true
     end
     """
-    @test_throws TaskFailedException run_items(source; gpu_packages = ["LinearAlgebra"])
-    @test !Base.invokelatest(() -> Main.InterruptedAdmission.pending_started[])
+    @test_throws TaskFailedException run_items(setup * holding * pending)
+    @test Base.invokelatest(() -> Main.Interrupted.interrupted[])
+    @test !Base.invokelatest(() -> Main.Interrupted.pending_started[])
 end
 
 @testset "the runner refuses two items that share a name" begin

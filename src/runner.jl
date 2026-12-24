@@ -21,8 +21,6 @@ end
 const MODULES = Dict{String, Module}()
 """Source hash of each setup module `Main` binds."""
 const SETUP_HASHES = Dict{Symbol, UInt}()
-"""The maximum concurrent items tagged `:serial`."""
-const SERIAL_ITEMS_AT_ONCE = 2
 """Compile share threshold for shared item seconds in the CPU-use window."""
 const COLD_COMPILE_SHARE = 0.1
 """A run is cold only above this many compile seconds: each run compiles milliseconds, a share of short items' seconds."""
@@ -317,50 +315,38 @@ seconds_before(timing::ItemTiming, cutoff::Real)::Float64 = max(0, min(timing.st
 
 """
 Start one worker per available thread and take shared items in priority order.
-Use at most `SERIAL_ITEMS_AT_ONCE` serial slots across the workers.
 Use one worker for a nonempty GPU lane, then let it take shared CPU items.
 Stop assigning work after an interrupt or worker failure.
 Return counters and item seconds through the end of the shared CPU items.
 """
 function run_together!(progress::Progress, lane::AbstractVector{Prepared}, shared::AbstractVector{Prepared})::@NamedTuple{ended::SharedEnd, item_seconds::Float64}
-    dispatcher = SerialGate.Dispatcher(shared, each -> :serial in each.item.tags; limit = SERIAL_ITEMS_AT_ONCE)
-    stopping = Threads.Atomic{Bool}(false)
+    queue, stopping = Channel{Prepared}(length(shared)), Threads.Atomic{Bool}(false)
+    foreach(each -> put!(queue, each), shared)
+    close(queue)
     left, ended = Threads.Atomic{Int}(length(shared)), Ref(shared_end_counters())
     lane_timings = ItemTiming[]
-    """Close admissions before any failed worker releases a slot."""
-    function stop!()::Nothing
-        stopping[] = true
-        SerialGate.close!(dispatcher)
-    end
-    """Run a claimed item and always release its slot."""
+    """Run an item. Stop every worker from taking another when it throws."""
     function run_claimed!(each::Prepared)::ItemTiming
         try
             return run_recorded!(progress, each)
         catch
-            stop!()
+            stopping[] = true
             rethrow()
-        finally
-            SerialGate.finish!(dispatcher, each)
         end
     end
     """Run the GPU lane in order."""
     function run_lane()::Nothing
         for each in lane
-            SerialGate.enter!(dispatcher, each) || return nothing
+            stopping[] && return nothing
             push!(lane_timings, run_claimed!(each))
         end
         return nothing
     end
-    """Run shared items until no more can be taken."""
+    """Run shared items until none is left or a worker stops the run."""
     function take_shared()::Float64
         seconds = 0.0
-        while true
-            each = SerialGate.next!(dispatcher)
-            isnothing(each) && break
-            if stopping[]
-                SerialGate.finish!(dispatcher, each)
-                break
-            end
+        for each in queue
+            stopping[] && break
             timing = run_claimed!(each)
             seconds += timing.stopped - timing.started
             Threads.atomic_sub!(left, 1) == 1 && (ended[] = shared_end_counters())
@@ -372,7 +358,7 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
     try
         foreach(wait, workers)
     catch
-        stop!()
+        stopping[] = true
         for worker in workers
             try
                 wait(worker)

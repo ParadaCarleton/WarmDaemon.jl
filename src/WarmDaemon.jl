@@ -19,7 +19,6 @@ public serve, process_cpu_seconds, run_tree
 
 include("settings.jl")
 include("test_order.jl")
-include("serial_gate.jl")
 include("system.jl")
 include("compile_trace.jl")
 include("governor.jl")
