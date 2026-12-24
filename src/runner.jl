@@ -321,9 +321,9 @@ Stop assigning work after an interrupt or worker failure.
 Return counters and item seconds through the end of the shared CPU items.
 """
 function run_together!(progress::Progress, lane::AbstractVector{Prepared}, shared::AbstractVector{Prepared})::@NamedTuple{ended::SharedEnd, item_seconds::Float64}
-    queue, stopping = Channel{Prepared}(length(shared)), Threads.Atomic{Bool}(false)
-    foreach(each -> put!(queue, each), shared)
-    close(queue)
+    next_shared = Threads.Atomic{Int}(firstindex(shared))
+    last_shared = lastindex(shared)
+    stopping = Threads.Atomic{Bool}(false)
     left, ended = Threads.Atomic{Int}(length(shared)), Ref(shared_end_counters())
     lane_timings = ItemTiming[]
     """Run an item. Stop every worker from taking another when it throws."""
@@ -346,9 +346,10 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
     """Run shared items until none is left or a worker stops the run."""
     function take_shared()::Float64
         seconds = 0.0
-        for each in queue
-            stopping[] && break
-            timing = run_claimed!(each)
+        while !stopping[]
+            index = Threads.atomic_add!(next_shared, 1)
+            (index > last_shared || stopping[]) && break
+            timing = run_claimed!(shared[index])
             seconds += timing.stopped - timing.started
             Threads.atomic_sub!(left, 1) == 1 && (ended[] = shared_end_counters())
         end

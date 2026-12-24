@@ -315,6 +315,36 @@ end
     @test events[(end - 1):end] == ["alone on the CPU", "alone on the GPU"]
 end
 
+@testset "the GPU worker claims shared work after its lane ends" begin
+    cpu_workers = Threads.nthreads() - 1
+    setup = """
+    @testsetup module LaneHandoff
+    const waiting = Threads.Atomic{Int}(0)
+    const complete = Threads.Atomic{Bool}(false)
+    const gpu_worker = Channel{Task}(1)
+    end
+    @testitem "GPU worker hands off" setup = [LaneHandoff] begin
+        using LinearAlgebra: LinearAlgebra
+        @test timedwait(() -> LaneHandoff.waiting[] == $cpu_workers, 30) === :ok
+        put!(LaneHandoff.gpu_worker, current_task())
+    end
+    """
+    holders = join("""
+        @testitem "CPU worker waits for handoff $index" setup = [LaneHandoff] begin
+            Threads.atomic_add!(LaneHandoff.waiting, 1)
+            @test timedwait(() -> LaneHandoff.complete[], 30) === :ok
+        end
+        """ for index in 1:cpu_workers)
+    follower = """
+    @testitem "last CPU item uses the GPU worker" setup = [LaneHandoff] begin
+        @test isready(LaneHandoff.gpu_worker) && fetch(LaneHandoff.gpu_worker) === current_task()
+        LaneHandoff.complete[] = true
+    end
+    """
+    outcome, _ = run_items(setup * holders * follower; gpu_packages = ["LinearAlgebra"])
+    @test outcome.passed
+end
+
 @testset "the CPU-use window ends with the last shared item while the lane runs on" begin
     # The shared item spins for 1 s and the lane item sleeps 8 s; both bound wall time, so load on the box moves neither end.
     source = "@testitem \"sleeps in the lane\" begin\n    using LinearAlgebra: LinearAlgebra\n    sleep(8)\nend\n" *
