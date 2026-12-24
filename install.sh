@@ -176,13 +176,12 @@ else
         wait_free loop.lock
         # setsid makes flock lead the loop's process group, so one kill ends it, its daemon start and the server.
         # The script appends to the log: a second copy must not empty the log of the loop that holds the lock.
-        run "cat > ~/$state/loop.sh" <<LOOP
+        run "cat > ~/$state/loop.sh.new && chmod 755 ~/$state/loop.sh.new && mv -fT ~/$state/loop.sh.new ~/$state/loop.sh" <<LOOP
 #!/bin/sh
 export PATH="$agent_path\${PATH:+:\$PATH}"
 ${side_threads:+export WARMD_THREADS=$side_threads}
 exec setsid nohup flock -n ~/$state/loop.lock sh -c '$loop_command' >> ~/$state/loop.log 2>&1 < /dev/null
 LOOP
-        run "chmod 755 ~/$state/loop.sh"
         run ": >> ~/$state/loop.log && { ~/$state/loop.sh > /dev/null 2>&1 < /dev/null & }"
     fi
 fi

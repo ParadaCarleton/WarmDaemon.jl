@@ -1721,6 +1721,24 @@ def test_install_without_systemd_fails_when_it_cannot_open_the_loop_log(tmp_path
     assert done.returncode != 0 and str(state / "loop.log") in done.stderr
 
 
+def test_install_without_systemd_keeps_the_launcher_after_a_partial_write(tmp_path: Path) -> None:
+    """A failed update leaves the last complete boot launcher in place."""
+    code, repo, env = install_fixture(tmp_path, systemd="offline")
+    script = Path(env["HOME"]) / ".local/state/warmd/toy/loop.sh"
+    script.parent.mkdir(parents=True)
+    previous = "#!/bin/sh\nexit 0\n"
+    script.write_text(previous)
+    script.chmod(0o755)
+    cat = tmp_path / "bin" / "cat"
+    cat.write_text('#!/bin/sh\ncase "$(readlink /proc/$$/fd/1)" in\n'
+                   '  */loop.sh*) printf "partial launcher\\n"; exit 29 ;;\n'
+                   'esac\nexec /bin/cat "$@"\n')
+    cat.chmod(0o755)
+    done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=False, env=env,
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 29 and script.read_text() == previous
+
+
 @pytest.mark.parametrize(("daemon", "thread_counts"), [("toy", ()), ("toy-side", ("3", "4"))])
 def test_install_without_systemd_ends_a_loop_that_lost_its_flock(tmp_path: Path, daemon: str, thread_counts: tuple[str, ...]) -> None:
     """Regression: an orphaned restart loop kept the old daemon, and install reported success."""
