@@ -1670,7 +1670,12 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
     """A box without user systemd runs one shell loop over `warmd daemon NAME`; a second install replaces it."""
     code, repo, env = install_fixture(tmp_path, systemd="offline")
     starts, lock = tmp_path / "starts", Path(env["HOME"]) / ".local" / "state" / "warmd" / "toy" / "loop.lock"
-    (code / "bin" / "warmd").write_text(f'#!/bin/sh\necho "$1 $2 $$ $WARMD_SUPERVISED" >> {starts}\nexec sleep 600\n')
+    julia = Path(env["HOME"]) / ".juliaup" / "bin" / "julia"
+    julia.parent.mkdir(parents=True)
+    julia.write_text("#!/bin/sh\nexit 0\n")
+    julia.chmod(0o755)
+    (code / "bin" / "warmd").write_text(f'#!/bin/sh\n[ "$(command -v julia)" = "{julia}" ] || exit 2\n'
+                                       f'echo "$1 $2 $$ $WARMD_SUPERVISED" >> "{starts}"\nexec sleep 600\n')
     try:
         for count in (1, 2):
             subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
@@ -1683,13 +1688,14 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
         assert not running(int(lines[0][2])) and running(int(lines[1][2]))
         # The box runs the loop's script when it boots. A copy beside a live loop exits and leaves the loop's log.
         script, log = lock.with_name("loop.sh"), lock.with_name("loop.log")
+        boot_env = {**env, "PATH": "/usr/bin:/bin"}
         log.write_text("a line of the live loop\n")
-        assert subprocess.run(["sh", str(script)], env=env, timeout=30, check=False).returncode == 1
+        assert subprocess.run([str(script)], env=boot_env, timeout=30, check=False).returncode == 1
         assert log.read_text() == "a line of the live loop\n" and len(starts.read_text().splitlines()) == 2
         (loop,) = subprocess.run(["pgrep", "-f", f"^flock -n {re.escape(str(lock))} "], capture_output=True, text=True, check=True).stdout.split()
         os.killpg(int(loop), signal.SIGKILL)
         subprocess.run(["flock", "-w", "5", str(lock), "true"], check=True, timeout=10)
-        subprocess.run(["sh", "-c", f'sh "{script}" > /dev/null 2>&1 < /dev/null &'], check=True, env=env)
+        subprocess.run(["sh", "-c", f'"{script}" > /dev/null 2>&1 < /dev/null &'], check=True, env=boot_env)
         for _ in range(50):
             if len(starts.read_text().splitlines()) == 3:
                 break
