@@ -58,29 +58,41 @@ end
 """Return a snapshot of the paths recorded for this request."""
 run_paths(files::RunFiles)::Set{Symbol} = Base.@lock files.lock copy(files.paths)
 
-"""
-The methods newer than world age `world` that a run gave to functions and types of other modules, newest first. Their code
-stands in `script_module` or a submodule, or in one of `files` (`@eval Package f() = 1`).
-"""
-function lent_methods(script_module::Module, files::AbstractSet{Symbol}, world::UInt)::Vector{Method}
-    lent = Method[]
-    Base.visit(Core.methodtable) do method
-        method.primary_world > world && (in_run(method.module, script_module) || method.file in files) &&
-            !callee_in_run(method.sig, script_module) && push!(lent, method)
-    end
-    return sort!(lent; by = method -> method.primary_world, rev = true)
+"""Collect enabled methods defined by a run for functions or types of other modules."""
+struct LentMethods{Paths<:AbstractSet{Symbol}}
+    script_module::Module
+    files::Paths
+    world::UInt
+    methods::Vector{Method}
 end
 
 """
-Delete the methods a run gave to other modules (`lent_methods`). Julia then calls the methods they replaced again, so a
-script's stand-in for a package's function ends with its run. A method the run itself replaced or deleted is no longer
-the one its signature finds; the newest-first order brings the replaced ones back, and deletes them in turn.
-Call it in the latest world (`Base.invokelatest`): the methods are newer than the request.
+Visit the table entries so a newer definition cannot hide an enabled method.
+Julia sets a finite `max_world` when it disables an entry.
+"""
+function Base.visit(lent::LentMethods, entry::Core.TypeMapEntry)::Nothing
+    while true
+        if (@atomic :monotonic entry.max_world) == typemax(UInt)
+            method = entry.func::Method
+            if method.primary_world > lent.world &&
+                (in_run(method.module, lent.script_module) || method.file in lent.files) &&
+                !callee_in_run(method.sig, lent.script_module)
+                push!(lent.methods, method)
+            end
+        end
+        next = @atomic :monotonic entry.next
+        next === nothing && return nothing
+        entry = next::Core.TypeMapEntry
+    end
+end
+
+"""
+Delete enabled methods a run gave to other modules, including methods hidden by newer definitions.
+Collect the methods before deletion because deleting a method changes the table.
 """
 function delete_lent_methods!(script_module::Module, files::AbstractSet{Symbol}, world::UInt)::Nothing
-    for method in lent_methods(script_module, files, world)
-        found = Base._which(method.sig; raise = false)
-        !isnothing(found) && found.method === method && Base.delete_method(method)
-    end
+    lent = LentMethods(script_module, files, world, Method[])
+    Base.visit(lent, Core.methodtable)
+    foreach(Base.delete_method, lent.methods)
     return nothing
 end

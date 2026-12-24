@@ -311,6 +311,26 @@ end
     @test Base.invokelatest(() -> length(package.Token())) == 7
 end
 
+@testset "cleanup deletes shadowed run methods and skips disabled methods" begin
+    package = Core.eval(Main, :(module ShadowedLender
+        value() = :package
+        gone() = :package
+    end))
+    script_module = Module()
+    world = Base.get_world_counter()
+    Core.eval(script_module, :(import Main.ShadowedLender))
+    Core.eval(script_module, :(ShadowedLender.value() = :run))
+    Core.eval(script_module, :(ShadowedLender.gone() = :run))
+    Base.delete_method(which(package.gone, ()))
+    Core.eval(package, :(value() = :replacement))
+    replacement = which(package.value, ())
+    Base.invokelatest(W.delete_lent_methods!, script_module, Set{Symbol}(), world)
+    @test Base.invokelatest(package.value) === :replacement
+    @test Base.invokelatest(package.gone) === :package
+    Base.delete_method(replacement)
+    @test Base.invokelatest(package.value) === :package
+end
+
 @testset "a run's leftover child processes end with the run" begin
     before = W.child_pids()
     polite = run(`sleep 60`; wait = false)
