@@ -331,7 +331,8 @@ function serve_request(request::Request, script_module::Module)::Int
     saved, program, failed_before = copy(ENV), Base.PROGRAM_FILE, extension_problems()
     active_project = Base.ACTIVE_PROJECT[]
     children_before, ended, kept = child_pids(), 0, KeptGlobal[]
-    files, world = run_files(script_module), Base.get_world_counter()
+    files = request.kind === :run || SETTINGS[].suite isa ScriptSuite ? run_files(script_module) : nothing
+    world = Base.get_world_counter()
     code = try
         merge!(ENV, request.environment)
         set_arguments!(script_module, request.args)
@@ -352,7 +353,9 @@ function serve_request(request::Request, script_module::Module)::Int
             foreach(key -> delete!(ENV, key), setdiff(keys(ENV), keys(saved)))
             merge!(ENV, saved)
             Base.ACTIVE_PROJECT[] == active_project || Base.set_active_project(active_project)
-            Base.invokelatest(delete_lent_methods!, script_module, run_paths(files), world)
+            if files !== nothing && Base.get_world_counter() > world
+                Base.invokelatest(delete_lent_methods!, script_module, run_paths(files), world)
+            end
             bindings = Base.invokelatest(clear_globals!, script_module)
             release_memory()
             kept = Base.invokelatest(large_globals, bindings, KEPT_GLOBAL_BYTES)

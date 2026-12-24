@@ -49,8 +49,11 @@ function note_run_include(into::Module, path::AbstractString)::Nothing
     return nothing
 end
 
-"""Return `run()` with request file recording active in this scope and its child tasks."""
-with_run_files(run::Run, files::RunFiles) where {Run} = Base.ScopedValues.with(run, RUN_FILES => files)
+"""Return `run()`. When `files` is set, record includes in this scope and its child tasks."""
+function with_run_files(run::Run, files::Union{Nothing, RunFiles}) where {Run}
+    files === nothing && return run()
+    return Base.ScopedValues.with(run, RUN_FILES => files)
+end
 
 """Return a snapshot of the paths recorded for this request."""
 run_paths(files::RunFiles)::Set{Symbol} = Base.@lock files.lock copy(files.paths)

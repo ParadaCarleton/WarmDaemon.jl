@@ -2046,7 +2046,9 @@ def test_a_live_script_suite_without_preload_runs_warm_twice(tmp_path: Path) -> 
     files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/") and not name.endswith("_tests.jl")},
              "Toy/test/Project.toml": LIVE_FILES["Toy/test/Project.toml"].replace("\n\n[sources]\n", '\nExtra = "0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a10"\n\n[sources]\nExtra = {path = "../../Extra"}\n'),
              "Extra/Project.toml": extra, "Extra/src/Extra.jl": "module Extra\nthree() = 3\nend\n",
-             "Toy/test/runtests.jl": 'using Test, Toy, Extra\n@testset "norm" begin\n    @test Toy.norm1(Toy.Point(-2)) == 2\n    @test Extra.three() == 3\nend\n'}
+             "Toy/test/runtests.jl": ('using Test, Toy, Extra\n@testset "norm" begin\n'
+                                      '    @test Toy.norm1(Toy.Point(-2)) == 2\n    @test Extra.three() == 3\nend\n'
+                                      'Toy.norm1(::Toy.Point) = -1\n')}
     config = CONFIG.replace('mode = "testitems"\ndir = "test"\n', 'mode = "script"\nentry = "test/runtests.jl"\n')
     with own_daemon(repo, files, config) as state:
         runs = [live_client((state, repo), "test") for _ in range(2)]
@@ -2752,6 +2754,7 @@ def test_a_live_daemon_governs_its_collector_within_the_trees_limits(tmp_path: P
               + LIVE_CONFIG)
     item = ('@testitem "a suite is governed too" begin\n'
             '    @test timedwait(() -> Base.JLOptions().heap_target_increment == 3, 30) === :ok\n'
+            '    @test Main.WarmDaemon.RUN_FILES[] === nothing\n'
             'end\n')
     files["Toy/test/step_tests.jl"] = item
     with own_daemon(repo, files, config) as state:
