@@ -1711,6 +1711,25 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
             os.killpg(int(pid), signal.SIGKILL)
 
 
+def test_install_keeps_the_log_of_a_loop_that_the_boot_starts_meanwhile(tmp_path: Path) -> None:
+    """Regression: install emptied the log of a loop that took the lock between its lock check and its own start."""
+    code, repo, env = install_fixture(tmp_path, systemd="offline")
+    state = Path(env["HOME"]) / ".local/state/warmd/toy"
+    lock, log = state / "loop.lock", state / "loop.log"
+    # The boot's loop starts right after install writes its script.
+    stub = Path(env["PATH"].split(":")[0]) / "mv"
+    stub.write_text(f'#!/bin/sh\n{shutil.which("mv")} "$@" || exit\ncase "$*" in *loop.sh)\n'
+                    f'    setsid flock -n {lock} sh -c "echo a boot diagnostic > {log}; exec sleep 600" > /dev/null 2>&1 < /dev/null &\n'
+                    f'    until [ -s {log} ]; do sleep 0.05; done;;\nesac\n')
+    stub.chmod(0o755)
+    try:
+        subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+        assert log.read_text() == "a boot diagnostic\n"
+    finally:
+        for pid in subprocess.run(["pgrep", "-f", str(lock)], capture_output=True, text=True).stdout.split():
+            os.killpg(int(pid), signal.SIGKILL)
+
+
 def test_install_without_systemd_fails_when_it_cannot_open_the_loop_log(tmp_path: Path) -> None:
     """Report log errors before starting a detached loop."""
     code, repo, env = install_fixture(tmp_path, systemd="offline")

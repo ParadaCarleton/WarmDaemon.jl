@@ -182,7 +182,9 @@ export PATH="$agent_path\${PATH:+:\$PATH}"
 ${side_threads:+export WARMD_THREADS=$side_threads}
 exec setsid --wait nohup flock -n ~/$state/loop.lock sh -c '$loop_command' >> ~/$state/loop.log 2>&1 < /dev/null
 LOOP
-        # Each install starts a new log, and fails here if the log does not open.
-        run ": > ~/$state/loop.log && { ~/$state/loop.sh > /dev/null 2>&1 < /dev/null & }"
+        # Each install starts a new log, and fails here if the log does not open. A loop that the boot started meanwhile holds
+        # the lock (exit 75) and keeps its log.
+        run "flock -n -E 75 ~/$state/loop.lock sh -c ': > ~/$state/loop.log' || [ \$? = 75 ]"
+        run "~/$state/loop.sh > /dev/null 2>&1 < /dev/null &"
     fi
 fi
