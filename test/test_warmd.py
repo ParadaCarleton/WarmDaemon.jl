@@ -1694,7 +1694,7 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
         script = lock.with_name("loop.sh")
         boot_env = {**env, "PATH": "/usr/bin:/bin"}
         log.write_text("a line of the live loop\n")
-        assert subprocess.run([str(script)], env=boot_env, timeout=30, check=False).returncode == 1
+        assert subprocess.run([str(script)], env=boot_env, start_new_session=True, timeout=30, check=False).returncode == 1
         assert log.read_text() == "a line of the live loop\n" and len(starts.read_text().splitlines()) == 2
         (loop,) = subprocess.run(["pgrep", "-f", f"^flock -n {re.escape(str(lock))} "], capture_output=True, text=True, check=True).stdout.split()
         os.killpg(int(loop), signal.SIGKILL)

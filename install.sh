@@ -180,7 +180,7 @@ else
 #!/bin/sh
 export PATH="$agent_path\${PATH:+:\$PATH}"
 ${side_threads:+export WARMD_THREADS=$side_threads}
-exec setsid nohup flock -n ~/$state/loop.lock sh -c '$loop_command' >> ~/$state/loop.log 2>&1 < /dev/null
+exec setsid --wait nohup flock -n ~/$state/loop.lock sh -c '$loop_command' >> ~/$state/loop.log 2>&1 < /dev/null
 LOOP
         run ": >> ~/$state/loop.log && { ~/$state/loop.sh > /dev/null 2>&1 < /dev/null & }"
     fi
