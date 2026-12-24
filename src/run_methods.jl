@@ -20,12 +20,12 @@ function callee_in_run(signature::Type, script_module::Module)::Bool
     return callee isa Union{Type, TypeVar} && type_in_run(callee, script_module)
 end
 
-"""Whether `signature` calls a closure that had no method at world age `world`: a new closure, whose methods replace no other."""
-function calls_new_closure(signature::Type, world::UInt)::Bool
-    callee = callee_type(signature)
+"""Whether `method` is the first of a closure. A new closure's method replaces no other."""
+function starts_closure(method::Method)::Bool
+    callee = callee_type(method.sig)
     unwrapped = Base.unwrap_unionall(callee)
-    named = !(unwrapped isa DataType) || count('#', String(nameof(unwrapped))) < 2  # `#f` is the type of function `f`
-    return !named && isempty(Base._methods_by_ftype(Tuple{callee, Vararg}, nothing, -1, world))
+    unwrapped isa DataType && count('#', String(nameof(unwrapped))) > 1 || return false  # `#f` is the type of function `f`
+    return isempty(Base._methods_by_ftype(Tuple{callee, Vararg}, nothing, -1, method.primary_world - 1))
 end
 
 """Return the type or type variable `T` described by `Type{T}`."""
@@ -108,7 +108,7 @@ function given_methods(script_run::ScriptRun)::@NamedTuple{lent::Vector{Method},
         method.primary_world > script_run.world && !callee_in_run(method.sig, script_module) || return
         if in_run(method.module, script_module) || method.file in files
             push!(lent, method)
-        elseif !(get(others, method.file, UInt(0)) >= script_run.world || in_image(method) || calls_new_closure(method.sig, script_run.world))
+        elseif !(get(others, method.file, UInt(0)) >= script_run.world || in_image(method) || starts_closure(method))
             push!(unknown, method)
         end
         return

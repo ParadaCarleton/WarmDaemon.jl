@@ -295,11 +295,10 @@ end
     folder, script_module, third = mktempdir(), Module(), Module(:Third)
     script = joinpath(folder, "script.jl")
     # `Late` comes from its image and `Raw`, which has no UUID, from its source files. `beside` includes a file outside `src`.
-    files = (Late = (:baked, :started, :spawned, :called_back, :on_call, :outside), Raw = (:raw,))
+    files = (Late = (:baked, :started, :spawned, :called_back, :on_call, :outside), Raw = (:raw,), Fresh = ())
     for (package, project, head, body) in (
             (:Late, "name = \"Late\"\nuuid = \"5e3f6f0a-2f7d-4a52-9a2a-0d8f3b1c9e11\"\n", "", """
                 include("../baked.jl")
-                const callback = let scale = 2; x::Int -> scale * x end
                 beside(name, target = Late) = Base.include(target, joinpath(dirname(@__DIR__), "\$name.jl"))
                 module Inner end
                 function __init__()
@@ -308,6 +307,7 @@ end
                     push!(Base.package_callbacks, _ -> beside("called_back"))
                 end
                 """),
+            (:Fresh, "name = \"Fresh\"\nuuid = \"0f8c3a52-6d1e-4b7a-8a35-2c9d7e4b1f60\"\n", "", "const callback = let scale = 2; x::Int -> scale * x end"),
             (:Raw, "", "__precompile__(false)", """
                 include("../raw.jl")
                 import Test
@@ -373,8 +373,10 @@ end
             @test occursin("the script or a package defined $name()", Base.invokelatest(W.delete_lent_methods!, script_run))
             @test Base.invokelatest(Base.invokelatest(getglobal, unknown.module, unknown.name)) === :text
         end
-        script_run = finished_run("Base.include_string(Late, \"(::typeof(callback))() = :text\")")
-        @test only(W.given_methods(script_run).unknown).sig === Tuple{typeof(late.callback)}  # a closure of the package
+        # A run loads a package from its image and gives a method to the closure in it.
+        script_run = finished_run("using Fresh\nBase.include_string(Fresh, \"(::typeof(callback))() = :text\")")
+        fresh = Base.invokelatest(getglobal, script_module, :Fresh)
+        @test only(W.given_methods(script_run).unknown).sig === Tuple{typeof(Base.invokelatest(getglobal, fresh, :callback))}
     finally
         copy!(Base.package_callbacks, callbacks)
         pop!(LOAD_PATH)
