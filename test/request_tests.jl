@@ -274,13 +274,14 @@ end
             """)
         with(() -> fetch(Threads.@spawn Base.include(script_module, script)), W.SCRIPT_RUN => script_run)
         Base.include(script_module, late)  # outside the scope
-        @test script_run.files.value == Set(Symbol.([script, stand_in, patch]))
+        @test script_run.includes.value ==
+            Dict((script_module, Symbol(script)) => true, (script_module, Symbol(stand_in)) => true, (package, Symbol(patch)) => true)
     end
     @test [called(name, 1) for name in (:caller, :evaluated, :patched, :twice, :deleted)] == ["run", "run", "run", "second", "package"]
     @test Base.invokelatest(() -> package.Point(1)()) === :run
     @test Base.invokelatest(Core.kwcall, (warmd_probe = true,)) === :raw_keyword
     @test called(:keyword, 1) == -5 && called(:keyword, 1; scale = 2) == -2 && called(:Point, "abc").a == 3
-    @test isempty(W.lent_methods(W.ScriptRun(script_module, Base.get_world_counter(), script_run.files)))
+    @test isempty(W.lent_methods(W.ScriptRun(script_module, Base.get_world_counter(), script_run.includes)))
     Base.invokelatest(W.delete_lent_methods!, script_run)
     @test all(called(name, 1) == "package" for name in (:caller, :evaluated, :patched, :twice, :deleted))
     @test called(:keyword, 1) == 1 && called(:keyword, 1; scale = 2) == 2
@@ -294,12 +295,12 @@ end
 @testset "a package that a run loads keeps its own methods, whichever way it includes their files" begin
     source = String(only(methods(W.in_run)).file)
     @test W.own_source(W, source) && !W.own_source(W, @__FILE__) && !W.own_source(Main, source)
-    @test isempty(W.lent_methods(W.ScriptRun(Module(), UInt(0), Base.Lockable(Set([Symbol(source)])))))
+    @test isempty(W.lent_methods(W.ScriptRun(Module(), UInt(0), Base.Lockable(Dict((Main, Symbol(source)) => true)))))
     folder, script_run = mktempdir(), W.ScriptRun(Module())
     package, script = joinpath(folder, "Late"), joinpath(folder, "script.jl")
     mkpath(joinpath(package, "src"))
     write(joinpath(package, "Project.toml"), "name = \"Late\"\nuuid = \"5e3f6f0a-2f7d-4a52-9a2a-0d8f3b1c9e11\"\n")
-    names = (:started, :spawned, :called_back, :on_call)
+    names = (:started, :spawned, :called_back, :on_call, :shared)
     foreach(name -> write(joinpath(package, "$name.jl"), "$name() = :package\n"), names)
     write(joinpath(package, "src", "Late.jl"), """
         module Late
@@ -311,19 +312,30 @@ end
         end
         end
         """)
-    write(script, "using Late\nLate.beside(\"on_call.jl\")\n")
+    # The script includes `shared.jl` into its own module and into a third one too.
+    write(script, """
+        using Late
+        foreach(Late.beside, ("on_call.jl", "shared.jl"))
+        include("Late/shared.jl")
+        Base.include(Third, "Late/shared.jl")
+        """)
+    third = Module(:Third)
+    Core.eval(script_run.script_module, :(const Third = $third))
     push!(LOAD_PATH, folder)
     callbacks = copy(Base.package_callbacks)
     try
+        isdefined(script_run.script_module, :include) ||
+            Core.eval(script_run.script_module, :(include(path) = Base.include($(script_run.script_module), path)))
         with(() -> Base.include(script_run.script_module, script), W.SCRIPT_RUN => script_run)
     finally
         copy!(Base.package_callbacks, callbacks)
         pop!(LOAD_PATH)
     end
-    @test script_run.files.value == Set([Symbol(script)])
+    @test W.run_files(script_run) == Set(Symbol.([script, joinpath(package, "shared.jl")]))
     Base.invokelatest(W.delete_lent_methods!, script_run)
     late = Base.invokelatest(getglobal, script_run.script_module, :Late)
     @test all(name -> Base.invokelatest(Base.invokelatest(getglobal, late, name)) === :package, names)
+    @test isempty(methods(Base.invokelatest(getglobal, third, :shared)))
 end
 
 @testset "a run's method goes also when a newer method hides it" begin

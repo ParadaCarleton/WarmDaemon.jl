@@ -35,13 +35,19 @@ function type_in_run(@nospecialize(type::Type), script_module::Module)::Bool
     return unwrapped isa DataType && in_run(parentmodule(unwrapped), script_module)
 end
 
-"""One run of a script: its module, the world age before it, and the files it includes."""
+"""
+One run of a script: its module, the world age before it, and each include under it. `includes` maps the module a file
+goes into and the file to whether the run includes it there; `false` stands for a package that includes its own file.
+"""
 struct ScriptRun
     script_module::Module
     world::UInt
-    files::Base.Lockable{Set{Symbol}, ReentrantLock}
+    includes::Base.Lockable{Dict{Tuple{Module, Symbol}, Bool}, ReentrantLock}
 end
-ScriptRun(script_module::Module) = ScriptRun(script_module, Base.get_world_counter(), Base.Lockable(Set{Symbol}()))
+ScriptRun(script_module::Module) = ScriptRun(script_module, Base.get_world_counter(), Base.Lockable(Dict{Tuple{Module, Symbol}, Bool}()))
+
+"""The files that `script_run` includes, into any module."""
+run_files(script_run::ScriptRun)::Set{Symbol} = @lock script_run.includes Set(path for ((_, path), by_run) in script_run.includes[] if by_run)
 
 """The run that the current task belongs to; `nothing` outside a script's run."""
 const SCRIPT_RUN = Base.ScopedValues.ScopedValue{Union{Nothing, ScriptRun}}(nothing)
@@ -54,14 +60,14 @@ function including_file()::Union{Nothing, Symbol}
 end
 
 """
-`Base.include_callbacks` entry: note `path` in the run's files if it goes into the run's module, or if a file of the run
-includes it. A package that includes a file into itself, whenever it does so, keeps that file.
+`Base.include_callbacks` entry: note the include in the current run. The run includes a file that goes into the run's
+module, or that a file of the run includes. Any other include is a package's, whenever it happens.
 """
-function note_run_include(target::Module, path::AbstractString)::Nothing
+function note_include(target::Module, path::AbstractString)::Nothing
     script_run = SCRIPT_RUN[]
     isnothing(script_run) && return nothing
-    from_run = in_run(target, script_run.script_module) || including_file() in @lock(script_run.files, copy(script_run.files[]))
-    from_run && @lock script_run.files push!(script_run.files[], Symbol(path))
+    by_run = in_run(target, script_run.script_module) || including_file() in run_files(script_run)
+    @lock script_run.includes script_run.includes[][(target, Symbol(path))] = by_run
     return nothing
 end
 
@@ -74,13 +80,16 @@ end
 """
 The methods that `script_run` gave to functions and types of other modules. Their code stands in the run's module or a
 submodule, or in one of its files (`@eval Package f() = 1`, `Base.include(Package, file)`).
-A package that loads during the run keeps the methods of its own source files.
+A package keeps the methods of its own source files and of each file that it includes into itself.
 """
 function lent_methods(script_run::ScriptRun)::Vector{Method}
-    script_module, files, lent = script_run.script_module, @lock(script_run.files, copy(script_run.files[])), Method[]
+    script_module, files, lent = script_run.script_module, run_files(script_run), Method[]
+    by_packages = @lock script_run.includes [key for (key, by_run) in script_run.includes[] if !by_run]
+    package_own(method::Method)::Bool = own_source(method.module, String(method.file)) ||
+        any(((target, path),) -> path === method.file && in_run(method.module, target), by_packages)
     Base.visit(Core.methodtable) do method
         method.primary_world > script_run.world || return
-        from_run = in_run(method.module, script_module) || method.file in files && !own_source(method.module, String(method.file))
+        from_run = in_run(method.module, script_module) || method.file in files && !package_own(method)
         from_run && !callee_in_run(method.sig, script_module) && push!(lent, method)
         return
     end
