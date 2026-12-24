@@ -140,7 +140,6 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 8 * 2^30)
 ```
 
 `src/governor.jl` lists the limits.
-Remove `heap_cap` from existing `Limits` calls in `startup`.
 During a governed job, read `governor.log` in the daemon's state directory, for example `~/.local/state/warmd/NAME/governor.log`.
 The governor logs changes between zero and positive increments, collections, and releases.
 It also logs a reading after 30 seconds without a log entry.
