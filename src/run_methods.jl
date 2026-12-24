@@ -35,16 +35,16 @@ function type_in_run(@nospecialize(type::Type), script_module::Module)::Bool
     return unwrapped isa DataType && in_run(parentmodule(unwrapped), script_module)
 end
 
-"""The files that a run includes, and those that packages include during it."""
-const RunFiles = @NamedTuple{run::Set{Symbol}, packages::Set{Symbol}}
-
-"""One run of a script: its module, the world age before it, and the files included under it."""
+"""One run of a script: its module, the world age before it, and the files that it includes."""
 struct ScriptRun
     script_module::Module
     world::UInt
-    files::Base.Lockable{RunFiles, ReentrantLock}
+    files::Base.Lockable{Set{Symbol}, ReentrantLock}
 end
-ScriptRun(script_module::Module) = ScriptRun(script_module, Base.get_world_counter(), Base.Lockable(RunFiles((Set{Symbol}(), Set{Symbol}()))))
+ScriptRun(script_module::Module) = ScriptRun(script_module, Base.get_world_counter(), Base.Lockable(Set{Symbol}()))
+
+"""The files that packages included into themselves since the daemon started. A package image's includes are absent."""
+const PACKAGE_FILES = Base.Lockable(Set{Symbol}())
 
 """The run that the current task belongs to; `nothing` outside a script's run."""
 const SCRIPT_RUN = Base.ScopedValues.ScopedValue{Union{Nothing, ScriptRun}}(nothing)
@@ -56,20 +56,21 @@ function including_file()::Union{Nothing, Symbol}
     return isnothing(caller) ? nothing : frames[caller].file
 end
 
+"""Whether `target` belongs to a package. Julia loads a package's main file into `Base.__toplevel__`, whose root is `Base`."""
+in_package(target::Module)::Bool = Base.moduleroot(target) !== Main
+
 """
-`Base.include_callbacks` entry: note the file in the current run. The run includes a file that goes into the run's
-module, or that a file of the run includes. Any other include is a package's, whenever it happens. Julia loads a
-package's main file into `Base.__toplevel__`.
+`Base.include_callbacks` entry: note the file. The current run includes a file that goes into the run's module, or that a
+file of the run includes. Any other include into a package is the package's, whenever it happens.
 """
 function note_run_include(target::Module, path::AbstractString)::Nothing
     script_run = SCRIPT_RUN[]
-    isnothing(script_run) && return nothing
-    caller = including_file()
-    @lock script_run.files begin
-        files = script_run.files[]
-        by_run = target !== Base.__toplevel__ && (in_run(target, script_run.script_module) || caller in files.run)
-        push!(by_run ? files.run : files.packages, Symbol(path))
+    if !isnothing(script_run) && target !== Base.__toplevel__
+        caller = including_file()
+        by_run = @lock script_run.files in_run(target, script_run.script_module) || caller in script_run.files[]
+        by_run && return @lock script_run.files (push!(script_run.files[], Symbol(path)); nothing)
     end
+    in_package(target) && @lock PACKAGE_FILES push!(PACKAGE_FILES[], Symbol(path))
     return nothing
 end
 
@@ -81,7 +82,7 @@ The methods that `script_run` gave to functions and types of other modules. Thei
 submodule, or in one of its files (`@eval Package f() = 1`, `Base.include(Package, file)`).
 """
 function lent_methods(script_run::ScriptRun)::Vector{Method}
-    script_module, files, lent = script_run.script_module, @lock(script_run.files, copy(script_run.files[].run)), Method[]
+    script_module, files, lent = script_run.script_module, @lock(script_run.files, copy(script_run.files[])), Method[]
     Base.visit(Core.methodtable) do method
         method.primary_world > script_run.world || return
         from_run = in_run(method.module, script_module) || method.file in files
@@ -91,12 +92,12 @@ function lent_methods(script_run::ScriptRun)::Vector{Method}
     return lent
 end
 
-"""The files that both `script_run` and a package include, now or into the package's image. A method of such a file can be either's."""
+"""The files that both `script_run` and a package include. A method of such a file can be either's."""
 function shared_files(script_run::ScriptRun)::Set{Symbol}
-    files = @lock script_run.files deepcopy(script_run.files[])
-    shared = intersect(files.run, files.packages)
+    files = @lock script_run.files copy(script_run.files[])
+    shared = @lock PACKAGE_FILES intersect(files, PACKAGE_FILES[])
     Base.visit(Core.methodtable) do method
-        method.file in files.run && in_image(method) && push!(shared, method.file)
+        method.file in files && in_image(method) && push!(shared, method.file)
         return
     end
     return shared

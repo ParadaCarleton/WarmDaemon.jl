@@ -2273,13 +2273,9 @@ def test_a_client_that_leaves_a_waiting_job_interrupts_it_and_the_daemon_stays(l
 @JULIA_TESTS
 def test_a_cancelled_request_with_failed_cleanup_retires_the_daemon(live: tuple[Path, Path]) -> None:
     state, repo = live
-    (repo / "arm-cleanup.jl").write_text('import WarmDaemon\n'
-                                        '@eval WarmDaemon release_memory() = isfile("fail-cleanup") && error("injected cleanup failure")\n')
-    armed = live_client(live, "run", "arm-cleanup.jl")
-    assert armed.returncode == 0, armed.stdout + armed.stderr
-    (repo / "fail-cleanup").touch()
-    pid, log = leave_a_running_job(live, "wait.jl")
-    assert "cleanup after the client left failed; exiting: injected cleanup failure" in log, log
+    (repo / "failed_cleanup_after_wait.jl").write_text("ARGS = nothing\n" + LIVE_FILES["wait.jl"])
+    pid, log = leave_a_running_job(live, "failed_cleanup_after_wait.jl")
+    assert "cleanup after the client left failed; exiting: TypeError" in log, log
     deadline = time.monotonic() + 10
     while running(pid) and time.monotonic() < deadline:
         time.sleep(0.05)
