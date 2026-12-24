@@ -226,6 +226,8 @@ end
 end
 
 @testset "a run's methods for other modules end with the run; its own functions stay" begin
+    @test W.described_type(Type{String}) === String
+    @test W.described_type(Base.unwrap_unionall(Type{T} where {T<:AbstractVector})) isa TypeVar
     package = Core.eval(Main, :(module Lender
         plain(x) = "package"
         caller(x) = plain(x)

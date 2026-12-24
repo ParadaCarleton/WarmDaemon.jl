@@ -19,8 +19,10 @@ function callee_in_run(signature::Type, script_module::Module)::Bool
     return callee isa Union{Type, TypeVar} && type_in_run(callee, script_module)
 end
 
-"""The type `T` that a `Type{T}` in a signature describes, or its type variable."""
-described_type(@nospecialize(type::Type)) = @static VERSION >= v"1.14-" ? Base.type_parameter(type) : only(type.parameters)
+"""Return the type or type variable `T` described by `Type{T}`."""
+function described_type(@nospecialize(type::Type))::Union{Type, TypeVar}
+    return @static VERSION >= v"1.14-" ? Base.type_parameter(type) : only(type.parameters)
+end
 
 """Check whether all types allowed by a callee signature belong to this run."""
 type_in_run(bound::TypeVar, script_module::Module)::Bool = type_in_run(bound.ub, script_module)
