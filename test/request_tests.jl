@@ -299,6 +299,7 @@ end
     for (package, project, head, body) in (
             (:Late, "name = \"Late\"\nuuid = \"5e3f6f0a-2f7d-4a52-9a2a-0d8f3b1c9e11\"\n", "", """
                 include("../baked.jl")
+                const callback = let scale = 2; x::Int -> scale * x end
                 beside(name, target = Late) = Base.include(target, joinpath(dirname(@__DIR__), "\$name.jl"))
                 module Inner end
                 function __init__()
@@ -372,6 +373,8 @@ end
             @test occursin("the script or a package defined $name()", Base.invokelatest(W.delete_lent_methods!, script_run))
             @test Base.invokelatest(Base.invokelatest(getglobal, unknown.module, unknown.name)) === :text
         end
+        script_run = finished_run("Base.include_string(Late, \"(::typeof(callback))() = :text\")")
+        @test only(W.given_methods(script_run).unknown).sig === Tuple{typeof(late.callback)}  # a closure of the package
     finally
         copy!(Base.package_callbacks, callbacks)
         pop!(LOAD_PATH)

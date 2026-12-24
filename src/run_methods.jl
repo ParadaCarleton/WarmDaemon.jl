@@ -20,10 +20,12 @@ function callee_in_run(signature::Type, script_module::Module)::Bool
     return callee isa Union{Type, TypeVar} && type_in_run(callee, script_module)
 end
 
-"""Whether `signature` calls a closure. Each evaluation makes a new closure type, so such a method replaces no other."""
-function calls_closure(signature::Type)::Bool
-    callee = Base.unwrap_unionall(callee_type(signature))
-    return callee isa DataType && count('#', String(nameof(callee))) > 1  # `#f` is the type of function `f`
+"""Whether `signature` calls a closure that had no method at world age `world`: a new closure, whose methods replace no other."""
+function calls_new_closure(signature::Type, world::UInt)::Bool
+    callee = callee_type(signature)
+    unwrapped = Base.unwrap_unionall(callee)
+    named = !(unwrapped isa DataType) || count('#', String(nameof(unwrapped))) < 2  # `#f` is the type of function `f`
+    return !named && isempty(Base._methods_by_ftype(Tuple{callee, Vararg}, nothing, -1, world))
 end
 
 """Return the type or type variable `T` described by `Type{T}`."""
@@ -96,7 +98,8 @@ in_image(method::Method)::Bool = ccall(:jl_object_in_image, UInt8, (Any,), metho
 The methods that came during `script_run` for functions and types outside it: `lent` by the run, and `unknown`, whose giver
 warmd cannot tell. A lent method stands in the run's module or in one of its files (`@eval Package f() = 1`,
 `Base.include(Package, file)`). Images and the files that other code included during the run explain the other code's
-methods; a closure in a macro call can carry the macro's file, or none, and needs no explanation. An unknown one can come from text that the run or a package evaluated (`include_string`), under any file's name.
+methods; a new closure in a macro call can carry the macro's file, or none, and needs no explanation. An unknown one can come from text that the run or a package evaluated (`include_string`).
+One stand-in stays: text that a run evaluates under the name of a file that a package includes during the same run.
 """
 function given_methods(script_run::ScriptRun)::@NamedTuple{lent::Vector{Method}, unknown::Vector{Method}}
     script_module, lent, unknown = script_run.script_module, Method[], Method[]
@@ -105,7 +108,7 @@ function given_methods(script_run::ScriptRun)::@NamedTuple{lent::Vector{Method},
         method.primary_world > script_run.world && !callee_in_run(method.sig, script_module) || return
         if in_run(method.module, script_module) || method.file in files
             push!(lent, method)
-        elseif !(get(others, method.file, UInt(0)) >= script_run.world || in_image(method) || calls_closure(method.sig))
+        elseif !(get(others, method.file, UInt(0)) >= script_run.world || in_image(method) || calls_new_closure(method.sig, script_run.world))
             push!(unknown, method)
         end
         return

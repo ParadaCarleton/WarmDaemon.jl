@@ -162,7 +162,7 @@ end
     code, printed = Base.ScopedValues.with(() -> run_gated(dir, source), W.SCRIPT_RUN => suite_run)
     @test code == 0 || error(printed)
     @test suite_run.files.value == Set(Symbol.([joinpath(dir, "gated_tests.jl"), direct, called, spawned, nested, setup]))
-    @test filter(helper -> Symbol(helper) in W.OTHER_FILES.value, helpers) == [hook]
+    @test filter(helper -> haskey(W.OTHER_FILES.value, Symbol(helper)), helpers) == [hook]
 end
 
 @testset "a cold whole suite runs again, and its warm run faces the CPU-use floor" begin
