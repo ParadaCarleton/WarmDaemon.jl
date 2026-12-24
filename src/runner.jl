@@ -80,7 +80,6 @@ function discover(files::AbstractVector{<:AbstractString})::Tuple{Vector{Item}, 
             unsupported = setdiff(keys(keywords), [:setup, :tags, :skip])
             isempty(unsupported) || error("warmd runner does not support $(join(unsupported, ", ")) on $(arguments[1]) in $file")
             tags = map(tag -> tag isa QuoteNode ? tag.value : error("warmd runner needs literal tags like :alone on $(arguments[1]) in $file"), get(keywords, :tags, Expr(:vect)).args)
-            :serial in tags && error("warmd runner removed :serial on $(arguments[1]) in $file. Use :alone for isolation or remove :serial to run with other items.")
             push!(items, Item(arguments[1], file, Symbol.(get(keywords, :setup, Expr(:vect)).args), tags, get(keywords, :skip, false), arguments[end]))
         end
     end

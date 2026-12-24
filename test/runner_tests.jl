@@ -683,11 +683,6 @@ end
     @test !Base.invokelatest(() -> Main.Interrupted.pending_started[])
 end
 
-@testset "the runner refuses a retired serial tag before it runs any item" begin
-    source = "@testitem \"old serial item\" tags = [:slow, :serial] begin\n    error(\"ran retired item\")\nend\n"
-    @test_throws "removed :serial on old serial item" run_items(source)
-end
-
 @testset "the runner refuses two items that share a name" begin
     dir = mktempdir()
     first_file, second_file = joinpath(dir, "first_tests.jl"), joinpath(dir, "second_tests.jl")
