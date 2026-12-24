@@ -237,7 +237,9 @@ end
     end))
     script_module = Module()
     isdefined(script_module, :include) || Core.eval(script_module, :(include(path) = Base.include($script_module, path)))
-    called(name, arguments...; keywords...) = Base.invokelatest(getglobal(package, name), arguments...; keywords...)
+    called = (name::Symbol, arguments::Any...; keywords...) ->
+        Base.invokelatest(getglobal(package, name), arguments...; keywords...)
+    @test !applicable(called, "caller", 1)
     @test called(:caller, 1) == "package"
     files, world = W.run_files(script_module), Base.get_world_counter()
     mktempdir() do folder
