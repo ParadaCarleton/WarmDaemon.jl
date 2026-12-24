@@ -244,6 +244,8 @@ The daemon keeps timing history in `durations.toml` beside its status file.
 `install.sh` seeds the file from the installing machine when the destination box has no copy.
 
 After shared items finish, run `:alone` items one at a time.
+Replace the retired `:serial` tag with `:alone` if the item needs isolation.
+Remove `:serial` to let the item run with the other shared items.
 
 ## Tests
 
