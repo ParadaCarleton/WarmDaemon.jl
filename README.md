@@ -133,7 +133,6 @@ It can release memory below 1 GiB free before that credit, with at least 10 seco
 A release that reduces resident memory by less than 256 MiB doubles the gap, up to 160 seconds.
 A drop of at least 256 MiB restores the 10-second gap.
 The gap also returns to 10 seconds when headroom reaches the pressure threshold.
-By default, the governor caps the increment at the room below the heap size hint.
 To set different limits, add this line to `startup`.
 
 ```julia
@@ -141,18 +140,15 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 8 * 2^30)
 ```
 
 `src/governor.jl` lists the limits.
-Add `heap_cap = false` to `Limits` to remove the cap.
 During a governed job, read `governor.log` in the daemon's state directory, for example `~/.local/state/warmd/NAME/governor.log`.
 The governor logs changes between zero and positive increments, collections, and releases.
 It also logs a reading after 30 seconds without a log entry.
-Each reading includes the room below the heap hint even when the cap is off.
-It also includes the increment, free memory, the reusable part of it, live heap, swap state, and action.
+Each reading includes the increment, free memory, the reusable part of it, live heap, swap state, and action.
 At the start of a job, the governor trims a log over 4 MiB to its last 1 MiB.
 
 At daemon start, warmd sets Julia's internal heap limit to the budget used to calculate the heap hint.
 The stock collector schedules a full sweep when its measured heap exceeds 80% of that limit.
 Other full-sweep triggers still apply.
-The governor uses the original heap hint when its heap cap is enabled.
 
 To disable the governor, add this line to `startup`.
 

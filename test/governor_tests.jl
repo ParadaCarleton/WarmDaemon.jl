@@ -8,7 +8,7 @@ const defaults = G.Limits()
 
 @testset "the collector step follows free memory, or is Julia's default" begin
     """Find the step without heap or swap constraints."""
-    step(free::Integer)::Int = G.bounded_step(free, typemax(Int), false, defaults)
+    step(free::Integer)::Int = G.bounded_step(free, false, defaults)
     @test step(-gib) == 0
     @test step(2gib) == 0
     @test step(4gib - 2) == 0  # a step under 1 GiB
@@ -21,9 +21,9 @@ const defaults = G.Limits()
 end
 
 @testset "a repository's limits replace the defaults" begin
-    @test G.bounded_step(20gib, typemax(Int), false, G.Limits(; largest = 8gib)) == 8gib
-    @test G.bounded_step(20gib, typemax(Int), false, G.Limits(; largest = 0)) == 0
-    @test G.bounded_step(4gib, typemax(Int), false, G.Limits(; reserve = 0, smallest = 0)) == 2gib
+    @test G.bounded_step(20gib, false, G.Limits(; largest = 8gib)) == 8gib
+    @test G.bounded_step(20gib, false, G.Limits(; largest = 0)) == 0
+    @test G.bounded_step(4gib, false, G.Limits(; reserve = 0, smallest = 0)) == 2gib
     @test !G.release_due(0, nothing, 0, G.Limits(; pressure = 0))
     @test G.release_due(-gib, nothing, 0, G.Limits(; pressure = 0))
     @test_throws MethodError G.Limits(; largets = 8gib)
@@ -41,7 +41,7 @@ end
                (free = 0, swapping = false), (free = -gib, swapping = false),
                (free = 100gib, swapping = true))
     for sample in samples
-        reading = G.decide(sample.free, typemax(Int), sample.swapping, memory, 100 * second, off)
+        reading = G.decide(sample.free, sample.swapping, memory, 100 * second, off)
         @test reading.step == 0
         @test reading.wanted === :none
         memory = reading.memory
@@ -55,7 +55,7 @@ end
     function readings(memory::NamedTuple, samples::NamedTuple...)::Tuple
         return map(samples) do sample
             now = sample.at * second
-            reading = G.decide(sample.free, typemax(Int), false, memory, now, defaults)
+            reading = G.decide(sample.free, false, memory, now, defaults)
             memory = reading.wanted === :release ? (; reading.memory..., released = now) : reading.memory
             (; reading.step, reading.wanted)
         end
@@ -73,18 +73,11 @@ end
            outcome(4gib, :none), outcome(0, :collect), outcome(0, :release))
     @test !G.release_due(gib, nothing, 0, defaults)
     past_step = (; released = nothing, largest = 4gib, fruitless = 0)
-    at_hint = G.decide(10gib, 0, false, past_step, 0, defaults)
-    @test (at_hint.step, at_hint.wanted, at_hint.memory.largest) == (0, :collect, 0)
-    @test G.decide(10gib, 0, false, at_hint.memory, second, defaults).wanted === :none
-    smallest_step = G.decide(4gib, gib, false, start, 0, defaults)
-    @test smallest_step.step == gib
-    at_hint = G.decide(10gib, 0, false, smallest_step.memory, second, defaults)
-    @test (at_hint.step, at_hint.wanted, at_hint.memory.largest) == (0, :collect, 0)
-    below_hint = G.decide(10gib, 2gib, false, past_step, 0, defaults)
-    @test (below_hint.step, below_hint.wanted, below_hint.memory.largest) == (2gib, :collect, 2gib)
-    near_hint = G.decide(10gib, 3gib, false, past_step, 0, defaults)  # 1 GiB past the room: no collection
-    @test (near_hint.step, near_hint.wanted, near_hint.memory.largest) == (3gib, :none, 4gib)
-    during_swap = G.decide(10gib, typemax(Int), true, past_step, 0, defaults)
+    @test G.decide(4gib, false, past_step, 0, defaults) == (; step = gib, wanted = :none, memory = past_step)
+    past_free = G.decide(4gib - 1, false, past_step, 0, defaults)
+    @test (past_free.step, past_free.wanted, past_free.memory.largest) == (0, :collect, 0)
+    @test G.decide(4gib - 1, false, past_free.memory, second, defaults).wanted === :none
+    during_swap = G.decide(10gib, true, past_step, 0, defaults)
     @test (during_swap.step, during_swap.wanted) == (0, :collect)
 end
 
@@ -106,17 +99,9 @@ end
     @test success(command)
 end
 
-@testset "the step stops at the heap hint and while the box swaps" begin
-    """Find the step with ample free memory."""
-    step(room::Integer, swapping::Bool)::Int = G.bounded_step(10gib, room, swapping, defaults)
-    @test step(typemax(Int), false) == 4gib
-    @test step(2gib, false) == 2gib
-    @test step(gib - 1, false) == 0
-    @test step(-gib, false) == 0
-    @test step(typemax(Int), true) == 0
-    @test G.heap_room(0, 5gib) == typemax(Int)
-    @test G.heap_room(UInt64(19gib), Int64(17gib)) == 2gib
-    @test G.heap_room(UInt64(19gib), Int64(21gib)) == -2gib
+@testset "the step stops while the box swaps" begin
+    @test G.bounded_step(10gib, false, defaults) == 4gib
+    @test G.bounded_step(10gib, true, defaults) == 0
     @test G.swapped_pages("pswpin 7\npswpout 42\n") == 42
     @test_throws ErrorException G.swapped_pages("pswpin 7\n")
     """Check whether each sample reads as swapping."""
@@ -207,7 +192,7 @@ end
         level!(leaf; current = 18gib)
         free = G.free_bytes(mount, "/slice/unit", 10gib)
         @test free == 7gib
-        @test G.bounded_step(free, typemax(Int), false, defaults) == 5gib ÷ 2
+        @test G.bounded_step(free, false, defaults) == 5gib ÷ 2
         level!(joinpath(mount, "slice"); high = 18gib, current = 18gib, inactive = 7gib, dirty = 5gib, writeback = 2gib)
         @test G.free_bytes(mount, "/slice/unit", 10gib) == 0
     end
@@ -230,8 +215,8 @@ end
     total = 32gib
     guard = round(Int, defaults.guard_share * total)
     free_at_step = G.above_guard(guard + 4gib, total, defaults)
-    @test G.bounded_step(free_at_step, typemax(Int), false, defaults) == gib
-    @test G.bounded_step(free_at_step - 1, typemax(Int), false, defaults) == 0
+    @test G.bounded_step(free_at_step, false, defaults) == gib
+    @test G.bounded_step(free_at_step - 1, false, defaults) == 0
     free_at_release = G.above_guard(guard + gib, total, defaults)
     @test !G.release_due(free_at_release, nothing, 0, defaults)
     @test G.release_due(free_at_release - 1, nothing, 0, defaults)
@@ -292,7 +277,7 @@ end
         @test length(readings) == 2
         reading = first(readings)
         @test reading.step == 0 && reading.wanted === :release && reading.free < 0 && !reading.swapping
-        @test Set(keys(reading)) == Set((:at, :free, :reusable, :room, :live, :swapping, :step, :wanted))
+        @test Set(keys(reading)) == Set((:at, :free, :reusable, :live, :swapping, :step, :wanted))
         @test last(readings).wanted === :none
     end
 end
@@ -305,14 +290,14 @@ end
         @test G.release_gap.(0:6) == [10, 20, 40, 80, 160, 160, 160]
         @test G.release_gap(big(5)) === G.release_gap(5)
         # Five fruitless releases double the gap each time: the next falls due only after the doubled gap.
-        decision = G.decide(-gib, typemax(Int), false, G.fresh_memory(), 0, defaults)
+        decision = G.decide(-gib, false, G.fresh_memory(), 0, defaults)
         @test decision.wanted === :release && decision.memory.fruitless == 0
         @test decision.memory.released === nothing
         for fruitless in 0:5
             later = (; released = 0, largest = 0, fruitless)
             gap = G.release_gap(fruitless)
-            @test G.decide(-gib, typemax(Int), false, later, (gap - 1) * second, defaults).wanted !== :release
-            @test G.decide(-gib, typemax(Int), false, later, (gap + 1) * second, defaults).wanted === :release
+            @test G.decide(-gib, false, later, (gap - 1) * second, defaults).wanted !== :release
+            @test G.decide(-gib, false, later, (gap + 1) * second, defaults).wanted === :release
         end
         """Run one turn with a release that reports `freed_bytes`."""
         run_turn(memory::NamedTuple, freed_bytes::Integer)::NamedTuple =
@@ -328,12 +313,12 @@ end
 @testset "a recovery clears the backoff before the next pressure episode" begin
     backed_off = (; released = 0, largest = 0, fruitless = G.MAX_BACKOFF)
     held_room = 10gib
-    still_low = G.decide(held_room, typemax(Int), false, backed_off, 5second, defaults; headroom = gib - 1)
+    still_low = G.decide(held_room, false, backed_off, 5second, defaults; headroom = gib - 1)
     @test still_low.memory.fruitless == G.MAX_BACKOFF
-    recovered = G.decide(held_room, typemax(Int), false, still_low.memory, 6second, defaults; headroom = gib)
+    recovered = G.decide(held_room, false, still_low.memory, 6second, defaults; headroom = gib)
     @test recovered.memory.fruitless == 0
-    @test G.decide(held_room, typemax(Int), false, recovered.memory, 9second, defaults; headroom = 0).wanted !== :release
-    @test G.decide(held_room, typemax(Int), false, recovered.memory, 11second, defaults; headroom = 0).wanted === :release
+    @test G.decide(held_room, false, recovered.memory, 9second, defaults; headroom = 0).wanted !== :release
+    @test G.decide(held_room, false, recovered.memory, 11second, defaults; headroom = 0).wanted === :release
 end
 
 @testset "a release counts only a drop in resident memory" begin
@@ -372,7 +357,7 @@ end
         write(joinpath(mount, "memory.max"), string(10gib, "\n"))
         write(joinpath(mount, "memory.current"), string(10gib - gib ÷ 2, "\n"))
         write(joinpath(mount, "memory.stat"), "inactive_file 0\n")
-        limits = G.Limits(; guard_share = 0, heap_cap = false)
+        limits = G.Limits(; guard_share = 0)
         readings = NamedTuple[]
         G.turn!(mount, "", Returns(nothing), Returns(0), G.fresh_memory(), limits;
                 report = Base.Fix1(push!, readings), reusable = Returns(6gib))
@@ -423,32 +408,21 @@ end
     end
 end
 
-
-@testset "the heap cap switch decides whether the room below the hint bounds the step" begin
-    uncapped = G.Limits(; heap_cap = false)
-    memory = (; released = nothing, largest = 4gib, fruitless = 0)
-    capped = G.decide(10gib, 0, false, memory, 0, defaults)
-    @test capped.step == 0 && capped.wanted === :collect
-    reading = G.decide(10gib, 0, false, memory, 0, uncapped)
-    @test reading.step == 4gib && reading.wanted === :none
-    @test_throws MethodError G.Limits(; heap_cap = 1)
-end
-
 @testset "the decision log writes a line per change, collection, release and heartbeat" begin
     """Make a governor reading for the log."""
     function reading(; at::Integer = 0, step::Integer = 2gib, wanted::Symbol = :none,
-                     swapping::Bool = false, room::Integer = 3gib)::NamedTuple
-        return (; at, free = 5gib, reusable = 4gib, room, live = 18gib, swapping, step, wanted)
+                     swapping::Bool = false)::NamedTuple
+        return (; at, free = 5gib, reusable = 4gib, live = 18gib, swapping, step, wanted)
     end
     stream = IOBuffer()
     log = G.DecisionLog(stream, "governor.log")
     G.record!(log, reading(); time = 0)
     G.record!(log, reading(; at = 5second, step = 3gib); time = 5)  # same class, inside the heartbeat
     initial_line = only(readlines(seekstart(copy(stream))))
-    @test occursin(" first step=2.0GiB free=5.0GiB reusable=4.0GiB room=3.0GiB live=18.0GiB swap=no act=none", initial_line)
+    @test occursin(" first step=2.0GiB free=5.0GiB reusable=4.0GiB live=18.0GiB swap=no act=none", initial_line)
     G.record!(log, reading(; at = 6second, step = 0, swapping = true); time = 6)
     G.record!(log, reading(; at = 7second, step = 0, swapping = true); time = 7)
-    G.record!(log, reading(; at = 8second, step = 0, wanted = :collect, room = typemax(Int)); time = 8)
+    G.record!(log, reading(; at = 8second, step = 0, wanted = :collect); time = 8)
     G.record!(log, reading(; at = 9second, step = 1gib); time = 9)
     G.record!(log, reading(; at = 10second, step = 1gib, wanted = :release); time = 10)
     G.record!(log, reading(; at = 11second, step = 1gib); time = 11)
@@ -456,7 +430,7 @@ end
     entries = readlines(seekstart(stream))
     kinds = [split(line, ' ')[2] for line in entries]
     @test kinds == ["first", "zero", "collect", "step", "release", "beat"]
-    @test occursin("swap=yes", entries[2]) && occursin("room=none", entries[3])
+    @test occursin("swap=yes", entries[2])
 end
 
 @testset "the log trims to its last megabyte at a job's start" begin
@@ -465,7 +439,7 @@ end
         write(path, "short\n")
         G.trim_log(path)
         @test read(path, String) == "short\n"
-        line = "12:00:00 beat step=1.0GiB free=5.0GiB room=none live=1.0GiB swap=no act=none\n"
+        line = "12:00:00 beat step=1.0GiB free=5.0GiB live=1.0GiB swap=no act=none\n"
         write(path, repeat(line, G.LOG_LIMIT ÷ ncodeunits(line) + 10))
         G.trim_log(path)
         kept = read(path, String)
@@ -485,7 +459,7 @@ end
     mktempdir() do directory
         previous_path = G.LOG_PATH[]
         G.LOG_PATH[] = joinpath(directory, "governor.log")
-        G.LIMITS[] = G.Limits(; reserve = 0, smallest = 0, largest = 3, heap_cap = false)
+        G.LIMITS[] = G.Limits(; reserve = 0, smallest = 0, largest = 3)
         try
             @test G.governed(() -> (sleep(4G.INTERVAL); 0)) == 0
             @test G.governed(() -> (sleep(2G.INTERVAL); 0)) == 0
@@ -495,7 +469,7 @@ end
         end
         lines = readlines(joinpath(directory, "governor.log"))
         @test count(contains(" job start "), lines) == 2 && count(contains(" job end"), lines) == 2
-        @test all(contains("heap_cap=false"), filter(contains(" job start "), lines))
+        @test all(contains("largest=0.0GiB"), filter(contains(" job start "), lines))
         @test any(contains(" first step="), lines)
     end
 end

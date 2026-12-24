@@ -3,7 +3,6 @@ The governor sets Julia's `--heap-target-increment` from the headroom under the 
 The step counts memory that the process holds and its next allocations reuse as free (`reusable_bytes`): glibc's free
 lists and the empty cells of Julia's small-object pages. Releases still read the headroom the kernel sees.
 A nonzero increment sets the next collection target relative to the heap left after a collection.
-Each reading caps the increment at the room below the heap hint, unless `heap_cap` is false.
 The governor uses a zero increment during detected swap bursts.
 An automatic collection restores Julia's adaptive sizing after the increment changes to zero.
 The governor runs while a job runs: between jobs another program holds the box's CPUs.
@@ -27,14 +26,13 @@ const SWAP_RATE = 16 * 2^20  # bytes swapped out per second that count as swappi
     smallest::Int = GIB  # a smaller step collects more often than Julia's default
     largest::Int = 4GIB
     pressure::Int = GIB  # with less free memory, release memory
-    heap_cap::Bool = true  # false: the room below the heap size hint does not bound the step
     guard_share::Share = 0.1  # share of RAM that does not count as free: a system memory guard acts below it
 
-    function Limits(reserve::Integer, smallest::Integer, largest::Integer, pressure::Integer, heap_cap::Bool,
+    function Limits(reserve::Integer, smallest::Integer, largest::Integer, pressure::Integer,
                     guard_share::Share) where {Share <: Real}
         min(reserve, smallest, largest, pressure) >= 0 || throw(ArgumentError("governor limits must be nonnegative"))
         0 <= guard_share <= 1 || throw(ArgumentError("guard_share must be a share of RAM, from 0 to 1"))
-        return new{Share}(reserve, smallest, largest, pressure, heap_cap, guard_share)
+        return new{Share}(reserve, smallest, largest, pressure, guard_share)
     end
 end
 
@@ -45,25 +43,18 @@ const LIMITS = Ref{Limits}(Limits())
 disabled(limits::Limits)::Bool = iszero(limits.largest) && iszero(limits.pressure)
 
 """
-Limit the collector step to half the free memory above the reserve, the remaining heap room, and the largest step.
+Limit the collector step to half the free memory above the reserve and to the largest step.
 Return zero during swap activity or when the result is below the smallest step.
 """
-function bounded_step(free::Integer, room::Integer, swapping::Bool, limits::Limits)::Int
+function bounded_step(free::Integer, swapping::Bool, limits::Limits)::Int
     (swapping || free <= limits.reserve) && return 0
-    step = min((free - limits.reserve) ÷ 2, room, limits.largest)
+    step = min((free - limits.reserve) ÷ 2, limits.largest)
     return step < limits.smallest ? 0 : step
 end
 
 """
-Bytes between `live` heap bytes and the heap-size `hint`; without a hint (0), no bound. Give the bytes live after the last
-collection: the step counts from the heap the next one leaves, without today's garbage.
-"""
-heap_room(hint::Integer, live::Integer)::Int = iszero(hint) ? typemax(Int) : Int(hint) - Int(live)
-
-"""
 Set Julia's own heap limit from `limit` bytes and return the effective limit.
 The launcher computes the budget from RAM and the visible hard cgroup limits.
-`heap_room` reads the original `--heap-size-hint` from `Base.JLOptions()`.
 The stock collector schedules a full sweep when its measured heap exceeds 80% of the limit.
 That heap counts half-empty pages.
 With the hint as the limit, a long-lived daemon made every collection full with a third of its heap live.
@@ -315,21 +306,17 @@ end
 
 """
 Choose a step and action, then record the next reading's memory. `largest` is the largest step that may stand behind
-the collector's target. Collect when it no longer fits: past the free memory, past the heap room by the smallest step
-(so a growing heap does not collect at every reading), or while the box swaps. When heap room forces the step to zero,
-discard a target that exceeds that room. `free` counts the process's reusable memory; `headroom`, the free memory the
-kernel sees, decides releases, since a trim gives that memory back.
+the collector's target. Collect when it no longer fits: past the free memory, or while the box swaps. `free` counts the
+process's reusable memory; `headroom`, the free memory the kernel sees, decides releases, since a trim gives that memory back.
 """
-function decide(free::Integer, room::Integer, swapping::Bool, memory::NamedTuple, now::Integer, limits::Limits;
+function decide(free::Integer, swapping::Bool, memory::NamedTuple, now::Integer, limits::Limits;
                 headroom::Integer = free)::NamedTuple
-    bound = limits.heap_cap ? room : typemax(Int)
-    step = bounded_step(free, bound, swapping, limits)
+    step = bounded_step(free, swapping, limits)
     largest = max(memory.largest, step)
     fruitless = headroom < limits.pressure ? memory.fruitless : 0
     release_due(headroom, memory.released, now, limits; gap = release_gap(fruitless)) &&
         return (; step, wanted = :release, memory = (; memory.released, largest = step, fruitless))
-    past_hint = largest - limits.smallest > bound || (iszero(step) && largest > bound)
-    excess = !iszero(largest) && (swapping || largest > free || past_hint)
+    excess = !iszero(largest) && (swapping || largest > free)
     excess && return (; step, wanted = :collect, memory = (; memory.released, largest = step, fruitless))
     return (; step, wanted = :none, memory = (; memory.released, largest, fruitless))
 end
@@ -354,9 +341,8 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     live = ccall(:jl_gc_live_bytes, Int64, ())
     held = reusable(live)::Int
     free = headroom + held
-    room = heap_room(Base.JLOptions().heap_size_hint, live)
     previous_largest = memory.largest
-    (; step, wanted, memory) = decide(free, room, swapping, memory, now, limits; headroom)
+    (; step, wanted, memory) = decide(free, swapping, memory, now, limits; headroom)
     set_increment(step)
     if wanted === :collect || (wanted === :release && previous_largest > step)
         collect_for_target()
@@ -366,7 +352,7 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
         fruitless = freed < FRUITLESS_BYTES ? min(memory.fruitless + 1, MAX_BACKOFF) : 0
         memory = (; memory..., released = time_ns(), fruitless)
     end
-    report((; at = now, free, reusable = held, room, live = Int(live), swapping, step, wanted))
+    report((; at = now, free, reusable = held, live = Int(live), swapping, step, wanted))
     return (; memory..., swapped, read_at, swapped_at)
 end
 
@@ -411,8 +397,8 @@ function append_log!(log::DecisionLog, line::AbstractString)::Nothing
     return nothing
 end
 
-"""`bytes` in GiB with two decimals; `none` for an unbounded room."""
-gib_text(bytes::Integer)::String = bytes >= typemax(Int) ÷ 2 ? "none" : string(round(bytes / GIB; digits = 2), "GiB")
+"""`bytes` in GiB with two decimals."""
+gib_text(bytes::Integer)::String = string(round(bytes / GIB; digits = 2), "GiB")
 
 """The wall-clock `time` (Unix seconds) as `HH:MM:SS`."""
 clock_text(time::Real)::String = Libc.strftime("%H:%M:%S", time)
@@ -420,7 +406,7 @@ clock_text(time::Real)::String = Libc.strftime("%H:%M:%S", time)
 """The log line of `reading`, tagged `why`, at the wall-clock `time` (Unix seconds)."""
 function decision_line(time::Real, why::Symbol, reading::NamedTuple)::String
     return string(clock_text(time), " ", why, " step=", gib_text(reading.step), " free=", gib_text(reading.free),
-                  " reusable=", gib_text(reading.reusable), " room=", gib_text(reading.room), " live=", gib_text(reading.live), " swap=", reading.swapping ? "yes" : "no",
+                  " reusable=", gib_text(reading.reusable), " live=", gib_text(reading.live), " swap=", reading.swapping ? "yes" : "no",
                   " act=", reading.wanted)
 end
 
@@ -503,8 +489,7 @@ function govern_host(timer::Timer, limits::Limits)::Nothing
     try
         append_log!(log, string(Libc.strftime("%F %T", time()), " job start reserve=", gib_text(limits.reserve),
                                " smallest=", gib_text(limits.smallest), " largest=", gib_text(limits.largest),
-                               " pressure=", gib_text(limits.pressure), " heap_cap=", limits.heap_cap,
-                               " guard_share=", limits.guard_share, " hint=", gib_text(Base.JLOptions().heap_size_hint)))
+                               " pressure=", gib_text(limits.pressure), " guard_share=", limits.guard_share, " hint=", gib_text(Base.JLOptions().heap_size_hint)))
         govern(timer, mount, group, store_increment!, release_host_memory, limits; report = Base.Fix1(record!, log))
     finally
         try
