@@ -146,6 +146,7 @@ During a governed job, read `governor.log` in the daemon's state directory, for 
 The governor logs changes between zero and positive increments, collections, and releases.
 It also logs a reading after 30 seconds without a log entry.
 Each reading includes the room below the heap hint even when the cap is off.
+At start the daemon raises Julia's own heap limit to the memory Julia sees, so full collections start only near that memory. The heap hint still bounds the governor's step.
 It also includes the increment, free memory, the reusable part of it, live heap, swap state, and action.
 At the start of a job, the governor trims a log over 4 MiB to its last 1 MiB.
 To disable the governor, add this line to `startup`.

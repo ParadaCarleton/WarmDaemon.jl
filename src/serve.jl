@@ -157,7 +157,8 @@ function serve()::Union{}
     Usage.REPORT_PATH[] = joinpath(dirname(status), "usage")
     JOB_PATH[] = ENV["WARMD_JOB"]
     TestOrder.load!(joinpath(dirname(status), "durations.toml"))
-    journal("warmd ready, unloaded: hash $(ENV["WARMD_HASH"]) pid $(getpid()) threads $(Threads.nthreads()) socket $socket image $(unsafe_string(Base.JLOptions().image_file))")
+    limit = Governor.lift_collection_limit!()
+    journal("warmd ready, unloaded: hash $(ENV["WARMD_HASH"]) pid $(getpid()) threads $(Threads.nthreads()) socket $socket image $(unsafe_string(Base.JLOptions().image_file)) collection limit $(round(limit / 2^30; digits = 1)) GiB")
     # The gate revises on its own terms, so DaemonMode gets no reviser.
     DaemonMode.serve_sync(socket, false, DaemonMode.noreviser; print_stack = true)
     hard_exit(0)

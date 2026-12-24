@@ -88,6 +88,18 @@ end
     @test (during_swap.step, during_swap.wanted) == (0, :collect)
 end
 
+@testset "the daemon lifts Julia's own heap limit and keeps the hint for the governor" begin
+    hint = Base.JLOptions().heap_size_hint
+    before = G.collection_limit()
+    try
+        @test G.lift_collection_limit!() == Sys.total_memory() == G.collection_limit()
+        @test Base.JLOptions().heap_size_hint == hint
+        @test G.lift_collection_limit!(3gib) == 3gib
+    finally
+        G.lift_collection_limit!(before)
+    end
+end
+
 @testset "the step stops at the heap hint and while the box swaps" begin
     """Find the step with ample free memory."""
     step(room::Integer, swapping::Bool)::Int = G.bounded_step(10gib, room, swapping, defaults)
