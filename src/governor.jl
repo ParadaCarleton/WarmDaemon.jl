@@ -65,6 +65,8 @@ Set Julia's own heap limit from `limit` bytes and return the effective limit.
 The launcher computes the budget from RAM and the visible hard cgroup limits.
 `heap_room` reads the original `--heap-size-hint` from `Base.JLOptions()`.
 The stock collector schedules a full sweep when its measured heap exceeds 80% of the limit.
+That heap counts half-empty pages.
+With the hint as the limit, a long-lived daemon made every collection full with a third of its heap live.
 Other full-sweep triggers still apply.
 """
 function set_collection_limit!(limit::Integer)::UInt64
