@@ -8,22 +8,25 @@ function in_run(candidate::Module, script_module::Module)::Bool
     return true
 end
 
-"""The module that owns the function or type that a method with signature `signature` belongs to."""
-function callee_module(signature::Type)::Module
+"""Check whether every callee of `signature` belongs to this run."""
+function callee_in_run(signature::Type, script_module::Module)::Bool
     parameters = Base.unwrap_unionall(signature).parameters
     # A method with keywords has a second method, `kwcall(keywords, f, arguments...)`.
-    return owner_module(parameters[1] === typeof(Core.kwcall) ? parameters[3] : parameters[1])
+    return type_in_run(parameters[1] === typeof(Core.kwcall) ? parameters[3] : parameters[1], script_module)
 end
 
 """The type `T` that a `Type{T}` in a signature describes, or its type variable."""
 described_type(@nospecialize(type::Type)) = @static VERSION >= v"1.14-" ? Base.type_parameter(type) : only(type.parameters)
 
-owner_module(bound::TypeVar)::Module = owner_module(bound.ub)
-function owner_module(@nospecialize(type::Type))::Module
+"""Check whether all types allowed by a callee signature belong to this run."""
+type_in_run(bound::TypeVar, script_module::Module)::Bool = type_in_run(bound.ub, script_module)
+function type_in_run(@nospecialize(type::Type), script_module::Module)::Bool
     unwrapped = Base.unwrap_unionall(type)
-    unwrapped isa Union && return owner_module(unwrapped.a)
-    Base.isType(unwrapped) && return owner_module(described_type(unwrapped))
-    return unwrapped isa DataType ? parentmodule(unwrapped) : Core
+    if unwrapped isa Union
+        return type_in_run(unwrapped.a, script_module) && type_in_run(unwrapped.b, script_module)
+    end
+    Base.isType(unwrapped) && return type_in_run(described_type(unwrapped), script_module)
+    return unwrapped isa DataType && in_run(parentmodule(unwrapped), script_module)
 end
 
 """Return `run()`. Add to `files` the path of each file that `script_module` or a submodule includes meanwhile."""
@@ -45,7 +48,7 @@ function lent_methods(script_module::Module, files::AbstractSet{Symbol}, world::
     lent = Method[]
     Base.visit(Core.methodtable) do method
         method.primary_world > world && (in_run(method.module, script_module) || method.file in files) &&
-            !in_run(callee_module(method.sig), script_module) && push!(lent, method)
+            !callee_in_run(method.sig, script_module) && push!(lent, method)
     end
     return sort!(lent; by = method -> method.primary_world, rev = true)
 end
