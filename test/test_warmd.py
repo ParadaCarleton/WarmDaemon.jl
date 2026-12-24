@@ -1679,6 +1679,20 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
         lines = [line.split() for line in starts.read_text().splitlines()]
         assert [line[:2] + line[3:] for line in lines] == [["daemon", "toy", "1"]] * 2, lines
         assert not running(int(lines[0][2])) and running(int(lines[1][2]))
+        # The box runs the loop's script when it boots. A copy beside a live loop exits and leaves the loop's log.
+        script, log = lock.with_name("loop.sh"), lock.with_name("loop.log")
+        log.write_text("a line of the live loop\n")
+        assert subprocess.run(["sh", str(script)], env=env, timeout=30, check=False).returncode == 1
+        assert log.read_text() == "a line of the live loop\n" and len(starts.read_text().splitlines()) == 2
+        (loop,) = subprocess.run(["pgrep", "-f", f"^flock -n {re.escape(str(lock))} "], capture_output=True, text=True, check=True).stdout.split()
+        os.killpg(int(loop), signal.SIGKILL)
+        subprocess.run(["sh", "-c", f'sh "{script}" > /dev/null 2>&1 < /dev/null &'], check=True, env=env)
+        for _ in range(50):
+            if len(starts.read_text().splitlines()) == 3:
+                break
+            time.sleep(0.1)
+        *_, last = [line.split() for line in starts.read_text().splitlines()]
+        assert last[:2] + last[3:] == ["daemon", "toy", "1"] and running(int(last[2])), last
     finally:
         for pid in subprocess.run(["pgrep", "-f", str(lock)], capture_output=True, text=True).stdout.split():
             os.killpg(int(pid), signal.SIGKILL)

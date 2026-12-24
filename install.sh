@@ -7,7 +7,7 @@
 # Install warmd on BOX and restart the daemon of REPO there. Copies the tracked files of this checkout to
 # BOX:~/.local/share/warmd, and those of REPO to the daemon's tree, so the daemon never starts on a tree that lacks a
 # hashed file. Systemd boxes get the user unit warmd@NAME, enabled and restarted. Other boxes get a shell loop over
-# `warmd daemon NAME`.
+# `warmd daemon NAME`, in ~/.local/state/warmd/NAME/loop.sh. Run that script when such a box boots; a second loop exits.
 # Set a permanent memory limit with MemoryMax, in a drop-in under ~/.config/systemd/user/warmd@.service.d. The daemon's
 # heap size follows MemoryMax. It ignores MemoryHigh, which a memory watchdog lowers for seconds.
 # Refuses while a client holds the daemon's lock.
@@ -56,7 +56,6 @@ agent_path='$HOME/.local/share/mise/shims:$HOME/.local/bin:$HOME/.juliaup/bin:/u
 # Regression: a shell without the user bus read "offline" and started a loop outside the unit's memory cap.
 $unit_box || $mac_box || run 'test ! -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/private"' ||
     refuse "$box runs a systemd user manager this shell cannot reach; install from a shell with the user bus"
-threads_setting=${side_threads:+WARMD_THREADS=$side_threads }
 loop_command="while :; do WARMD_SUPERVISED=1 ~/$code/bin/warmd daemon $name; sleep 20; done"
 # End loops from this install home. A shell without its flock parent still has its original HOME.
 end_loops="python3 - '$state/loop.lock' '$code/bin/warmd' '$name' '$loop_command' <<'PY'
@@ -175,6 +174,11 @@ else
     else
         wait_free loop.lock
         # setsid makes flock lead the loop's process group, so one kill ends it, its daemon start and the server.
-        run "${threads_setting}setsid nohup flock -n ~/$state/loop.lock sh -c '$loop_command' > ~/$state/loop.log 2>&1 < /dev/null &"
+        # The script appends to the log: a second copy must not empty the log of the loop that holds the lock.
+        run "cat > ~/$state/loop.sh" <<LOOP
+${side_threads:+export WARMD_THREADS=$side_threads}
+exec setsid nohup flock -n ~/$state/loop.lock sh -c '$loop_command' >> ~/$state/loop.log 2>&1 < /dev/null
+LOOP
+        run "rm -f ~/$state/loop.log; sh ~/$state/loop.sh > /dev/null 2>&1 < /dev/null &"
     fi
 fi
