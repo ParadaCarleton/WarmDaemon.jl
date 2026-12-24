@@ -347,14 +347,17 @@ function serve_request(request::Request, script_module::Module)::Int
         # A client that stays gets no exit for its own end; one that left keeps the daemon busy until it is clean.
         CLIENT_LEFT[] || (busy[] = false)
         try
-            ended = end_leftover_children!(children_before)
-            set_arguments!(script_module, String[])
-            Core.eval(Base, :(PROGRAM_FILE = $program))
-            foreach(key -> delete!(ENV, key), setdiff(keys(ENV), keys(saved)))
-            merge!(ENV, saved)
-            Base.ACTIVE_PROJECT[] == active_project || Base.set_active_project(active_project)
-            if files !== nothing && Base.get_world_counter() > world
-                Base.invokelatest(delete_lent_methods!, script_module, run_paths(files), world)
+            try
+                ended = end_leftover_children!(children_before)
+                set_arguments!(script_module, String[])
+                Core.eval(Base, :(PROGRAM_FILE = $program))
+                foreach(key -> delete!(ENV, key), setdiff(keys(ENV), keys(saved)))
+                merge!(ENV, saved)
+                Base.ACTIVE_PROJECT[] == active_project || Base.set_active_project(active_project)
+            finally
+                if files !== nothing && Base.get_world_counter() > world
+                    Base.invokelatest(delete_lent_methods!, script_module, run_paths(files), world)
+                end
             end
             bindings = Base.invokelatest(clear_globals!, script_module)
             release_memory()

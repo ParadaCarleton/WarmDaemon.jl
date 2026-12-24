@@ -1930,6 +1930,7 @@ LIVE_FILES = {
     "held.jl": 'GC.gc(true)\nprintln("HELD ", Main.HELD.value === nothing ? "freed" : "kept")\n',
     "stand_in.jl": ('using Toy\nToy.norm1(::Toy.Point) = -1\n@eval Toy (point::Point)() = point.x\n'
                     'println("STAND-IN ", Toy.norm1(Toy.Point(3)), " ", Toy.Point(3)())\n'),
+    "failed_cleanup.jl": 'using Toy\nToy.norm1(::Toy.Point) = -2\nARGS = nothing\n',
     "own_method.jl": 'using Toy\nprintln("OWN ", Toy.norm1(Toy.Point(3)), " ", hasmethod(Toy.Point(3), Tuple{}))\n',
 }
 
@@ -2032,6 +2033,15 @@ def test_a_scripts_stand_in_for_a_package_method_ends_with_its_run(live: tuple[P
     stand_in = live_client(live, "run", "stand_in.jl")
     own = live_client(live, "run", "own_method.jl")
     assert stand_in.returncode == 0 and "STAND-IN -1 3" in stand_in.stdout, stand_in.stdout + stand_in.stderr
+    assert own.returncode == 0 and "OWN 3 false" in own.stdout, own.stdout + own.stderr
+
+
+@JULIA_TESTS
+def test_method_cleanup_runs_if_restoring_arguments_fails(live: tuple[Path, Path]) -> None:
+    failed = live_client(live, "run", "failed_cleanup.jl")
+    own = live_client(live, "run", "own_method.jl")
+    assert failed.returncode != 0
+    assert "TypeError" in failed.stdout + failed.stderr
     assert own.returncode == 0 and "OWN 3 false" in own.stdout, own.stdout + own.stderr
 
 
