@@ -92,11 +92,11 @@ end
     hint = Base.JLOptions().heap_size_hint
     before = G.collection_limit()
     try
-        @test G.lift_collection_limit!() == Sys.total_memory() == G.collection_limit()
+        @test G.set_collection_limit!(3gib) == G.collection_limit() == 3gib
         @test Base.JLOptions().heap_size_hint == hint
-        @test G.lift_collection_limit!(3gib) == 3gib
+        @test_throws ArgumentError G.set_collection_limit!(0)
     finally
-        G.lift_collection_limit!(before)
+        G.set_collection_limit!(before)
     end
 end
 

@@ -966,9 +966,11 @@ def daemon(name: str) -> int:
     sysimage = [] if problem else [f"--sysimage={image.path}"]
     # Julia marks on half of `-t` by default, which idles cores in allocation-heavy jobs; mark on all of them.
     try:
-        heap = memory_budget() * 3 // 4 // 2**20
+        budget = memory_budget()
     except (OSError, ValueError, subprocess.CalledProcessError) as problem:
         fail(f"cannot determine the daemon heap hint: {problem}")
+    heap = budget * 3 // 4 // 2**20
+    environment["WARMD_MEMORY_BUDGET"] = str(budget)
     # Keep the lock in the server until it exits. A slow shutdown can still unlink its socket after the launcher exits.
     lock_fd = alive.fileno()
     environment["WARMD_DAEMON_LOCK_FD"] = str(lock_fd)

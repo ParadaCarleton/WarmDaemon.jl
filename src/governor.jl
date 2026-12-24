@@ -61,12 +61,14 @@ collection: the step counts from the heap the next one leaves, without today's g
 heap_room(hint::Integer, live::Integer)::Int = iszero(hint) ? typemax(Int) : Int(hint) - Int(live)
 
 """
-Raise Julia's own heap limit to `limit` bytes, by default the memory Julia sees (`Sys.total_memory`, cgroup-bounded), and
-return the limit. `--heap-size-hint` stays in `Base.JLOptions()`, so `heap_room` still reads it. Julia makes every collection
+Set Julia's own heap limit from `limit` bytes and return the effective limit.
+The launcher computes the budget from RAM and the visible hard cgroup limits.
+`--heap-size-hint` stays in `Base.JLOptions()`, so `heap_room` still reads it. Julia makes every collection
 full once its heap passes 80% of its limit, and the heap counts half-empty pages: on winwsl a fit's heap passed that mark
 with a third of it live, and the fit's passes ran 7% faster with the limit at the box's memory.
 """
-function lift_collection_limit!(limit::Integer = Sys.total_memory())::UInt64
+function set_collection_limit!(limit::Integer)::UInt64
+    limit > 0 || throw(ArgumentError("the collection limit must be positive"))
     ccall(:jl_gc_set_max_memory, Cvoid, (UInt64,), limit)
     return collection_limit()
 end

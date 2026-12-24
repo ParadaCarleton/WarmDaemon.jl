@@ -2551,7 +2551,8 @@ def test_the_darwin_branches_of_the_memory_and_cpu_readings(monkeypatch: pytest.
 
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="cgroups are a Linux feature")
-def test_a_passing_squeeze_leaves_the_heap_size_of_a_new_daemon_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_passing_squeeze_leaves_the_heap_size_of_a_new_daemon_alone(state: Path, tmp_path: Path,
+                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
     """A watchdog lowers memory.high for seconds. A hard limit on the unit or on a parent still counts."""
     ram, unit, membership = 32 * 2**30, tmp_path / "jobs.slice" / "daemon.service", tmp_path / "membership"
     unit.mkdir(parents=True)
@@ -2568,6 +2569,24 @@ def test_a_passing_squeeze_leaves_the_heap_size_of_a_new_daemon_alone(tmp_path: 
     assert warmd.memory_budget(membership, tmp_path) == ram // 8
     membership.write_text("0::/\n")
     assert warmd.memory_budget(membership, tmp_path) == ram // 8
+
+    membership.write_text("0::/jobs.slice/daemon.service\n")
+    (tmp_path / "memory.max").unlink()
+    launch = tmp_path / "launch"
+    path = fake_julia(tmp_path, '[[ $ARGV == *serve* ]] || exit 0\n'
+                      f'printf "%s\\n%s\\n" "$WARMD_MEMORY_BUDGET" "$ARGV" > {shlex.quote(str(launch))}\n'
+                      'touch "$WARMD_STATUS"\n')
+    make_repo(state / "toy" / "tree")
+    read_budget = warmd.memory_budget
+    monkeypatch.setattr(warmd, "memory_budget", lambda: read_budget(membership, tmp_path))
+    monkeypatch.setattr(warmd, "STATE", state)
+    monkeypatch.setenv("PATH", path)
+    monkeypatch.setenv("WARMD_SUPERVISED", "1")
+    monkeypatch.setenv("WARMD_THREADS", "2")
+    assert warmd.daemon("toy") == 0
+    budget, arguments = launch.read_text().splitlines()
+    assert int(budget) == ram // 4
+    assert "--heap-size-hint=6144M" in arguments.split()
 
 
 @pytest.mark.parametrize("invalid_limit", ["malformed", "directory"])
