@@ -146,9 +146,14 @@ During a governed job, read `governor.log` in the daemon's state directory, for 
 The governor logs changes between zero and positive increments, collections, and releases.
 It also logs a reading after 30 seconds without a log entry.
 Each reading includes the room below the heap hint even when the cap is off.
-At start the daemon sets Julia's own heap limit from the same memory budget as the heap hint, so full collections start only near that budget. The heap hint still bounds the governor's step.
 It also includes the increment, free memory, the reusable part of it, live heap, swap state, and action.
 At the start of a job, the governor trims a log over 4 MiB to its last 1 MiB.
+
+At daemon start, warmd sets Julia's internal heap limit to the budget used to calculate the heap hint.
+The stock collector schedules a full sweep when its measured heap exceeds 80% of that limit.
+Other full-sweep triggers still apply.
+The governor uses the original heap hint when its heap cap is enabled.
+
 To disable the governor, add this line to `startup`.
 
 ```julia

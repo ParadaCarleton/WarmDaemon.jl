@@ -88,16 +88,22 @@ end
     @test (during_swap.step, during_swap.wanted) == (0, :collect)
 end
 
-@testset "the daemon lifts Julia's own heap limit and keeps the hint for the governor" begin
+@testset "setting the collector limit preserves the heap hint and allows an explicit full sweep" begin
+    script = """
+    using Test
+    using WarmDaemon: Governor as G
     hint = Base.JLOptions().heap_size_hint
-    before = G.collection_limit()
-    try
-        @test G.set_collection_limit!(3gib) == G.collection_limit() == 3gib
-        @test Base.JLOptions().heap_size_hint == hint
-        @test_throws ArgumentError G.set_collection_limit!(0)
-    finally
-        G.set_collection_limit!(before)
-    end
+    @test hint == 768 * 2^20
+    @test G.set_collection_limit!(3 * G.GIB) == G.collection_limit() == 3 * G.GIB
+    @test Base.JLOptions().heap_size_hint == hint
+    @test_throws ArgumentError G.set_collection_limit!(0)
+    @test ccall(:jl_gc_live_bytes, Int64, ()) < G.GIB
+    before = Base.gc_num().full_sweep
+    GC.gc(true)
+    @test Base.gc_num().full_sweep > before
+    """
+    command = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) --heap-size-hint=768M -e $script`
+    @test success(command)
 end
 
 @testset "the step stops at the heap hint and while the box swaps" begin

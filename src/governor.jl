@@ -63,9 +63,9 @@ heap_room(hint::Integer, live::Integer)::Int = iszero(hint) ? typemax(Int) : Int
 """
 Set Julia's own heap limit from `limit` bytes and return the effective limit.
 The launcher computes the budget from RAM and the visible hard cgroup limits.
-`--heap-size-hint` stays in `Base.JLOptions()`, so `heap_room` still reads it. Julia makes every collection
-full once its heap passes 80% of its limit, and the heap counts half-empty pages: on winwsl a fit's heap passed that mark
-with a third of it live, and the fit's passes ran 7% faster with the limit at the box's memory.
+`heap_room` reads the original `--heap-size-hint` from `Base.JLOptions()`.
+The stock collector schedules a full sweep when its measured heap exceeds 80% of the limit.
+Other full-sweep triggers still apply.
 """
 function set_collection_limit!(limit::Integer)::UInt64
     limit > 0 || throw(ArgumentError("the collection limit must be positive"))
@@ -73,7 +73,7 @@ function set_collection_limit!(limit::Integer)::UInt64
     return collection_limit()
 end
 
-"""Julia's own heap limit in bytes, the mark whose 80% makes every collection full."""
+"""Julia's internal heap limit in bytes."""
 collection_limit()::UInt64 = ccall(:jl_gc_get_max_memory, UInt64, ())
 
 """The pages swapped out since boot, from the text of Linux's `/proc/vmstat`."""
