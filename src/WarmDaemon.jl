@@ -25,12 +25,14 @@ include("governor.jl")
 include("usage.jl")
 include("runner.jl")
 include("gate.jl")
+include("run_methods.jl")
 include("request.jl")
 include("serve.jl")
 
 function __init__()::Nothing
     JOURNAL[] = fdio(ccall(:dup, Cint, (Cint,), 2), true)
     push!(Base.include_callbacks, note_include)
+    push!(Base.include_callbacks, note_run_include)
     return nothing
 end
 

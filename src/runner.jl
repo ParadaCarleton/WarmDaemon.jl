@@ -167,21 +167,20 @@ function build_item!(mod::Module, item::Item)::Nothing
     for setup in item.setups
         Core.eval(mod, Expr(:using, Expr(:., :Main, setup)))
     end
-    body, imported = Any[], imported_names(item.body.args)
+    body, imported, line = Any[], imported_names(item.body.args), LineNumberNode(1, Symbol(item.file))
     for statement in item.body.args
+        statement isa LineNumberNode && (line = statement)
         # Hoisted code (modules, imports, method extensions) runs here at build time, so it keeps its docstrings.
         if hoistable(statement, imported)
-            Core.eval(mod, statement)
+            Core.eval(mod, Expr(:toplevel, line, statement))  # with its line, so that the stack names the item's file
         elseif Meta.isexpr(statement, :const)
             push!(body, without_docstrings(statement.args[1]))
         else
             push!(body, without_docstrings(statement))
         end
     end
-    Core.eval(mod, :(function __body__()::Nothing
-        $(body...)
-        return nothing
-    end))
+    # Without `quote`, which would give the function this file: the stack names the item's file.
+    Core.eval(mod, Expr(:function, :(__body__()::Nothing), Expr(:block, body..., :(return nothing))))
     return nothing
 end
 
@@ -491,6 +490,7 @@ function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::M
     names = gpu_only ? filter(!=(GPU_ONLY), args) : args
     (; test_files, setup_files) = suite_files(suite)
     files = isempty(names) ? test_files : joinpath.(SETTINGS[].tree, names)
+    add_run_files!([setup_files; files])
     run_once(selection::ItemSelection) = run_suite(files; setup_files, SETTINGS[].gpu_packages, selection)
     gpu_only && return run_once(GpuItems).passed ? 0 : 1
     return run_with_cpu_floor(run_once, isempty(names) ? suite.cpu_use_floor : nothing)

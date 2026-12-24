@@ -146,6 +146,25 @@ function run_gated(dir::String, source::String; floor::Float64 = 0.0)::Tuple{Int
     return captured(() -> W.run_tests(W.ItemSuite(dir, ["_tests.jl"], ["_testsetup.jl"], floor), String[], Module(:Gated)))
 end
 
+@testset "a file that a suite's items or setups include is the suite's; a file that other code includes meanwhile is not" begin
+    # Benchmarks and tests include the same helper files: a script that includes one after the tests needs no restart.
+    dir, outside = mktempdir(), Module(:Outside)
+    helpers = [joinpath(dir, "$name.jl") for name in ("direct", "called", "spawned", "nested", "setup", "hook")]
+    foreach(helper -> write(helper, "x = 1\n"), helpers)
+    direct, called, spawned, nested, setup, hook = helpers
+    write(direct, "include($(repr(nested)))\n")
+    Base.include_string(outside, "load_hook() = Base.include(@__MODULE__, $(repr(hook)))", joinpath(dir, "outside.jl"))
+    Core.eval(Main, :(const load_hook = $(Base.invokelatest(getglobal, outside, :load_hook))))
+    source = "@testsetup module Includes\ninclude($(repr(setup)))\nend\n" *
+             "@testitem \"includes\" setup = [Includes] tags = [:alone] begin\n    include($(repr(direct)))\n    f() = include($(repr(called)))\n    f()\n" *
+             "    fetch(Threads.@spawn include($(repr(spawned))))\n    @test Main.load_hook() == 1\nend\n"
+    suite_run = W.ScriptRun(Module(:Suite))
+    code, printed = Base.ScopedValues.with(() -> run_gated(dir, source), W.SCRIPT_RUN => suite_run)
+    @test code == 0 || error(printed)
+    @test suite_run.files.value == Set(Symbol.([joinpath(dir, "gated_tests.jl"), direct, called, spawned, nested, setup]))
+    @test filter(helper -> haskey(W.OTHER_FILES.value, Symbol(helper)), helpers) == [hook]
+end
+
 @testset "a cold whole suite runs again, and its warm run faces the CPU-use floor" begin
     tests = join("    @test $i + 2 == $(i + 2)\n" for i in 0:299)
     source = "@testitem \"compiles once\" begin\n    sleep(1)\n$(tests)end\n"

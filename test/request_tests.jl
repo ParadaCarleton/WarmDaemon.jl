@@ -1,3 +1,4 @@
+using Base.ScopedValues: with
 using DaemonMode: DaemonMode
 using Supposition: Data, @check
 
@@ -223,6 +224,177 @@ end
     @test held.value === nothing
     @test Base.invokelatest(getglobal, external, :cache)[] == 1
     @test count(global_info -> global_info.name === Symbol("Nested.retained"), kept) == 1
+end
+
+@testset "a run's methods for other modules end with the run; its own functions stay" begin
+    @test W.described_type(Type{String}) === String
+    @test W.described_type(Base.unwrap_unionall(Type{T} where {T<:AbstractVector})) isa TypeVar
+    package = Core.eval(Main, :(module Lender
+        plain(x) = "package"
+        caller(x) = plain(x)
+        keyword(x; scale = 1) = x * scale
+        evaluated(x) = "package"
+        patched(x) = "package"
+        deleted(x) = "package"
+        twice(x) = "package"
+        struct Point; a::Int; end
+        struct Box{T}; a::T; end
+    end))
+    script_module = Module()
+    isdefined(script_module, :include) || Core.eval(script_module, :(include(path) = Base.include($script_module, path)))
+    called = (name::Symbol, arguments::Any...; keywords...) ->
+        Base.invokelatest(getglobal(package, name), arguments...; keywords...)
+    @test !applicable(called, "caller", 1)
+    @test called(:caller, 1) == "package"
+    script_run = W.ScriptRun(script_module)
+    mktempdir() do folder
+        script, stand_in = joinpath(folder, "script.jl"), joinpath(folder, "stand_in.jl")
+        patch, late = joinpath(folder, "patch.jl"), joinpath(folder, "late.jl")
+        write(stand_in, "@eval Main.Lender evaluated(x) = \"run\"\n")
+        write(patch, "patched(x) = \"run\"\n")
+        write(late, "loaded() = 1\n")
+        write(script, """
+            include("stand_in.jl")
+            import Main.Lender
+            require(path) = Base.include(Lender, path)  # the loader's name
+            require("$patch")
+            Lender.plain(x) = "run"
+            Lender.keyword(x; scale = 5) = -x * scale
+            Lender.twice(x) = "first"
+            Lender.twice(x) = "second"
+            Lender.deleted(x) = "run"
+            Base.delete_method(which(Lender.deleted, (Int,)))
+            Lender.Point(text::String) = Lender.Point(length(text))
+            Lender.Box{T}(::Nothing) where {T} = Lender.Box{T}(zero(T))
+            Core.kwcall(::NamedTuple{(:warmd_probe,)}) = :raw_keyword
+            struct Mine end
+            own(x; scale = 2) = x * scale
+            (::Mine)(x) = x
+            (::Union{Mine, Lender.Point})() = :run
+            """)
+        with(() -> fetch(Threads.@spawn Base.include(script_module, script)), W.SCRIPT_RUN => script_run)
+        Base.include(script_module, late)  # outside the scope
+        @test script_run.files.value == Set(Symbol.([script, stand_in, patch]))
+    end
+    @test [called(name, 1) for name in (:caller, :evaluated, :patched, :twice, :deleted)] == ["run", "run", "run", "second", "package"]
+    @test Base.invokelatest(() -> package.Point(1)()) === :run
+    @test Base.invokelatest(Core.kwcall, (warmd_probe = true,)) === :raw_keyword
+    @test called(:keyword, 1) == -5 && called(:keyword, 1; scale = 2) == -2 && called(:Point, "abc").a == 3
+    @test all(isempty, W.given_methods(W.ScriptRun(script_module, Base.get_world_counter(), script_run.files)))
+    @test Base.invokelatest(W.delete_lent_methods!, script_run) === nothing
+    @test all(called(name, 1) == "package" for name in (:caller, :evaluated, :patched, :twice, :deleted))
+    @test called(:keyword, 1) == 1 && called(:keyword, 1; scale = 2) == 2
+    @test_throws MethodError called(:Point, "abc")
+    @test_throws MethodError Base.invokelatest(() -> package.Point(1)())
+    @test_throws MethodError Base.invokelatest(Core.kwcall, (warmd_probe = true,))
+    @test_throws MethodError Base.invokelatest(package.Box{Int}, nothing)
+    @test Base.invokelatest(() -> script_module.own(1; scale = 3)) == 3 && Base.invokelatest(() -> script_module.Mine()(4)) == 4
+end
+
+@testset "other code keeps the methods that it evaluates during a run; a file that the script includes too restarts the daemon" begin
+    folder, script_module, third = mktempdir(), Module(), Module(:Third)
+    script = joinpath(folder, "script.jl")
+    # `Late` comes from its image and `Raw`, which has no UUID, from its source files. `beside` includes a file outside `src`.
+    files = (Late = (:baked, :started, :spawned, :called_back, :on_call, :outside), Raw = (:raw,), Fresh = ())
+    for (package, project, head, body) in (
+            (:Late, "name = \"Late\"\nuuid = \"5e3f6f0a-2f7d-4a52-9a2a-0d8f3b1c9e11\"\n", "", """
+                include("../baked.jl")
+                beside(name, target = Late) = Base.include(target, joinpath(dirname(@__DIR__), "\$name.jl"))
+                module Inner end
+                function __init__()
+                    beside("started")
+                    wait(Threads.@spawn beside("spawned"))
+                    push!(Base.package_callbacks, _ -> beside("called_back"))
+                end
+                """),
+            (:Fresh, "name = \"Fresh\"\nuuid = \"0f8c3a52-6d1e-4b7a-8a35-2c9d7e4b1f60\"\n", "", "const callback = let scale = 2; x::Int -> scale * x end"),
+            (:Raw, "", "__precompile__(false)", """
+                include("../raw.jl")
+                import Test
+                checked(xs) = Test.@test all(x > 0 for x in xs)  # its closure has no file of this package
+                macro stand_in(callee) :(\$(esc(callee))() = :run) end
+                """))
+        mkpath(joinpath(folder, "$package", "src"))
+        isempty(project) || write(joinpath(folder, "$package", "Project.toml"), project)
+        write(joinpath(folder, "$package", "src", "$package.jl"), "$head\nmodule $package\n$body\nend\n")
+        foreach(name -> write(joinpath(folder, "$package", "$name.jl"), "$name() = :package\n"), files[package])
+    end
+    isdefined(script_module, :include) || Core.eval(script_module, :(include(path) = Base.include($script_module, path)))
+    Core.eval(script_module, :(const Third = $third))
+    foreach(name -> write(joinpath(folder, "Late", "$name.jl"), "$name() = :included\n"), ("first", "hook", "inner", "plain"))
+    function finished_run(code::String)
+        write(script, code)
+        script_run = W.ScriptRun(script_module)
+        with(() -> Base.include(script_module, script), W.SCRIPT_RUN => script_run)
+        return script_run
+    end
+    push!(LOAD_PATH, folder)
+    callbacks = copy(Base.package_callbacks)
+    try
+        script_run = finished_run("using Late, Raw\nLate.beside(\"on_call\")\nLate.beside(\"hook\", Third)\n")
+        @test all(isempty, W.given_methods(script_run))
+        @test Base.invokelatest(W.delete_lent_methods!, script_run) === nothing
+        late = Base.invokelatest(getglobal, script_module, :Late)
+        # Between two runs, code includes files into a package, its submodule and a module of no package.
+        Base.invokelatest(late.beside, "outside")
+        for (target, name) in ((late.Inner, "inner"), (third, "plain"))
+            Base.include(target, joinpath(folder, "Late", "$name.jl"))
+        end
+        for (package, names) in pairs(files), name in names
+            @test Base.invokelatest(Base.invokelatest(getglobal, Base.invokelatest(getglobal, script_module, package), name)) === :package
+        end
+        # A later run includes files of an image, of a package that the first run loaded, and of calls in and after the first run.
+        for (package, shared) in (("Late", ["baked.jl"]), ("Late", ["src/Late.jl", "baked.jl", "spawned.jl", "started.jl"]),
+                                  ("Raw", ["src/Raw.jl", "raw.jl"]), ("Late", ["on_call.jl"]), ("Late", ["outside.jl"]),
+                                  ("Late", ["hook.jl"]), ("Late", ["inner.jl"]), ("Late", ["plain.jl"]))
+            script_run = finished_run("Base.include(Third, \"$package/$(first(shared))\")")
+            paths = joinpath.(folder, package, shared)
+            @test W.shared_files(script_run) == Set(Symbol.(paths))
+            @test occursin(join(sort(paths), ", "), Base.invokelatest(W.delete_lent_methods!, script_run))
+        end
+        @test Base.invokelatest(Base.invokelatest(getglobal, third, :on_call)) === :package  # nothing deleted
+        # A package's include is the run's first act: no method raised the world age before it.
+        script_run = finished_run("Late.beside(\"first\")")
+        @test all(isempty, W.given_methods(script_run))
+        # A run's file evaluates a method into a package; a macro of a package defines one in the run's module.
+        for (code, name) in (("@eval Late started() = :run", :started), ("Raw.@stand_in Late.spawned", :spawned))
+            script_run, replaced = finished_run(code), Base.invokelatest(getglobal, late, name)
+            @test Base.invokelatest(replaced) === :run
+            @test Base.invokelatest(W.delete_lent_methods!, script_run) === nothing
+            @test Base.invokelatest(replaced) === :package
+        end
+        # A text can come from the script or from a package, also under the name of a package's file and in a new module.
+        for (code, name) in (("Base.include_string(Late, \"baked() = :text\")", "baked"),
+                             ("Base.include_string(Raw, \"raw() = :text\", joinpath(dirname(dirname(pathof(Raw))), \"raw.jl\"))", "raw"),
+                             ("Base.include_string(Module(:Scratch), \"scratch() = :text\")", "scratch"))
+            script_run = finished_run(code)
+            unknown = only(W.given_methods(script_run).unknown)
+            @test unknown.name === Symbol(name)
+            @test occursin("the script or a package defined $name()", Base.invokelatest(W.delete_lent_methods!, script_run))
+            @test Base.invokelatest(Base.invokelatest(getglobal, unknown.module, unknown.name)) === :text
+        end
+        # A run loads a package from its image and gives a method to the closure in it.
+        script_run = finished_run("using Fresh\nBase.include_string(Fresh, \"(::typeof(callback))() = :text\")")
+        fresh = Base.invokelatest(getglobal, script_module, :Fresh)
+        @test only(W.given_methods(script_run).unknown).sig === Tuple{typeof(Base.invokelatest(getglobal, fresh, :callback))}
+    finally
+        copy!(Base.package_callbacks, callbacks)
+        pop!(LOAD_PATH)
+    end
+end
+
+@testset "a run's method goes also when a newer method hides it" begin
+    package = Core.eval(Main, :(module Hiding; hidden() = "package"; end))
+    script_run = W.ScriptRun(Module())
+    Core.eval(script_run.script_module, :($package.hidden() = "run"))
+    other = joinpath(mktempdir(), "other.jl")
+    write(other, "hidden() = \"newer\"\n")
+    Base.include(package, other)  # outside the run
+    newer = which(package.hidden, ())
+    Base.invokelatest(W.delete_lent_methods!, script_run)
+    @test Base.invokelatest(package.hidden) == "newer"
+    Base.delete_method(newer)
+    @test Base.invokelatest(package.hidden) == "package"
 end
 
 @testset "a run's leftover child processes end with the run" begin

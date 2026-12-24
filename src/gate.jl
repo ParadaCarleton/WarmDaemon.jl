@@ -130,8 +130,8 @@ function retried_extension_problems()::Vector{String}
     return sort!(union((failed.problem for failed in values(UNPROVEN)), extension_problems()))
 end
 
-"""Reason to restart before the next request after a failed revision may have changed definitions."""
-const HALF_REVISED = Ref{Union{Nothing, String}}(nothing)
+"""Reason to restart before the next request: a failed revision, or a run whose methods cannot be told from a package's."""
+const RESTART_REASON = Ref{Union{Nothing, String}}(nothing)
 
 """Apply queued revisions. Report deferred errors and mark a failed pass that may have changed definitions."""
 function revise_pending!()::Union{Nothing, String}
@@ -143,7 +143,7 @@ function revise_pending!()::Union{Nothing, String}
         Revise.revise(; throw = true)
     catch problem
         if problem isa Revise.ReviseEvalException || Base.get_world_counter() != world
-            HALF_REVISED[] = "a revision failed after it began applying edits"
+            RESTART_REASON[] = "a revision failed after it began applying edits"
         end
         rethrow()
     end
@@ -153,7 +153,7 @@ function revise_pending!()::Union{Nothing, String}
          if isnothing(previous_errors) || get(previous_errors, (data, file), nothing) !== details]
     end
     (isnothing(failures) || isempty(failures)) && return nothing
-    HALF_REVISED[] = "a revision failed after it began applying edits"
+    RESTART_REASON[] = "a revision failed after it began applying edits"
     return "Revise failed:\n" * join(sort!(["$(failure.file): $(sprint(showerror, failure.problem))" for failure in failures]), "\n")
 end
 

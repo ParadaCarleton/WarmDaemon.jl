@@ -1928,6 +1928,14 @@ LIVE_FILES = {
     "hold.jl": ('held = zeros(2^20)\ntotal() = sum(held)\nCore.eval(Main, :(HELD = $(WeakRef(held))))\n'
                 'const kept = zeros(2^23 + 2^20)\nprintln("HOLD ", total())\n'),
     "held.jl": 'GC.gc(true)\nprintln("HELD ", Main.HELD.value === nothing ? "freed" : "kept")\n',
+    "stand_in.jl": ('using Toy\nToy.norm1(::Toy.Point) = -1\n@eval Toy (point::Point)() = point.x\n'
+                    'println("STAND-IN ", Toy.norm1(Toy.Point(3)), " ", Toy.Point(3)())\n'),
+    "failed_cleanup.jl": 'using Toy\nToy.norm1(::Toy.Point) = -2\nARGS = nothing\n',
+    "own_method.jl": 'using Toy\nprintln("OWN ", Toy.norm1(Toy.Point(3)), " ", hasmethod(Toy.Point(3), Tuple{}))\n',
+    "shared_file.jl": 'Core.eval(Main, :(BEFORE_RESTART = 1))\ninclude("Toy/src/Toy.jl")\nprintln("SHARED ", Toy.norm1(Toy.Point(-3)))\n',
+    "text.jl": ('using Toy\nCore.eval(Main, :(BEFORE_RESTART = 1))\nBase.include_string(Toy, "norm1(::Point) = -1")\n'
+                'println("TEXT ", Toy.norm1(Toy.Point(3)))\n'),
+    "restarted.jl": 'println("RESTARTED ", !isdefined(Main, :BEFORE_RESTART))\n',
 }
 
 
@@ -2024,6 +2032,33 @@ def test_the_daemon_frees_a_runs_plain_globals_and_names_its_large_constants(liv
 
 
 @JULIA_TESTS
+def test_a_scripts_stand_in_for_a_package_method_ends_with_its_run(live: tuple[Path, Path]) -> None:
+    """Regression: a timing script replaced a package's method, and 23 tests of the next job called the stand-in."""
+    stand_in = live_client(live, "run", "stand_in.jl")
+    own = live_client(live, "run", "own_method.jl")
+    assert stand_in.returncode == 0 and "STAND-IN -1 3" in stand_in.stdout, stand_in.stdout + stand_in.stderr
+    assert own.returncode == 0 and "OWN 3 false" in own.stdout, own.stdout + own.stderr
+
+
+@JULIA_TESTS
+@pytest.mark.parametrize(("script", "printed"), [("shared_file.jl", "SHARED 3"), ("text.jl", "TEXT -1")])
+def test_the_daemon_restarts_when_it_cannot_tell_a_scripts_methods(live: tuple[Path, Path], script: str, printed: str) -> None:
+    """A package can include the script's file too, or evaluate text itself, so the next request starts cold."""
+    unclear, after = live_client(live, "run", script), live_client(live, "run", "restarted.jl")
+    assert unclear.returncode == 0 and printed in unclear.stdout, unclear.stdout + unclear.stderr
+    assert after.returncode == 0 and "RESTARTED true" in after.stdout, after.stdout + after.stderr
+
+
+@JULIA_TESTS
+def test_method_cleanup_runs_if_restoring_arguments_fails(live: tuple[Path, Path]) -> None:
+    failed = live_client(live, "run", "failed_cleanup.jl")
+    own = live_client(live, "run", "own_method.jl")
+    assert failed.returncode != 0
+    assert "TypeError" in failed.stdout + failed.stderr
+    assert own.returncode == 0 and "OWN 3 false" in own.stdout, own.stdout + own.stderr
+
+
+@JULIA_TESTS
 def test_a_live_script_suite_without_preload_runs_warm_twice(tmp_path: Path) -> None:
     """Regression: a script-mode daemon without `preload` never loaded its package, so every run failed the Revise gate
     ("Revise tracks no package file") and exited 77. Then the sync deleted the
@@ -2034,7 +2069,9 @@ def test_a_live_script_suite_without_preload_runs_warm_twice(tmp_path: Path) -> 
     files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/") and not name.endswith("_tests.jl")},
              "Toy/test/Project.toml": LIVE_FILES["Toy/test/Project.toml"].replace("\n\n[sources]\n", '\nExtra = "0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a10"\n\n[sources]\nExtra = {path = "../../Extra"}\n'),
              "Extra/Project.toml": extra, "Extra/src/Extra.jl": "module Extra\nthree() = 3\nend\n",
-             "Toy/test/runtests.jl": 'using Test, Toy, Extra\n@testset "norm" begin\n    @test Toy.norm1(Toy.Point(-2)) == 2\n    @test Extra.three() == 3\nend\n'}
+             "Toy/test/runtests.jl": ('using Test, Toy, Extra\n@testset "norm" begin\n'
+                                      '    @test Toy.norm1(Toy.Point(-2)) == 2\n    @test Extra.three() == 3\nend\n'
+                                      'Toy.norm1(::Toy.Point) = -1\n')}
     config = CONFIG.replace('mode = "testitems"\ndir = "test"\n', 'mode = "script"\nentry = "test/runtests.jl"\n')
     with own_daemon(repo, files, config) as state:
         runs = [live_client((state, repo), "test") for _ in range(2)]
@@ -2239,13 +2276,9 @@ def test_a_client_that_leaves_a_waiting_job_interrupts_it_and_the_daemon_stays(l
 @JULIA_TESTS
 def test_a_cancelled_request_with_failed_cleanup_retires_the_daemon(live: tuple[Path, Path]) -> None:
     state, repo = live
-    (repo / "arm-cleanup.jl").write_text('import WarmDaemon\n'
-                                        '@eval WarmDaemon release_memory() = isfile("fail-cleanup") && error("injected cleanup failure")\n')
-    armed = live_client(live, "run", "arm-cleanup.jl")
-    assert armed.returncode == 0, armed.stdout + armed.stderr
-    (repo / "fail-cleanup").touch()
-    pid, log = leave_a_running_job(live, "wait.jl")
-    assert "cleanup after the client left failed; exiting: injected cleanup failure" in log, log
+    (repo / "failed_cleanup_after_wait.jl").write_text("ARGS = nothing\n" + LIVE_FILES["wait.jl"])
+    pid, log = leave_a_running_job(live, "failed_cleanup_after_wait.jl")
+    assert "cleanup after the client left failed; exiting: TypeError" in log, log
     deadline = time.monotonic() + 10
     while running(pid) and time.monotonic() < deadline:
         time.sleep(0.05)
