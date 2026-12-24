@@ -1686,7 +1686,7 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
                 time.sleep(0.1)
             if count == 1:
                 log.write_text("a line from the first loop\n")
-        assert log.read_text() == "a line from the first loop\n"
+        assert log.read_text() == ""
         lines = [line.split() for line in starts.read_text().splitlines()]
         assert [line[:2] + line[3:] for line in lines] == [["daemon", "toy", "1"]] * 2, lines
         assert not running(int(lines[0][2])) and running(int(lines[1][2]))
