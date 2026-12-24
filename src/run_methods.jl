@@ -33,16 +33,27 @@ function type_in_run(@nospecialize(type::Type), script_module::Module)::Bool
     return unwrapped isa DataType && in_run(parentmodule(unwrapped), script_module)
 end
 
-"""Return `run()`. Add to `files` the path of each file that `script_module` or a submodule includes meanwhile."""
-function with_run_files(run::Function, files::Set{Symbol}, script_module::Module)
-    note = (into::Module, path::AbstractString) -> (in_run(into, script_module) && push!(files, Symbol(path)); nothing)
-    push!(Base.include_callbacks, note)
-    try
-        return run()
-    finally
-        filter!(callback -> callback !== note, Base.include_callbacks)
+"""The request module and its include paths. Protect the paths with `lock`."""
+const RunFiles = @NamedTuple{script_module::Module, paths::Set{Symbol}, lock::ReentrantLock}
+const RUN_FILES = Base.ScopedValues.ScopedValue{Union{Nothing, RunFiles}}(nothing)
+
+"""Create the include record for `script_module`."""
+run_files(script_module::Module)::RunFiles = (; script_module, paths = Set{Symbol}(), lock = ReentrantLock())
+
+"""Record files included in the run module by a task in the request scope."""
+function note_run_include(into::Module, path::AbstractString)::Nothing
+    files = RUN_FILES[]
+    if files !== nothing && in_run(into, files.script_module)
+        Base.@lock files.lock push!(files.paths, Symbol(path))
     end
+    return nothing
 end
+
+"""Return `run()` with request file recording active in this scope and its child tasks."""
+with_run_files(run::Run, files::RunFiles) where {Run} = Base.ScopedValues.with(run, RUN_FILES => files)
+
+"""Return a snapshot of the paths recorded for this request."""
+run_paths(files::RunFiles)::Set{Symbol} = Base.@lock files.lock copy(files.paths)
 
 """
 The methods newer than world age `world` that a run gave to functions and types of other modules, newest first. Their code

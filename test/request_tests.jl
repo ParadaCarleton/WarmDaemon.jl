@@ -239,7 +239,7 @@ end
     isdefined(script_module, :include) || Core.eval(script_module, :(include(path) = Base.include($script_module, path)))
     called(name, arguments...; keywords...) = Base.invokelatest(getglobal(package, name), arguments...; keywords...)
     @test called(:caller, 1) == "package"
-    files, world = Set{Symbol}(), Base.get_world_counter()
+    files, world = W.run_files(script_module), Base.get_world_counter()
     mktempdir() do folder
         script, stand_in = joinpath(folder, "script.jl"), joinpath(folder, "stand_in.jl")
         write(stand_in, "@eval Main.Lender evaluated(x) = \"run\"\n")
@@ -258,14 +258,14 @@ end
             (::Mine)(x) = x
             (::Union{Mine, Lender.Point})() = :run
             """)
-        W.with_run_files(() -> Base.include(script_module, script), files, script_module)
-        @test files == Set(Symbol.([script, stand_in]))
+        W.with_run_files(() -> Base.include(script_module, script), files)
+        @test W.run_paths(files) == Set(Symbol.([script, stand_in]))
     end
     @test [called(name, 1) for name in (:caller, :evaluated, :twice)] == ["run", "run", "second"]
     @test Base.invokelatest(() -> package.Point(1)()) === :run
     @test Base.invokelatest(Core.kwcall, (warmd_probe = true,)) === :raw_keyword
     @test called(:keyword, 1) == -5 && called(:keyword, 1; scale = 2) == -2 && called(:Point, "abc").a == 3
-    Base.invokelatest(W.delete_lent_methods!, script_module, files, world)
+    Base.invokelatest(W.delete_lent_methods!, script_module, W.run_paths(files), world)
     @test [called(name, 1) for name in (:caller, :evaluated, :twice)] == ["package", "package", "package"]
     @test called(:keyword, 1) == 1 && called(:keyword, 1; scale = 2) == 2
     @test_throws MethodError called(:Point, "abc")
@@ -274,8 +274,34 @@ end
     @test_throws MethodError Base.invokelatest(package.Box{Int}, nothing)
     @test Base.invokelatest(() -> script_module.own(1; scale = 3)) == 3 && Base.invokelatest(() -> script_module.Mine()(4)) == 4
     recorders = length(Base.include_callbacks)
-    @test_throws "asked to fail" W.with_run_files(() -> error("asked to fail"), files, script_module)
+    @test_throws "asked to fail" W.with_run_files(() -> error("asked to fail"), files)
     @test length(Base.include_callbacks) == recorders
+end
+
+@testset "include recording follows child tasks of the request scope" begin
+    script_module = Module()
+    left = Core.eval(script_module, :(module Left end))
+    right = Core.eval(script_module, :(module Right end))
+    files = W.run_files(script_module)
+    mktempdir() do folder
+        local_paths = [joinpath(folder, "left.jl"), joinpath(folder, "right.jl")]
+        unscoped_path = joinpath(folder, "unscoped.jl")
+        foreach(path -> write(path, "1 + 1\n"), [local_paths; unscoped_path])
+        started = Base.Event()
+        outside = Threads.@spawn begin
+            wait(started)
+            Base.include(script_module, unscoped_path)
+        end
+        W.with_run_files(files) do
+            notify(started)
+            @sync begin
+                Threads.@spawn Base.include(left, local_paths[1])
+                Threads.@spawn Base.include(right, local_paths[2])
+                wait(outside)
+            end
+        end
+        @test W.run_paths(files) == Set(Symbol.(local_paths))
+    end
 end
 
 @testset "a package loaded during a run keeps the methods it adds to other packages" begin
