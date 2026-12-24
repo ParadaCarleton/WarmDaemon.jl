@@ -35,8 +35,17 @@ function type_in_run(@nospecialize(type::Type), script_module::Module)::Bool
     return unwrapped isa DataType && in_run(parentmodule(unwrapped), script_module)
 end
 
-"""The files that the run under way includes."""
-const RUN_FILES = Base.Lockable(Set{Symbol}())
+"""The files that the run of this scope includes; `nothing` outside a script's run."""
+const RUN_FILES = Base.ScopedValues.ScopedValue{Union{Nothing, Base.Lockable{Set{Symbol}, ReentrantLock}}}(nothing)
+
+"""`Base.include_callbacks` entry: note `path` in `RUN_FILES`, unless a package that loads includes it."""
+function note_run_include(::Module, path::AbstractString)::Nothing
+    files = RUN_FILES[]
+    # A task holds this lock while it loads a package, also in `__init__` and in the package callbacks of Requires.
+    loads_package = Base.require_lock.locked_by === current_task()
+    isnothing(files) || loads_package || @lock files push!(files[], Symbol(path))
+    return nothing
+end
 
 """Whether `path` lies in the source folder of the package that `candidate` belongs to."""
 function own_source(candidate::Module, path::AbstractString)::Bool
@@ -44,12 +53,9 @@ function own_source(candidate::Module, path::AbstractString)::Bool
     return !isnothing(entry) && startswith(path, joinpath(dirname(entry), ""))
 end
 
-"""`Base.include_callbacks` entry: note `path` in `RUN_FILES`."""
-note_run_include(::Module, path::AbstractString)::Nothing = (@lock RUN_FILES push!(RUN_FILES[], Symbol(path)); nothing)
-
 """
-The methods newer than world age `world` that a run gave to functions and types of other modules, newest first. Their code
-stands in `script_module` or a submodule, or in one of `files` (`@eval Package f() = 1`, `Base.include(Package, file)`).
+The methods newer than world age `world` that a run gave to functions and types of other modules. Their code stands in
+`script_module` or a submodule, or in one of `files` (`@eval Package f() = 1`, `Base.include(Package, file)`).
 A package that loads during the run keeps the methods of its own source files.
 """
 function lent_methods(script_module::Module, files::AbstractSet{Symbol}, world::UInt)::Vector{Method}
@@ -60,19 +66,22 @@ function lent_methods(script_module::Module, files::AbstractSet{Symbol}, world::
         from_run && !callee_in_run(method.sig, script_module) && push!(lent, method)
         return
     end
-    return sort!(lent; by = method -> method.primary_world, rev = true)
+    return lent
 end
 
 """
-Delete the methods a run gave to other modules (`lent_methods`). Julia then calls the methods they replaced again, so a
-script's stand-in for a package's function ends with its run. A method the run itself replaced or deleted is no longer
-the one its signature finds; the newest-first order brings the replaced ones back, and deletes them in turn.
+Delete the methods a run gave to other modules (`lent_methods`), also those that a newer method hides. Julia then calls
+the methods they replaced again, so a script's stand-in for a package's function ends with its run.
 Call it in the latest world (`Base.invokelatest`): the methods are newer than the request.
 """
 function delete_lent_methods!(script_module::Module, files::AbstractSet{Symbol}, world::UInt)::Nothing
     for method in lent_methods(script_module, files, world)
-        found = Base._which(method.sig; raise = false)
-        !isnothing(found) && found.method === method && Base.delete_method(method)
+        try
+            Base.delete_method(method)
+        catch problem
+            # The run itself deleted this one.
+            problem isa ErrorException && occursin("already disabled", problem.msg) || rethrow()
+        end
     end
     return nothing
 end

@@ -1,3 +1,4 @@
+using Base.ScopedValues: with
 using DaemonMode: DaemonMode
 using Supposition: Data, @check
 
@@ -248,9 +249,10 @@ end
     world = Base.get_world_counter()
     files = mktempdir() do folder
         script, stand_in = joinpath(folder, "script.jl"), joinpath(folder, "stand_in.jl")
-        patch = joinpath(folder, "patch.jl")
+        patch, late = joinpath(folder, "patch.jl"), joinpath(folder, "late.jl")
         write(stand_in, "@eval Main.Lender evaluated(x) = \"run\"\n")
         write(patch, "patched(x) = \"run\"\n")
+        write(late, "loaded() = 1\n")
         write(script, """
             include("stand_in.jl")
             import Main.Lender
@@ -269,10 +271,13 @@ end
             (::Mine)(x) = x
             (::Union{Mine, Lender.Point})() = :run
             """)
-        @lock W.RUN_FILES empty!(W.RUN_FILES[])
-        Base.include(script_module, script)
-        @test @lock(W.RUN_FILES, W.RUN_FILES[]) == Set(Symbol.([script, stand_in, patch]))
-        @lock W.RUN_FILES copy(W.RUN_FILES[])
+        included = Base.Lockable(Set{Symbol}())
+        with(() -> fetch(Threads.@spawn Base.include(script_module, script)), W.RUN_FILES => included)
+        # Neither another scope's task nor a package that loads adds a file.
+        Base.include(Module(), patch)
+        with(() -> @lock(Base.require_lock, Base.include(Module(), late)), W.RUN_FILES => included)
+        @test included.value == Set(Symbol.([script, stand_in, patch]))
+        included.value
     end
     @test [called(name, 1) for name in (:caller, :evaluated, :patched, :twice, :deleted)] == ["run", "run", "run", "second", "package"]
     @test Base.invokelatest(() -> package.Point(1)()) === :run
@@ -297,6 +302,18 @@ end
     late = Core.eval(Main, :(module Late; struct Token end; Base.length(::Token) = 7; end))
     Base.invokelatest(W.delete_lent_methods!, Module(), Set{Symbol}(), world)
     @test Base.invokelatest(() -> length(late.Token())) == 7
+end
+
+@testset "a run's method goes also when a newer method hides it" begin
+    package = Core.eval(Main, :(module Hiding; hidden() = "package"; end))
+    script_module, world = Module(), Base.get_world_counter()
+    Core.eval(script_module, :($package.hidden() = "run"))
+    Core.eval(package, :(hidden() = "newer"))
+    newer = which(package.hidden, ())
+    Base.invokelatest(W.delete_lent_methods!, script_module, Set{Symbol}(), world)
+    @test Base.invokelatest(package.hidden) == "newer"
+    Base.delete_method(newer)
+    @test Base.invokelatest(package.hidden) == "package"
 end
 
 @testset "a run's leftover child processes end with the run" begin
