@@ -468,8 +468,10 @@ end
             G.LOG_PATH[] = previous_path
         end
         lines = readlines(joinpath(directory, "governor.log"))
-        @test count(contains(" job start "), lines) == 2 && count(contains(" job end"), lines) == 2
-        @test all(contains("largest=0.0GiB"), filter(contains(" job start "), lines))
+        starts = filter(contains(" job start "), lines)
+        @test length(starts) == 2 && count(contains(" job end"), lines) == 2
+        @test all(contains("largest=0.0GiB"), starts)
+        @test all(contains(" collection_limit=$(G.gib_text(G.collection_limit()))"), starts)
         @test any(contains(" first step="), lines)
     end
 end

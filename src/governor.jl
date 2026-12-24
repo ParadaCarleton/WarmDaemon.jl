@@ -489,7 +489,8 @@ function govern_host(timer::Timer, limits::Limits)::Nothing
     try
         append_log!(log, string(Libc.strftime("%F %T", time()), " job start reserve=", gib_text(limits.reserve),
                                " smallest=", gib_text(limits.smallest), " largest=", gib_text(limits.largest),
-                               " pressure=", gib_text(limits.pressure), " guard_share=", limits.guard_share, " hint=", gib_text(Base.JLOptions().heap_size_hint)))
+                               " pressure=", gib_text(limits.pressure), " guard_share=", limits.guard_share,
+                               " collection_limit=", gib_text(collection_limit())))
         govern(timer, mount, group, store_increment!, release_host_memory, limits; report = Base.Fix1(record!, log))
     finally
         try
