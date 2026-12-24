@@ -7,7 +7,7 @@
 # Install warmd on BOX and restart the daemon of REPO there. Copies the tracked files of this checkout to
 # BOX:~/.local/share/warmd, and those of REPO to the daemon's tree, so the daemon never starts on a tree that lacks a
 # hashed file. Systemd boxes get the user unit warmd@NAME, enabled and restarted. Other boxes get a shell loop over
-# `warmd daemon NAME`.
+# `warmd daemon NAME`, in ~/.local/state/warmd/NAME/loop.sh. Run that script when such a box boots; a second loop exits.
 # Set a permanent memory limit with MemoryMax, in a drop-in under ~/.config/systemd/user/warmd@.service.d. The daemon's
 # heap size follows MemoryMax. It ignores MemoryHigh, which a memory watchdog lowers for seconds.
 # Refuses while a client holds the daemon's lock.
@@ -56,7 +56,6 @@ agent_path='$HOME/.local/share/mise/shims:$HOME/.local/bin:$HOME/.juliaup/bin:/u
 # Regression: a shell without the user bus read "offline" and started a loop outside the unit's memory cap.
 $unit_box || $mac_box || run 'test ! -S "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/systemd/private"' ||
     refuse "$box runs a systemd user manager this shell cannot reach; install from a shell with the user bus"
-threads_setting=${side_threads:+WARMD_THREADS=$side_threads }
 loop_command="while :; do WARMD_SUPERVISED=1 ~/$code/bin/warmd daemon $name; sleep 20; done"
 # End loops from this install home. A shell without its flock parent still has its original HOME.
 end_loops="python3 - '$state/loop.lock' '$code/bin/warmd' '$name' '$loop_command' <<'PY'
@@ -166,7 +165,8 @@ else
         if [ -n "$side_threads" ]; then
             run "mkdir -p ~/.config/systemd/user/warmd@$name.service.d && printf '[Service]\nEnvironment=WARMD_THREADS=$side_threads\n' > ~/.config/systemd/user/warmd@$name.service.d/threads.conf"
         fi
-        run "systemctl --user daemon-reload && systemctl --user stop warmd@$name"
+        # Retire the boot launcher before stopping the earlier loop.
+        run "rm -f ~/$state/loop.sh && systemctl --user daemon-reload && systemctl --user stop warmd@$name"
     fi
     run "$end_loops" || refuse "could not retire earlier warmd loops for $name on $box"
     wait_free daemon.lock
@@ -175,6 +175,16 @@ else
     else
         wait_free loop.lock
         # setsid makes flock lead the loop's process group, so one kill ends it, its daemon start and the server.
-        run "${threads_setting}setsid nohup flock -n ~/$state/loop.lock sh -c '$loop_command' > ~/$state/loop.log 2>&1 < /dev/null &"
+        # The script appends to the log: a second copy must not empty the log of the loop that holds the lock.
+        run "cat > ~/$state/loop.sh.new && chmod 755 ~/$state/loop.sh.new && mv -fT ~/$state/loop.sh.new ~/$state/loop.sh" <<LOOP
+#!/bin/sh
+export PATH="$agent_path\${PATH:+:\$PATH}"
+${side_threads:+export WARMD_THREADS=$side_threads}
+exec setsid --wait nohup flock -n ~/$state/loop.lock sh -c '$loop_command' >> ~/$state/loop.log 2>&1 < /dev/null
+LOOP
+        # Each install starts a new log, and fails here if the log does not open. A loop that the boot started meanwhile holds
+        # the lock (exit 75) and keeps its log.
+        run "flock -n -E 75 ~/$state/loop.lock sh -c ': > ~/$state/loop.log' || [ \$? = 75 ]"
+        run "~/$state/loop.sh > /dev/null 2>&1 < /dev/null &"
     fi
 fi

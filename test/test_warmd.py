@@ -1500,9 +1500,11 @@ def test_install_on_a_unit_box_ends_a_loop_of_an_earlier_install(tmp_path: Path)
         while len(loops := subprocess.run(["pgrep", "-f", f"^flock -n {lock} "], capture_output=True, text=True).stdout.split()) != 1:
             assert time.monotonic() < deadline, loops
             time.sleep(0.1)
+        assert lock.with_name("loop.sh").is_file()
         systemctl = tmp_path / "bin" / "systemctl"
         systemctl.write_text(systemctl.read_text().replace("echo offline", "echo running"))
         subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+        assert not lock.with_name("loop.sh").exists()
         deadline = time.monotonic() + 10
         while running(int(loops[0])):
             assert time.monotonic() < deadline, "the earlier loop outlived the unit install"
@@ -1668,7 +1670,13 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
     """A box without user systemd runs one shell loop over `warmd daemon NAME`; a second install replaces it."""
     code, repo, env = install_fixture(tmp_path, systemd="offline")
     starts, lock = tmp_path / "starts", Path(env["HOME"]) / ".local" / "state" / "warmd" / "toy" / "loop.lock"
-    (code / "bin" / "warmd").write_text(f'#!/bin/sh\necho "$1 $2 $$ $WARMD_SUPERVISED" >> {starts}\nexec sleep 600\n')
+    log = lock.with_name("loop.log")
+    julia = Path(env["HOME"]) / ".juliaup" / "bin" / "julia"
+    julia.parent.mkdir(parents=True)
+    julia.write_text("#!/bin/sh\nexit 0\n")
+    julia.chmod(0o755)
+    (code / "bin" / "warmd").write_text(f'#!/bin/sh\n[ "$(command -v julia)" = "{julia}" ] || exit 2\n'
+                                       f'echo "$1 $2 $$ $WARMD_SUPERVISED" >> "{starts}"\nexec sleep 600\n')
     try:
         for count in (1, 2):
             subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
@@ -1676,12 +1684,78 @@ def test_install_without_systemd_replaces_the_restart_loop(tmp_path: Path) -> No
                 if starts.is_file() and len(starts.read_text().splitlines()) == count:
                     break
                 time.sleep(0.1)
+            if count == 1:
+                log.write_text("a line from the first loop\n")
+        assert log.read_text() == ""
         lines = [line.split() for line in starts.read_text().splitlines()]
         assert [line[:2] + line[3:] for line in lines] == [["daemon", "toy", "1"]] * 2, lines
         assert not running(int(lines[0][2])) and running(int(lines[1][2]))
+        # The box runs the loop's script when it boots. A copy beside a live loop exits and leaves the loop's log.
+        script = lock.with_name("loop.sh")
+        boot_env = {**env, "PATH": "/usr/bin:/bin"}
+        log.write_text("a line of the live loop\n")
+        assert subprocess.run([str(script)], env=boot_env, start_new_session=True, timeout=30, check=False).returncode == 1
+        assert log.read_text() == "a line of the live loop\n" and len(starts.read_text().splitlines()) == 2
+        (loop,) = subprocess.run(["pgrep", "-f", f"^flock -n {re.escape(str(lock))} "], capture_output=True, text=True, check=True).stdout.split()
+        os.killpg(int(loop), signal.SIGKILL)
+        subprocess.run(["flock", "-w", "5", str(lock), "true"], check=True, timeout=10)
+        subprocess.run(["sh", "-c", f'"{script}" > /dev/null 2>&1 < /dev/null &'], check=True, env=boot_env)
+        for _ in range(50):
+            if len(starts.read_text().splitlines()) == 3:
+                break
+            time.sleep(0.1)
+        _, _, last = [line.split() for line in starts.read_text().splitlines()]
+        assert last[:2] + last[3:] == ["daemon", "toy", "1"] and running(int(last[2])), last
     finally:
         for pid in subprocess.run(["pgrep", "-f", str(lock)], capture_output=True, text=True).stdout.split():
             os.killpg(int(pid), signal.SIGKILL)
+
+
+def test_install_keeps_the_log_of_a_loop_that_the_boot_starts_meanwhile(tmp_path: Path) -> None:
+    """Regression: install emptied the log of a loop that took the lock between its lock check and its own start."""
+    code, repo, env = install_fixture(tmp_path, systemd="offline")
+    state = Path(env["HOME"]) / ".local/state/warmd/toy"
+    lock, log = state / "loop.lock", state / "loop.log"
+    # The boot's loop starts right after install writes its script.
+    stub = Path(env["PATH"].split(":")[0]) / "mv"
+    stub.write_text(f'#!/bin/sh\n{shutil.which("mv")} "$@" || exit\ncase "$*" in *loop.sh)\n'
+                    f'    setsid flock -n {lock} sh -c "echo a boot diagnostic > {log}; exec sleep 600" > /dev/null 2>&1 < /dev/null &\n'
+                    f'    until [ -s {log} ]; do sleep 0.05; done;;\nesac\n')
+    stub.chmod(0o755)
+    try:
+        subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=True, env=env, capture_output=True, timeout=30)
+        assert log.read_text() == "a boot diagnostic\n"
+    finally:
+        for pid in subprocess.run(["pgrep", "-f", str(lock)], capture_output=True, text=True).stdout.split():
+            os.killpg(int(pid), signal.SIGKILL)
+
+
+def test_install_without_systemd_fails_when_it_cannot_open_the_loop_log(tmp_path: Path) -> None:
+    """Report log errors before starting a detached loop."""
+    code, repo, env = install_fixture(tmp_path, systemd="offline")
+    state = Path(env["HOME"]) / ".local/state/warmd/toy"
+    (state / "loop.log").mkdir(parents=True)
+    done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=False, env=env,
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode != 0 and str(state / "loop.log") in done.stderr
+
+
+def test_install_without_systemd_keeps_the_launcher_after_a_partial_write(tmp_path: Path) -> None:
+    """A failed update leaves the last complete boot launcher in place."""
+    code, repo, env = install_fixture(tmp_path, systemd="offline")
+    script = Path(env["HOME"]) / ".local/state/warmd/toy/loop.sh"
+    script.parent.mkdir(parents=True)
+    previous = "#!/bin/sh\nexit 0\n"
+    script.write_text(previous)
+    script.chmod(0o755)
+    cat = tmp_path / "bin" / "cat"
+    cat.write_text('#!/bin/sh\ncase "$(readlink /proc/$$/fd/1)" in\n'
+                   '  */loop.sh*) printf "partial launcher\\n"; exit 29 ;;\n'
+                   'esac\nexec /bin/cat "$@"\n')
+    cat.chmod(0o755)
+    done = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo)], check=False, env=env,
+                          capture_output=True, text=True, timeout=30)
+    assert done.returncode == 29 and script.read_text() == previous
 
 
 @pytest.mark.parametrize(("daemon", "thread_counts"), [("toy", ()), ("toy-side", ("3", "4"))])

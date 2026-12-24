@@ -33,6 +33,8 @@ The script refuses when the checkout's files differ from `main`'s, and it prints
 The script refuses while a client holds the daemon's lock.
 The script sends SIGKILL to a daemon on Linux that still holds its lock 10 seconds after the stop.
 `warmd run` and `warmd test` exit 69 after 90 s without a running daemon of the requested name.
+On a box without systemd or launchd, run `~/.local/state/warmd/NAME/loop.sh` at boot.
+Run the script as the user who installed warmd on that box.
 On macOS, the daemon runs every logical CPU.
 Set the box's CPU count in boxrun to that number.
 The installer loads `dev.warmd.NAME` from `launchd/warmd.plist`.
