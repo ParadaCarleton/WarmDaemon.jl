@@ -331,34 +331,29 @@ function serve_request(request::Request, script_module::Module)::Int
     saved, program, failed_before = copy(ENV), Base.PROGRAM_FILE, extension_problems()
     active_project = Base.ACTIVE_PROJECT[]
     children_before, ended, kept = child_pids(), 0, KeptGlobal[]
-    files = request.kind === :run || SETTINGS[].suite isa ScriptSuite ? run_files(script_module) : nothing
-    world = Base.get_world_counter()
+    # Test items keep their modules for the next run, and so their methods.
+    lends, world = request.kind === :run || SETTINGS[].suite isa ScriptSuite, Base.get_world_counter()
+    @lock RUN_FILES empty!(RUN_FILES[])
     code = try
         merge!(ENV, request.environment)
         set_arguments!(script_module, request.args)
-        with_run_files(files) do
-            Governor.governed() do
-                JOB[] = Threads.@spawn :default perform(request, script_module)
-                job_exit_code(JOB[])
-            end
+        Governor.governed() do
+            JOB[] = Threads.@spawn :default perform(request, script_module)
+            job_exit_code(JOB[])
         end
     finally
         JOB[] = nothing
         # A client that stays gets no exit for its own end; one that left keeps the daemon busy until it is clean.
         CLIENT_LEFT[] || (busy[] = false)
         try
-            try
-                ended = end_leftover_children!(children_before)
-                set_arguments!(script_module, String[])
-                Core.eval(Base, :(PROGRAM_FILE = $program))
-                foreach(key -> delete!(ENV, key), setdiff(keys(ENV), keys(saved)))
-                merge!(ENV, saved)
-                Base.ACTIVE_PROJECT[] == active_project || Base.set_active_project(active_project)
-            finally
-                if files !== nothing && Base.get_world_counter() > world
-                    Base.invokelatest(delete_lent_methods!, script_module, run_paths(files), world)
-                end
-            end
+            # First, so that a run that breaks a later step still loses its methods.
+            lends && Base.invokelatest(delete_lent_methods!, script_module, @lock(RUN_FILES, copy(RUN_FILES[])), world)
+            ended = end_leftover_children!(children_before)
+            set_arguments!(script_module, String[])
+            Core.eval(Base, :(PROGRAM_FILE = $program))
+            foreach(key -> delete!(ENV, key), setdiff(keys(ENV), keys(saved)))
+            merge!(ENV, saved)
+            Base.ACTIVE_PROJECT[] == active_project || Base.set_active_project(active_project)
             bindings = Base.invokelatest(clear_globals!, script_module)
             release_memory()
             kept = Base.invokelatest(large_globals, bindings, KEPT_GLOBAL_BYTES)

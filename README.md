@@ -92,7 +92,7 @@ The run's output names each kept global that reaches 64 MiB.
 
 ## Script methods
 
-A script can replace a method of a package, or add a method to a package's function (`Package.f(x) = 1`, `@eval Package f(x) = 1`).
+A script can replace a method of a package, or add a method to a package's function (`Package.f(x) = 1`, `@eval Package f(x) = 1`, `Base.include(Package, file)`).
 After each run, warmd deletes those methods, and Julia calls the package's own methods again.
 The methods of a test item stay, because the daemon keeps the item's module for the next run.
 A method that a script adds to an overlay table (`Base.Experimental.@overlay`) stays too.

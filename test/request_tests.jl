@@ -233,6 +233,8 @@ end
         caller(x) = plain(x)
         keyword(x; scale = 1) = x * scale
         evaluated(x) = "package"
+        patched(x) = "package"
+        deleted(x) = "package"
         twice(x) = "package"
         struct Point; a::Int; end
         struct Box{T}; a::T; end
@@ -243,17 +245,22 @@ end
         Base.invokelatest(getglobal(package, name), arguments...; keywords...)
     @test !applicable(called, "caller", 1)
     @test called(:caller, 1) == "package"
-    files, world = W.run_files(script_module), Base.get_world_counter()
-    mktempdir() do folder
+    world = Base.get_world_counter()
+    files = mktempdir() do folder
         script, stand_in = joinpath(folder, "script.jl"), joinpath(folder, "stand_in.jl")
+        patch = joinpath(folder, "patch.jl")
         write(stand_in, "@eval Main.Lender evaluated(x) = \"run\"\n")
+        write(patch, "patched(x) = \"run\"\n")
         write(script, """
             include("stand_in.jl")
             import Main.Lender
+            Base.include(Lender, "$patch")
             Lender.plain(x) = "run"
             Lender.keyword(x; scale = 5) = -x * scale
             Lender.twice(x) = "first"
             Lender.twice(x) = "second"
+            Lender.deleted(x) = "run"
+            Base.delete_method(which(Lender.deleted, (Int,)))
             Lender.Point(text::String) = Lender.Point(length(text))
             Lender.Box{T}(::Nothing) where {T} = Lender.Box{T}(zero(T))
             Core.kwcall(::NamedTuple{(:warmd_probe,)}) = :raw_keyword
@@ -262,77 +269,34 @@ end
             (::Mine)(x) = x
             (::Union{Mine, Lender.Point})() = :run
             """)
-        W.with_run_files(() -> Base.include(script_module, script), files)
-        @test W.run_paths(files) == Set(Symbol.([script, stand_in]))
+        @lock W.RUN_FILES empty!(W.RUN_FILES[])
+        Base.include(script_module, script)
+        @test @lock(W.RUN_FILES, W.RUN_FILES[]) == Set(Symbol.([script, stand_in, patch]))
+        @lock W.RUN_FILES copy(W.RUN_FILES[])
     end
-    @test [called(name, 1) for name in (:caller, :evaluated, :twice)] == ["run", "run", "second"]
+    @test [called(name, 1) for name in (:caller, :evaluated, :patched, :twice, :deleted)] == ["run", "run", "run", "second", "package"]
     @test Base.invokelatest(() -> package.Point(1)()) === :run
     @test Base.invokelatest(Core.kwcall, (warmd_probe = true,)) === :raw_keyword
     @test called(:keyword, 1) == -5 && called(:keyword, 1; scale = 2) == -2 && called(:Point, "abc").a == 3
-    Base.invokelatest(W.delete_lent_methods!, script_module, W.run_paths(files), world)
-    @test [called(name, 1) for name in (:caller, :evaluated, :twice)] == ["package", "package", "package"]
+    @test isempty(W.lent_methods(script_module, files, Base.get_world_counter()))
+    Base.invokelatest(W.delete_lent_methods!, script_module, files, world)
+    @test all(called(name, 1) == "package" for name in (:caller, :evaluated, :patched, :twice, :deleted))
     @test called(:keyword, 1) == 1 && called(:keyword, 1; scale = 2) == 2
     @test_throws MethodError called(:Point, "abc")
     @test_throws MethodError Base.invokelatest(() -> package.Point(1)())
     @test_throws MethodError Base.invokelatest(Core.kwcall, (warmd_probe = true,))
     @test_throws MethodError Base.invokelatest(package.Box{Int}, nothing)
     @test Base.invokelatest(() -> script_module.own(1; scale = 3)) == 3 && Base.invokelatest(() -> script_module.Mine()(4)) == 4
-    recorders = length(Base.include_callbacks)
-    @test_throws "asked to fail" W.with_run_files(() -> error("asked to fail"), files)
-    @test length(Base.include_callbacks) == recorders
 end
 
-@testset "include recording follows child tasks of the request scope" begin
-    script_module = Module()
-    left = Core.eval(script_module, :(module Left end))
-    right = Core.eval(script_module, :(module Right end))
-    files = W.run_files(script_module)
-    mktempdir() do folder
-        local_paths = [joinpath(folder, "left.jl"), joinpath(folder, "right.jl")]
-        unscoped_path = joinpath(folder, "unscoped.jl")
-        foreach(path -> write(path, "1 + 1\n"), [local_paths; unscoped_path])
-        started = Base.Event()
-        outside = Threads.@spawn begin
-            wait(started)
-            Base.include(script_module, unscoped_path)
-        end
-        W.with_run_files(files) do
-            notify(started)
-            @sync begin
-                Threads.@spawn Base.include(left, local_paths[1])
-                Threads.@spawn Base.include(right, local_paths[2])
-                wait(outside)
-            end
-        end
-        @test W.run_paths(files) == Set(Symbol.(local_paths))
-    end
-end
-
-@testset "a package loaded during a run keeps the methods it adds to other packages" begin
+@testset "a package loaded during a run keeps its own methods, also from a file that the script includes" begin
+    source = String(only(methods(W.in_run)).file)
+    @test W.own_source(W, source) && !W.own_source(W, @__FILE__) && !W.own_source(Main, source)
+    @test isempty(W.lent_methods(Module(), Set([Symbol(source)]), UInt(0)))
     world = Base.get_world_counter()
-    package = Core.eval(Main, :(module Late; struct Token end; Base.length(::Token) = 7; end))
+    late = Core.eval(Main, :(module Late; struct Token end; Base.length(::Token) = 7; end))
     Base.invokelatest(W.delete_lent_methods!, Module(), Set{Symbol}(), world)
-    @test Base.invokelatest(() -> length(package.Token())) == 7
-end
-
-@testset "cleanup deletes shadowed run methods and skips disabled methods" begin
-    package = Core.eval(Main, :(module ShadowedLender
-        value() = :package
-        gone() = :package
-    end))
-    script_module = Module()
-    world = Base.get_world_counter()
-    Core.eval(script_module, :(import Main.ShadowedLender))
-    Core.eval(script_module, :(ShadowedLender.value() = :run))
-    Core.eval(script_module, :(ShadowedLender.gone() = :run))
-    Base.delete_method(which(package.gone, ()))
-    Core.eval(package, :(value() = :replacement))
-    replacement = which(package.value, ())
-    Base.invokelatest(W.delete_lent_methods!, script_module, Set{Symbol}(), world)
-    @test Base.invokelatest(package.value) === :replacement
-    @test Base.invokelatest(package.gone) === :package
-    Base.delete_method(replacement)
-    @test Base.invokelatest(package.value) === :package
+    @test Base.invokelatest(() -> length(late.Token())) == 7
 end
 
 @testset "a run's leftover child processes end with the run" begin

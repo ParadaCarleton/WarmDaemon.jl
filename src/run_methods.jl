@@ -35,66 +35,44 @@ function type_in_run(@nospecialize(type::Type), script_module::Module)::Bool
     return unwrapped isa DataType && in_run(parentmodule(unwrapped), script_module)
 end
 
-"""The request module and its include paths. Protect the paths with `lock`."""
-const RunFiles = @NamedTuple{script_module::Module, paths::Set{Symbol}, lock::ReentrantLock}
-const RUN_FILES = Base.ScopedValues.ScopedValue{Union{Nothing, RunFiles}}(nothing)
+"""The files that the run under way includes."""
+const RUN_FILES = Base.Lockable(Set{Symbol}())
 
-"""Create the include record for `script_module`."""
-run_files(script_module::Module)::RunFiles = (; script_module, paths = Set{Symbol}(), lock = ReentrantLock())
+"""Whether `path` lies in the source folder of the package that `candidate` belongs to."""
+function own_source(candidate::Module, path::AbstractString)::Bool
+    entry = pathof(Base.moduleroot(candidate))
+    return !isnothing(entry) && startswith(path, joinpath(dirname(entry), ""))
+end
 
-"""Record files included in the run module by a task in the request scope."""
-function note_run_include(into::Module, path::AbstractString)::Nothing
-    files = RUN_FILES[]
-    if files !== nothing && in_run(into, files.script_module)
-        Base.@lock files.lock push!(files.paths, Symbol(path))
+"""`Base.include_callbacks` entry: note `path` in `RUN_FILES`."""
+note_run_include(::Module, path::AbstractString)::Nothing = (@lock RUN_FILES push!(RUN_FILES[], Symbol(path)); nothing)
+
+"""
+The methods newer than world age `world` that a run gave to functions and types of other modules, newest first. Their code
+stands in `script_module` or a submodule, or in one of `files` (`@eval Package f() = 1`, `Base.include(Package, file)`).
+A package that loads during the run keeps the methods of its own source files.
+"""
+function lent_methods(script_module::Module, files::AbstractSet{Symbol}, world::UInt)::Vector{Method}
+    lent = Method[]
+    Base.visit(Core.methodtable) do method
+        method.primary_world > world || return
+        from_run = in_run(method.module, script_module) || method.file in files && !own_source(method.module, String(method.file))
+        from_run && !callee_in_run(method.sig, script_module) && push!(lent, method)
+        return
     end
-    return nothing
-end
-
-"""Return `run()`. When `files` is set, record includes in this scope and its child tasks."""
-function with_run_files(run::Run, files::Union{Nothing, RunFiles}) where {Run}
-    files === nothing && return run()
-    return Base.ScopedValues.with(run, RUN_FILES => files)
-end
-
-"""Return a snapshot of the paths recorded for this request."""
-run_paths(files::RunFiles)::Set{Symbol} = Base.@lock files.lock copy(files.paths)
-
-"""Collect enabled methods defined by a run for functions or types of other modules."""
-struct LentMethods{Paths<:AbstractSet{Symbol}}
-    script_module::Module
-    files::Paths
-    world::UInt
-    methods::Vector{Method}
+    return sort!(lent; by = method -> method.primary_world, rev = true)
 end
 
 """
-Visit the table entries so a newer definition cannot hide an enabled method.
-Julia sets a finite `max_world` when it disables an entry.
-"""
-function Base.visit(lent::LentMethods, entry::Core.TypeMapEntry)::Nothing
-    while true
-        if (@atomic :monotonic entry.max_world) == typemax(UInt)
-            method = entry.func::Method
-            if method.primary_world > lent.world &&
-                (in_run(method.module, lent.script_module) || method.file in lent.files) &&
-                !callee_in_run(method.sig, lent.script_module)
-                push!(lent.methods, method)
-            end
-        end
-        next = @atomic :monotonic entry.next
-        next === nothing && return nothing
-        entry = next::Core.TypeMapEntry
-    end
-end
-
-"""
-Delete enabled methods a run gave to other modules, including methods hidden by newer definitions.
-Collect the methods before deletion because deleting a method changes the table.
+Delete the methods a run gave to other modules (`lent_methods`). Julia then calls the methods they replaced again, so a
+script's stand-in for a package's function ends with its run. A method the run itself replaced or deleted is no longer
+the one its signature finds; the newest-first order brings the replaced ones back, and deletes them in turn.
+Call it in the latest world (`Base.invokelatest`): the methods are newer than the request.
 """
 function delete_lent_methods!(script_module::Module, files::AbstractSet{Symbol}, world::UInt)::Nothing
-    lent = LentMethods(script_module, files, world, Method[])
-    Base.visit(lent, Core.methodtable)
-    foreach(Base.delete_method, lent.methods)
+    for method in lent_methods(script_module, files, world)
+        found = Base._which(method.sig; raise = false)
+        !isnothing(found) && found.method === method && Base.delete_method(method)
+    end
     return nothing
 end
