@@ -35,14 +35,33 @@ function type_in_run(@nospecialize(type::Type), script_module::Module)::Bool
     return unwrapped isa DataType && in_run(parentmodule(unwrapped), script_module)
 end
 
-"""The files that the run of this scope includes; `nothing` outside a script's run."""
-const RUN_FILES = Base.ScopedValues.ScopedValue{Union{Nothing, Base.Lockable{Set{Symbol}, ReentrantLock}}}(nothing)
+"""One run of a script: its module, the world age before it, and the files it includes."""
+struct ScriptRun
+    script_module::Module
+    world::UInt
+    files::Base.Lockable{Set{Symbol}, ReentrantLock}
+end
+ScriptRun(script_module::Module) = ScriptRun(script_module, Base.get_world_counter(), Base.Lockable(Set{Symbol}()))
 
-"""`Base.include_callbacks` entry: note `path` in `RUN_FILES`, unless a package that loads includes it."""
-function note_run_include(::Module, path::AbstractString)::Nothing
-    files = RUN_FILES[]
-    # `__init__` and package callbacks (Requires) run below `Base.require`, after it frees its lock.
-    isnothing(files) || any(frame -> frame.func === :require, stacktrace()) || @lock files push!(files[], Symbol(path))
+"""The run that the current task belongs to; `nothing` outside a script's run."""
+const SCRIPT_RUN = Base.ScopedValues.ScopedValue{Union{Nothing, ScriptRun}}(nothing)
+
+"""The file whose code calls `include`: the first past this one on the stack. Base's own files have relative paths."""
+function including_file()::Union{Nothing, Symbol}
+    frames = stacktrace()
+    caller = findfirst(frame -> frame.file !== Symbol(@__FILE__) && isabspath(String(frame.file)), frames)
+    return isnothing(caller) ? nothing : frames[caller].file
+end
+
+"""
+`Base.include_callbacks` entry: note `path` in the run's files if it goes into the run's module, or if a file of the run
+includes it. A package that includes a file into itself, whenever it does so, keeps that file.
+"""
+function note_run_include(target::Module, path::AbstractString)::Nothing
+    script_run = SCRIPT_RUN[]
+    isnothing(script_run) && return nothing
+    from_run = in_run(target, script_run.script_module) || including_file() in @lock(script_run.files, copy(script_run.files[]))
+    from_run && @lock script_run.files push!(script_run.files[], Symbol(path))
     return nothing
 end
 
@@ -53,14 +72,14 @@ function own_source(candidate::Module, path::AbstractString)::Bool
 end
 
 """
-The methods newer than world age `world` that a run gave to functions and types of other modules. Their code stands in
-`script_module` or a submodule, or in one of `files` (`@eval Package f() = 1`, `Base.include(Package, file)`).
+The methods that `script_run` gave to functions and types of other modules. Their code stands in the run's module or a
+submodule, or in one of its files (`@eval Package f() = 1`, `Base.include(Package, file)`).
 A package that loads during the run keeps the methods of its own source files.
 """
-function lent_methods(script_module::Module, files::AbstractSet{Symbol}, world::UInt)::Vector{Method}
-    lent = Method[]
+function lent_methods(script_run::ScriptRun)::Vector{Method}
+    script_module, files, lent = script_run.script_module, @lock(script_run.files, copy(script_run.files[])), Method[]
     Base.visit(Core.methodtable) do method
-        method.primary_world > world || return
+        method.primary_world > script_run.world || return
         from_run = in_run(method.module, script_module) || method.file in files && !own_source(method.module, String(method.file))
         from_run && !callee_in_run(method.sig, script_module) && push!(lent, method)
         return
@@ -69,12 +88,12 @@ function lent_methods(script_module::Module, files::AbstractSet{Symbol}, world::
 end
 
 """
-Delete the methods a run gave to other modules (`lent_methods`), also those that a newer method hides. Julia then calls
-the methods they replaced again, so a script's stand-in for a package's function ends with its run.
+Delete the methods that `script_run` gave to other modules (`lent_methods`), also those that a newer method hides. Julia
+then calls the methods they replaced again, so a script's stand-in for a package's function ends with its run.
 Call it in the latest world (`Base.invokelatest`): the methods are newer than the request.
 """
-function delete_lent_methods!(script_module::Module, files::AbstractSet{Symbol}, world::UInt)::Nothing
-    for method in lent_methods(script_module, files, world)
+function delete_lent_methods!(script_run::ScriptRun)::Nothing
+    for method in lent_methods(script_run)
         try
             Base.delete_method(method)
         catch problem

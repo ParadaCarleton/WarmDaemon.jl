@@ -246,8 +246,8 @@ end
         Base.invokelatest(getglobal(package, name), arguments...; keywords...)
     @test !applicable(called, "caller", 1)
     @test called(:caller, 1) == "package"
-    world = Base.get_world_counter()
-    files = mktempdir() do folder
+    script_run = W.ScriptRun(script_module)
+    mktempdir() do folder
         script, stand_in = joinpath(folder, "script.jl"), joinpath(folder, "stand_in.jl")
         patch, late = joinpath(folder, "patch.jl"), joinpath(folder, "late.jl")
         write(stand_in, "@eval Main.Lender evaluated(x) = \"run\"\n")
@@ -256,7 +256,8 @@ end
         write(script, """
             include("stand_in.jl")
             import Main.Lender
-            Base.include(Lender, "$patch")
+            require(path) = Base.include(Lender, path)  # the loader's name
+            require("$patch")
             Lender.plain(x) = "run"
             Lender.keyword(x; scale = 5) = -x * scale
             Lender.twice(x) = "first"
@@ -271,18 +272,16 @@ end
             (::Mine)(x) = x
             (::Union{Mine, Lender.Point})() = :run
             """)
-        included = Base.Lockable(Set{Symbol}())
-        with(() -> fetch(Threads.@spawn Base.include(script_module, script)), W.RUN_FILES => included)
-        Base.include(Module(), late)  # outside the scope
-        @test included.value == Set(Symbol.([script, stand_in, patch]))
-        included.value
+        with(() -> fetch(Threads.@spawn Base.include(script_module, script)), W.SCRIPT_RUN => script_run)
+        Base.include(script_module, late)  # outside the scope
+        @test script_run.files.value == Set(Symbol.([script, stand_in, patch]))
     end
     @test [called(name, 1) for name in (:caller, :evaluated, :patched, :twice, :deleted)] == ["run", "run", "run", "second", "package"]
     @test Base.invokelatest(() -> package.Point(1)()) === :run
     @test Base.invokelatest(Core.kwcall, (warmd_probe = true,)) === :raw_keyword
     @test called(:keyword, 1) == -5 && called(:keyword, 1; scale = 2) == -2 && called(:Point, "abc").a == 3
-    @test isempty(W.lent_methods(script_module, files, Base.get_world_counter()))
-    Base.invokelatest(W.delete_lent_methods!, script_module, files, world)
+    @test isempty(W.lent_methods(W.ScriptRun(script_module, Base.get_world_counter(), script_run.files)))
+    Base.invokelatest(W.delete_lent_methods!, script_run)
     @test all(called(name, 1) == "package" for name in (:caller, :evaluated, :patched, :twice, :deleted))
     @test called(:keyword, 1) == 1 && called(:keyword, 1; scale = 2) == 2
     @test_throws MethodError called(:Point, "abc")
@@ -292,43 +291,48 @@ end
     @test Base.invokelatest(() -> script_module.own(1; scale = 3)) == 3 && Base.invokelatest(() -> script_module.Mine()(4)) == 4
 end
 
-@testset "a package loaded during a run keeps its own methods, also from a file that the script includes" begin
+@testset "a package that a run loads keeps its own methods, whichever way it includes their files" begin
     source = String(only(methods(W.in_run)).file)
     @test W.own_source(W, source) && !W.own_source(W, @__FILE__) && !W.own_source(Main, source)
-    @test isempty(W.lent_methods(Module(), Set([Symbol(source)]), UInt(0)))
-    folder, included = mktempdir(), Base.Lockable(Set{Symbol}())
-    package, script_module, world = joinpath(folder, "Late"), Module(), Base.get_world_counter()
+    @test isempty(W.lent_methods(W.ScriptRun(Module(), UInt(0), Base.Lockable(Set([Symbol(source)])))))
+    folder, script_run = mktempdir(), W.ScriptRun(Module())
+    package, script = joinpath(folder, "Late"), joinpath(folder, "script.jl")
     mkpath(joinpath(package, "src"))
     write(joinpath(package, "Project.toml"), "name = \"Late\"\nuuid = \"5e3f6f0a-2f7d-4a52-9a2a-0d8f3b1c9e11\"\n")
-    write(joinpath(package, "started.jl"), "Base.length(::Token) = 7\n")
-    write(joinpath(package, "called_back.jl"), "Base.first(::Token) = 8\n")
+    names = (:started, :spawned, :called_back, :on_call)
+    foreach(name -> write(joinpath(package, "$name.jl"), "$name() = :package\n"), names)
     write(joinpath(package, "src", "Late.jl"), """
         module Late
-        struct Token end
         beside(name) = include(joinpath(dirname(@__DIR__), name))
-        __init__() = (beside("started.jl"); push!(Base.package_callbacks, _ -> beside("called_back.jl")))
+        function __init__()
+            beside("started.jl")
+            wait(Threads.@spawn beside("spawned.jl"))
+            push!(Base.package_callbacks, _ -> beside("called_back.jl"))
+        end
         end
         """)
+    write(script, "using Late\nLate.beside(\"on_call.jl\")\n")
     push!(LOAD_PATH, folder)
     callbacks = copy(Base.package_callbacks)
     try
-        with(() -> Core.eval(script_module, :(using Late)), W.RUN_FILES => included)
+        with(() -> Base.include(script_run.script_module, script), W.SCRIPT_RUN => script_run)
     finally
         copy!(Base.package_callbacks, callbacks)
         pop!(LOAD_PATH)
     end
-    @test isempty(included.value)
-    Base.invokelatest(W.delete_lent_methods!, script_module, included.value, world)
-    @test Core.eval(script_module, :(length(Late.Token()), first(Late.Token()))) == (7, 8)
+    @test script_run.files.value == Set([Symbol(script)])
+    Base.invokelatest(W.delete_lent_methods!, script_run)
+    late = Base.invokelatest(getglobal, script_run.script_module, :Late)
+    @test all(name -> Base.invokelatest(Base.invokelatest(getglobal, late, name)) === :package, names)
 end
 
 @testset "a run's method goes also when a newer method hides it" begin
     package = Core.eval(Main, :(module Hiding; hidden() = "package"; end))
-    script_module, world = Module(), Base.get_world_counter()
-    Core.eval(script_module, :($package.hidden() = "run"))
+    script_run = W.ScriptRun(Module())
+    Core.eval(script_run.script_module, :($package.hidden() = "run"))
     Core.eval(package, :(hidden() = "newer"))
     newer = which(package.hidden, ())
-    Base.invokelatest(W.delete_lent_methods!, script_module, Set{Symbol}(), world)
+    Base.invokelatest(W.delete_lent_methods!, script_run)
     @test Base.invokelatest(package.hidden) == "newer"
     Base.delete_method(newer)
     @test Base.invokelatest(package.hidden) == "package"

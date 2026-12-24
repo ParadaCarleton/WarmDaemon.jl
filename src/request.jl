@@ -332,13 +332,12 @@ function serve_request(request::Request, script_module::Module)::Int
     active_project = Base.ACTIVE_PROJECT[]
     children_before, ended, kept = child_pids(), 0, KeptGlobal[]
     # Test items keep their modules for the next run, and so their methods.
-    files = request.kind === :run || SETTINGS[].suite isa ScriptSuite ? Base.Lockable(Set{Symbol}()) : nothing
-    world = Base.get_world_counter()
+    script_run = request.kind === :run || SETTINGS[].suite isa ScriptSuite ? ScriptRun(script_module) : nothing
     code = try
         merge!(ENV, request.environment)
         set_arguments!(script_module, request.args)
         Governor.governed() do
-            JOB[] = Base.ScopedValues.with(() -> Threads.@spawn(:default, perform(request, script_module)), RUN_FILES => files)
+            JOB[] = Base.ScopedValues.with(() -> Threads.@spawn(:default, perform(request, script_module)), SCRIPT_RUN => script_run)
             job_exit_code(JOB[])
         end
     finally
@@ -347,7 +346,7 @@ function serve_request(request::Request, script_module::Module)::Int
         CLIENT_LEFT[] || (busy[] = false)
         try
             # First, so that a run that breaks a later step still loses its methods.
-            isnothing(files) || Base.invokelatest(delete_lent_methods!, script_module, @lock(files, copy(files[])), world)
+            isnothing(script_run) || Base.invokelatest(delete_lent_methods!, script_run)
             ended = end_leftover_children!(children_before)
             set_arguments!(script_module, String[])
             Core.eval(Base, :(PROGRAM_FILE = $program))
