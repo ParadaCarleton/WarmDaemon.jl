@@ -291,7 +291,7 @@ end
     @test Base.invokelatest(() -> script_module.own(1; scale = 3)) == 3 && Base.invokelatest(() -> script_module.Mine()(4)) == 4
 end
 
-@testset "a package keeps the methods that it evaluates during a run; a file that the script includes too restarts the daemon" begin
+@testset "other code keeps the methods that it evaluates during a run; a file that the script includes too restarts the daemon" begin
     folder, script_module, third = mktempdir(), Module(), Module(:Third)
     script = joinpath(folder, "script.jl")
     # `Late` comes from its image and `Raw`, which has no UUID, from its source files. `beside` includes a file outside `src`.
@@ -299,7 +299,7 @@ end
     for (package, project, head, body) in (
             (:Late, "name = \"Late\"\nuuid = \"5e3f6f0a-2f7d-4a52-9a2a-0d8f3b1c9e11\"\n", "", """
                 include("../baked.jl")
-                beside(name) = include(joinpath(dirname(@__DIR__), "\$name.jl"))
+                beside(name, target = Late) = Base.include(target, joinpath(dirname(@__DIR__), "\$name.jl"))
                 module Inner end
                 function __init__()
                     beside("started")
@@ -315,6 +315,7 @@ end
     end
     isdefined(script_module, :include) || Core.eval(script_module, :(include(path) = Base.include($script_module, path)))
     Core.eval(script_module, :(const Third = $third))
+    foreach(name -> write(joinpath(folder, "Late", "$name.jl"), "$name() = :included\n"), ("hook", "inner", "plain"))
     function finished_run(code::String)
         write(script, code)
         script_run = W.ScriptRun(script_module)
@@ -324,14 +325,13 @@ end
     push!(LOAD_PATH, folder)
     callbacks = copy(Base.package_callbacks)
     try
-        script_run = finished_run("using Late, Raw\nLate.beside(\"on_call\")\n")
+        script_run = finished_run("using Late, Raw\nLate.beside(\"on_call\")\nLate.beside(\"hook\", Third)\n")
         @test isempty(W.lent_methods(script_run))
         @test Base.invokelatest(W.delete_lent_methods!, script_run) === nothing
         late = Base.invokelatest(getglobal, script_module, :Late)
         # Between two runs, code includes files into a package, its submodule and a module of no package.
         Base.invokelatest(late.beside, "outside")
         for (target, name) in ((late.Inner, "inner"), (third, "plain"))
-            write(joinpath(folder, "Late", "$name.jl"), "$name() = :included\n")
             Base.include(target, joinpath(folder, "Late", "$name.jl"))
         end
         for (package, names) in pairs(files), name in names
@@ -339,14 +339,14 @@ end
         end
         # A later run includes files of an image, of a package that the first run loaded, and of calls in and after the first run.
         for (package, shared) in (("Late", ["baked.jl"]), ("Late", ["src/Late.jl", "baked.jl", "spawned.jl", "started.jl"]),
-                                  ("Raw", ["src/Raw.jl", "raw.jl"]), ("Late", ["on_call.jl"]), ("Late", ["outside.jl"]), ("Late", ["inner.jl"]))
+                                  ("Raw", ["src/Raw.jl", "raw.jl"]), ("Late", ["on_call.jl"]), ("Late", ["outside.jl"]),
+                                  ("Late", ["hook.jl"]), ("Late", ["inner.jl"]), ("Late", ["plain.jl"]))
             script_run = finished_run("Base.include(Third, \"$package/$(first(shared))\")")
             paths = joinpath.(folder, package, shared)
             @test W.shared_files(script_run) == Set(Symbol.(paths))
             @test occursin(join(sort(paths), ", "), Base.invokelatest(W.delete_lent_methods!, script_run))
         end
         @test Base.invokelatest(Base.invokelatest(getglobal, third, :on_call)) === :package  # nothing deleted
-        @test isempty(W.shared_files(finished_run("Base.include(Third, \"Late/plain.jl\")")))
     finally
         copy!(Base.package_callbacks, callbacks)
         pop!(LOAD_PATH)

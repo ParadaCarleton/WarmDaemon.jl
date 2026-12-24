@@ -331,8 +331,9 @@ function serve_request(request::Request, script_module::Module)::Int
     saved, program, failed_before = copy(ENV), Base.PROGRAM_FILE, extension_problems()
     active_project = Base.ACTIVE_PROJECT[]
     children_before, ended, kept = child_pids(), 0, KeptGlobal[]
+    script_run = ScriptRun(script_module)
     # Test items keep their modules for the next run, and so their methods.
-    script_run = request.kind === :run || SETTINGS[].suite isa ScriptSuite ? ScriptRun(script_module) : nothing
+    keeps_methods = request.kind === :test && SETTINGS[].suite isa ItemSuite
     code = try
         merge!(ENV, request.environment)
         set_arguments!(script_module, request.args)
@@ -346,7 +347,7 @@ function serve_request(request::Request, script_module::Module)::Int
         CLIENT_LEFT[] || (busy[] = false)
         try
             # First, so that a run that breaks a later step still loses its methods.
-            unclear = isnothing(script_run) ? nothing : Base.invokelatest(delete_lent_methods!, script_run)
+            unclear = keeps_methods ? nothing : Base.invokelatest(delete_lent_methods!, script_run)
             isnothing(unclear) || (RESTART_REASON[] = unclear)
             ended = end_leftover_children!(children_before)
             set_arguments!(script_module, String[])

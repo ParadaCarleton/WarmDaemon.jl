@@ -178,10 +178,8 @@ function build_item!(mod::Module, item::Item)::Nothing
             push!(body, without_docstrings(statement))
         end
     end
-    Core.eval(mod, :(function __body__()::Nothing
-        $(body...)
-        return nothing
-    end))
+    # Without `quote`, which would give the function this file: the stack names the item's file.
+    Core.eval(mod, Expr(:function, :(__body__()::Nothing), Expr(:block, body..., :(return nothing))))
     return nothing
 end
 
@@ -491,6 +489,7 @@ function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::M
     names = gpu_only ? filter(!=(GPU_ONLY), args) : args
     (; test_files, setup_files) = suite_files(suite)
     files = isempty(names) ? test_files : joinpath.(SETTINGS[].tree, names)
+    add_run_files!([setup_files; files])
     run_once(selection::ItemSelection) = run_suite(files; setup_files, SETTINGS[].gpu_packages, selection)
     gpu_only && return run_once(GpuItems).passed ? 0 : 1
     return run_with_cpu_floor(run_once, isempty(names) ? suite.cpu_use_floor : nothing)
