@@ -97,6 +97,10 @@ After each run, warmd deletes those methods, and Julia calls the package's own m
 The methods of a test item stay, because the daemon keeps the item's module for the next run.
 A method that a script adds to an overlay table (`Base.Experimental.@overlay`) stays too.
 
+Do not include one file from both a script and a package.
+Julia records a method's file and module, so warmd must infer who evaluated it from the order of the includes.
+It can then keep a script's `@eval Package f() = 1` from such a file, or delete a method that the package's own loader made.
+
 ## Usage report
 
 Each `warmd run` ends with `WARMD-USE` lines on stderr, so no script has to measure its own use of the box:
