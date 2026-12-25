@@ -46,6 +46,7 @@ CODE = Path(__file__).resolve().parent.parent
 STATE = Path(os.environ.get("WARMD_STATE", Path.home() / ".local" / "state" / "warmd"))
 CONFIG_FILE, COPIED_LIST = "warmd.toml", ".boxrun-files"
 WAIT_SECONDS = int(os.environ.get("WARMD_WAIT_SECONDS", 7200))
+STOP_SECONDS = 300  # past the two `INTERRUPT_SECONDS` of `src/request.jl`: an interrupted job's end, then the end of work that it left
 DAEMON_ABSENCE_SECONDS = 90
 SKIPPED_ENV = {"JULIA_LOAD_PATH", "JULIA_PROJECT", "JULIA_DEPOT_PATH", "PWD", "OLDPWD", "_", "SHLVL",
                "WARMD_CLIENT_PID", "WARMD_CLIENT_LEASE"}
@@ -258,13 +259,16 @@ def start_fault(home: Home, since: float) -> str:
     return reason.strip() if float(stamp.removeprefix("started ")) >= since else ""
 
 
-def send_stop(home: Home, seconds: float) -> None:
-    """Ask the daemon to exit and wait up to `seconds` for its reply, so it never writes to a closed connection.
-    A daemon that ends an interrupted job replies only after it: that can take minutes (`INTERRUPT_SECONDS` in `src/request.jl`)."""
-    with connect(home) as sock:
-        sock.settimeout(seconds)
-        sock.sendall(b"DaemonMode::client_end\n")
-        sock.makefile("rb").readline()
+def send_stop(home: Home) -> None:
+    """Ask the daemon to exit and wait for its reply, so it never writes to a closed connection; exit 73 after STOP_SECONDS.
+    A daemon that ends an interrupted job replies only after it."""
+    try:
+        with connect(home) as sock:
+            sock.settimeout(STOP_SECONDS)
+            sock.sendall(b"DaemonMode::client_end\n")
+            sock.makefile("rb").readline()
+    except TimeoutError:
+        die("timed out waiting for the daemon to stop", 73)
 
 
 def daemon_alive(home: Home) -> bool:
@@ -301,7 +305,7 @@ def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None, *, i
                 reason = "warmd.toml changed"
             print(f"warmd: {reason}; restarting the daemon", file=sys.stderr, flush=True)
             try:
-                send_stop(home, max(1.0, deadline - time.monotonic()))
+                send_stop(home)
             except (FileNotFoundError, ConnectionRefusedError, BrokenPipeError, ConnectionResetError):
                 pass  # the daemon is already leaving
             except OSError as problem:
@@ -624,7 +628,7 @@ def stop() -> int:
         require_side_owner(home, lane, config.name)
         if read_status(home) is None:
             die("no daemon answers", 70)
-        send_stop(home, WAIT_SECONDS)
+        send_stop(home)
     return 0
 
 

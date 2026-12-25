@@ -20,7 +20,7 @@ import threading
 import time
 import tomllib
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -373,7 +373,8 @@ def write_status(state: Path, tree_hash: str, threads: int, pid: int | None = No
                                  f'threads = {threads}\nimage = "{image}"\n')
 
 
-def serve(state: Path, threads: int, tree_hash: str, requests: list[list[str]], replies: tuple[bytes, ...] = (), daemon: str = "toy") -> socket.socket:
+def serve(state: Path, threads: int, tree_hash: str, requests: list[list[str]], replies: tuple[bytes, ...] = (),
+          daemon: str = "toy", *, before_stop_reply: Callable[[], None] | None = None) -> socket.socket:
     """A fake daemon: it writes a status file and speaks DaemonMode. An end request is recorded as ["STOP"]; a runfile
     request as its lines, answered with the next of `replies`, then with an ACK, `hi` and exit code 0."""
     pending = list(replies)
@@ -392,6 +393,8 @@ def serve(state: Path, threads: int, tree_hash: str, requests: list[list[str]], 
                 mode = reader.readline().decode().strip()
                 if mode == "DaemonMode::client_end":
                     requests.append(["STOP"])
+                    if before_stop_reply is not None:
+                        before_stop_reply()
                     conn.sendall(b"DaemonMode::sync_end\n")
                 elif mode == "DaemonMode::runfile":
                     requests.append([reader.readline().decode().rstrip("\n") for _ in range(3)])
@@ -402,34 +405,50 @@ def serve(state: Path, threads: int, tree_hash: str, requests: list[list[str]], 
 
 
 def test_a_restart_waits_for_a_daemon_that_still_ends_its_last_job(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The daemon answers a stop later than the connection's own timeout, then its successor serves the new settings."""
-    write_status(state, "old", threads=2)
+    """Let the old daemon finish cleanup, then use the daemon with the new settings."""
     home, connect = warmd.Home(state / "toy"), warmd.connect
-    server = socket.socket(socket.AF_UNIX)
-    server.bind(str(home.sock))
-    server.listen()
+    requests: list[list[str]] = []
 
     def end_slowly() -> None:
-        while True:
-            conn, _ = server.accept()
-            with conn, conn.makefile("rb") as reader:
-                if reader.readline():  # a status check sends nothing
-                    time.sleep(0.6)
-                    write_status(state, "new", threads=2, pid=os.getppid())
-                    conn.sendall(b"DaemonMode::sync_end\n")
-                    return
+        """Publish the successor after cleanup takes longer than the old socket timeout."""
+        time.sleep(0.6)
+        write_status(state, "new", threads=2, pid=os.getppid())
 
-    monkeypatch.setattr(warmd, "connect", lambda home, timeout=0.2: connect(home, timeout))
+    def connect_with_short_default(home: warmd.Home, timeout: float = 0.2) -> socket.socket:
+        """Shorten the default to reproduce the former read timeout."""
+        return connect(home, timeout)
+
+    monkeypatch.setattr(warmd, "connect", connect_with_short_default)
     monkeypatch.setattr(warmd, "WAIT_SECONDS", 30)
-    monkeypatch.setattr(warmd, "require_matching_threads", lambda threads: None)
-    monkeypatch.setattr(warmd, "lacks_image", lambda published, identity: False)
-    monkeypatch.setattr(warmd, "find_image", lambda home, tree, ignored: SimpleNamespace(identity="none"))
-    ending = threading.Thread(target=end_slowly)
-    ending.start()
-    found = warmd.wait_for_daemon(home, "new", ignored=())
-    ending.join()
-    server.close()
+    monkeypatch.setenv("OMP_NUM_THREADS", "2")
+    with serve(state, 2, "old", requests, before_stop_reply=end_slowly):
+        found = warmd.wait_for_daemon(home, "new", ignored=())
     assert found.hash == "new" and found.pid == os.getppid()
+    assert requests == [["STOP"]]
+
+
+@pytest.mark.parametrize("restart", [False, True])
+def test_a_stop_timeout_exits_with_the_wait_code(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                capsys: pytest.CaptureFixture[str], restart: bool) -> None:
+    """Report a stop timeout as exit 73 from either client path."""
+    monkeypatch.chdir(make_repo(tmp_path))
+    monkeypatch.setattr(warmd, "STATE", state)
+    monkeypatch.setenv("WARMD_LANE", "main")
+    found = warmd.Status(hash="old", code_hash="", pid=os.getpid(), threads=2, image="none")
+    monkeypatch.setattr(warmd, "read_status", lambda home: found)
+
+    def timed_out(home: warmd.Home, timeout: float = 30) -> socket.socket:
+        """Simulate a socket timeout while stopping."""
+        raise TimeoutError
+
+    monkeypatch.setattr(warmd, "connect", timed_out)
+    with pytest.raises(SystemExit) as stopped:
+        if restart:
+            warmd.wait_for_daemon(warmd.Home(state / "toy"), "new", ignored=())
+        else:
+            warmd.stop()
+    assert stopped.value.code == 73
+    assert "timed out waiting for the daemon to stop" in capsys.readouterr().err
 
 
 def arguments(request: list[str]) -> list[str]:
