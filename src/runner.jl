@@ -318,9 +318,9 @@ const FILL_SECONDS = 1.0
 """The most extra items that run at once, per thread: each open item holds memory."""
 const FILL_SHARE = 1
 
-"""Whether the process left at least one of its `threads` unused between two readings of `(; wall, cpu)`."""
+"""Check for half a thread's worth of spare CPU time between readings."""
 left_thread_idle(before::NamedTuple, after::NamedTuple, threads::Integer)::Bool =
-    after.cpu - before.cpu < (threads - 1) * (after.wall - before.wall)
+    after.cpu - before.cpu < (threads - 0.5) * (after.wall - before.wall)
 
 """
 Call `start_item` after each `FILL_SECONDS` that left a thread idle, until `drained()`. It returns the task of one more item.

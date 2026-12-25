@@ -743,10 +743,11 @@ end
     @test ended[]
 end
 
-@testset "a thread counts as idle once a whole thread's time went unused" begin
+@testset "the filler tolerates process overhead on a partly idle pool" begin
     before = (; wall = 10.0, cpu = 5.0)
-    @test W.left_thread_idle(before, (; wall = 12.0, cpu = 10.9), 4)
-    @test !W.left_thread_idle(before, (; wall = 12.0, cpu = 11.1), 4)
+    @test W.left_thread_idle(before, (; wall = 12.0, cpu = 11.9), 4)
+    @test !W.left_thread_idle(before, (; wall = 12.0, cpu = 12.1), 4)
+    @test W.left_thread_idle(before, (; wall = 12.0, cpu = 5.25), 1)
 end
 
 @testset "the runner refuses two items that share a name" begin
