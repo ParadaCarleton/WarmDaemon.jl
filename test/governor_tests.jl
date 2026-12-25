@@ -404,6 +404,8 @@ if Sys.islinux()
     @testset "a walk finds memory that the collector freed, and not memory that a trim gave back" begin
         GC.gc()
         ccall(:malloc_trim, Cint, (Csize_t,), 0)
+        code_bytes = Base.jit_total_bytes()
+        @test G.walked_used_bytes() >= code_bytes
         before = walked()
         # Blocks under glibc's mmap threshold stay on its heaps. The kept ones hold the heap's top, so a free alone gives nothing back.
         blocks = [fill(0x01, 100_000) for _ in 1:10_000]

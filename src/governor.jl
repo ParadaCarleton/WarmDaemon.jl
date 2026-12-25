@@ -249,7 +249,7 @@ Count only live objects in Julia's pools. Return `nothing` without glibc's alloc
 function walked_used_bytes()::Union{Nothing, Int}
     glibc = glibc_used_bytes()
     glibc === nothing && return nothing
-    return glibc + Int(ccall(:jl_gc_pool_live_bytes, Int64, ())) + Int(ccall(:jl_jit_total_bytes, Csize_t, ()))
+    return glibc + Int(ccall(:jl_gc_pool_live_bytes, Int64, ())) + Int(Base.jit_total_bytes())
 end
 
 const WALK_SHARE = 0.01  # target share of elapsed time for allocator walks
