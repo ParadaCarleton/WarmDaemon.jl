@@ -1844,8 +1844,6 @@ def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: 
         (bins / stub).chmod(0o755)
     (home / ".local" / "bin").mkdir(parents=True)
     (home / ".local" / "bin" / "python3").symlink_to(sys.executable)
-    (home / ".local" / "bin" / "taskpolicy").write_text("#!/bin/sh\nexit 42\n")
-    (home / ".local" / "bin" / "taskpolicy").chmod(0o755)
     # The side lane is Linux-only. The Mac daemon counts its own CPUs.
     refused = subprocess.run(["bash", str(code / "install.sh"), "localhost", str(repo), "8"], env=env, capture_output=True, text=True, timeout=30)
     assert refused.returncode == 1 and "Linux boxes only" in refused.stderr and not calls.exists()
@@ -1869,12 +1867,7 @@ def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: 
     assert agent["Label"] == "dev.warmd.toy" and agent["KeepAlive"] is True and agent["ThrottleInterval"] == 20
     assert agent["Nice"] == 20
     assert "WARMD_SUPERVISED=1" in program and "__" not in program
-    assert program.endswith('exec /usr/sbin/taskpolicy -c utility "$HOME/.local/share/warmd/bin/warmd" daemon toy')
-    if sys.platform != "darwin":
-        system_taskpolicy = tmp_path / "system-taskpolicy"
-        system_taskpolicy.write_text('#!/bin/sh\n[ "$1 $2" = "-c utility" ] || exit 43\nshift 2\nexec "$@"\n')
-        system_taskpolicy.chmod(0o755)
-        program = program.replace("/usr/sbin/taskpolicy", shlex.quote(str(system_taskpolicy)), 1)
+    assert program.endswith('exec "$HOME/.local/share/warmd/bin/warmd" daemon toy')
     subprocess.run([shell, option, program], env={**env, "WARMD_THREADS": "8", "PYTHON_CPU_COUNT": "8"}, check=True, timeout=30)
     # Background scheduling throttled a busy daemon.
     assert agent.get("ProcessType", "Standard") == "Standard"

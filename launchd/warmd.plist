@@ -8,7 +8,7 @@
 	<array>
 		<string>/bin/sh</string>
 		<string>-c</string>
-		<string>unset WARMD_THREADS PYTHON_CPU_COUNT; export PATH="__PATH__" JULIA_DEPOT_PATH="$HOME/.julia" WARMD_SUPERVISED=1; exec >> "$HOME/.local/state/warmd/__NAME__/daemon.log" 2>&amp;1; exec /usr/sbin/taskpolicy -c utility "$HOME/.local/share/warmd/bin/warmd" daemon __NAME__</string>
+		<string>unset WARMD_THREADS PYTHON_CPU_COUNT; export PATH="__PATH__" JULIA_DEPOT_PATH="$HOME/.julia" WARMD_SUPERVISED=1; exec >> "$HOME/.local/state/warmd/__NAME__/daemon.log" 2>&amp;1; exec "$HOME/.local/share/warmd/bin/warmd" daemon __NAME__</string>
 	</array>
 	<key>RunAtLoad</key>
 	<true/>
