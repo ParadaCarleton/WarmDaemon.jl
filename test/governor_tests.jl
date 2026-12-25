@@ -439,12 +439,14 @@ if G.MALLINFO2() != C_NULL
         @test abs(walked() - before) < gib ÷ 5  # glibc's own free count still holds these bytes
         @test length(kept) == 1000
         # One small object in four stays, so the other cells of their pages are empty.
-        made = [Ref(index) for index in 1:2^22]
-        small = made[1:4:end]
-        made = nothing
+        # The count starts once all objects live: they may first fill cells that earlier tests left empty.
+        small = Union{Nothing, Base.RefValue{Int}}[Ref(index) for index in 1:2^22]
         GC.gc()
-        @test walked() - before > 2^20 * 2sizeof(Int)
-        @test length(small) == 2^20
+        filled = walked()
+        foreach(index -> index % 4 == 1 || (small[index] = nothing), eachindex(small))
+        GC.gc()
+        @test walked() - filled ≈ 3 * 2^20 * 2sizeof(Int) rtol = 0.2
+        @test count(!isnothing, small) == 2^20
     end
 end
 
