@@ -401,6 +401,37 @@ def serve(state: Path, threads: int, tree_hash: str, requests: list[list[str]], 
     return server
 
 
+def test_a_restart_waits_for_a_daemon_that_still_ends_its_last_job(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The daemon answers a stop later than the connection's own timeout, then its successor serves the new settings."""
+    write_status(state, "old", threads=2)
+    home, connect = warmd.Home(state / "toy"), warmd.connect
+    server = socket.socket(socket.AF_UNIX)
+    server.bind(str(home.sock))
+    server.listen()
+
+    def end_slowly() -> None:
+        while True:
+            conn, _ = server.accept()
+            with conn, conn.makefile("rb") as reader:
+                if reader.readline():  # a status check sends nothing
+                    time.sleep(0.6)
+                    write_status(state, "new", threads=2, pid=os.getppid())
+                    conn.sendall(b"DaemonMode::sync_end\n")
+                    return
+
+    monkeypatch.setattr(warmd, "connect", lambda home, timeout=0.2: connect(home, timeout))
+    monkeypatch.setattr(warmd, "WAIT_SECONDS", 30)
+    monkeypatch.setattr(warmd, "require_matching_threads", lambda threads: None)
+    monkeypatch.setattr(warmd, "lacks_image", lambda published, identity: False)
+    monkeypatch.setattr(warmd, "find_image", lambda home, tree, ignored: SimpleNamespace(identity="none"))
+    ending = threading.Thread(target=end_slowly)
+    ending.start()
+    found = warmd.wait_for_daemon(home, "new", ignored=())
+    ending.join()
+    server.close()
+    assert found.hash == "new" and found.pid == os.getppid()
+
+
 def arguments(request: list[str]) -> list[str]:
     """The wrapper arguments of a recorded runfile request, parsed as DaemonMode parses them."""
     return re.findall(r'"((?:[^"\\]|\\.)*)"|\'\'', request[2])
