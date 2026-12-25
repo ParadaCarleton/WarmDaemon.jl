@@ -72,7 +72,10 @@ collection_limit()::UInt64 = ccall(:jl_gc_get_max_memory, UInt64, ())
 """Read the count captured by `row`. Return `nothing` when the row is absent."""
 function page_count(text::AbstractString, row::Regex)::Union{Nothing, Int}
     found = match(row, text)
-    return found === nothing ? nothing : parse(Int, found[1]::AbstractString)
+    found === nothing && return nothing
+    count = parse(Int, found[1]::AbstractString)
+    count >= 0 || error("negative /proc/vmstat counter: $(found.match)")
+    return count
 end
 
 """
@@ -82,10 +85,10 @@ With zswap, a page goes to a compressed pool in RAM (`zswpout`).
 So the sum counts each page once. A kernel without zswap lists neither of its counts.
 """
 function swapped_pages(text::AbstractString)::Int
-    written = page_count(text, r"^pswpout (\d+)$"m)
+    written = page_count(text, r"^pswpout(?=[ \t]|$)[ \t]*([^\n]*)$"m)
     written === nothing && error("/proc/vmstat has no pswpout")
-    compressed = something(page_count(text, r"^zswpout (\d+)$"m), 0)
-    writeback = something(page_count(text, r"^zswpwb (\d+)$"m), 0)
+    compressed = something(page_count(text, r"^zswpout(?=[ \t]|$)[ \t]*([^\n]*)$"m), 0)
+    writeback = something(page_count(text, r"^zswpwb(?=[ \t]|$)[ \t]*([^\n]*)$"m), 0)
     return written + compressed - writeback
 end
 

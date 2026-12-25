@@ -107,6 +107,8 @@ end
     # 100 pages went to the compressed pool, 30 of them on to disk, and 12 straight to disk.
     @test G.swapped_pages("pswpin 7\npswpout 42\nzswpin 9\nzswpout 100\nzswpwb 30\n") == 112
     @test_throws ErrorException G.swapped_pages("pswpin 7\n")
+    @test_throws ArgumentError G.swapped_pages("pswpout 42\nzswpout broken\nzswpwb 30\n")
+    @test_throws ErrorException G.swapped_pages("pswpout 42\nzswpout 100\nzswpwb -30\n")
     """Check whether each sample reads as swapping."""
     function swapping(samples::NamedTuple...)::Tuple
         memory = G.fresh_memory()
