@@ -181,6 +181,8 @@ end
         level!(leaf; current = 500)  # no limit of its own
         @test G.free_bytes(SubString(mount), SubString("/slice/unit"), Int32(10_000)) == 400
         @test G.free_bytes(mount, "/slice/unit", 300) == 300  # the machine holds less
+        @test !G.has_headroom(mount, "/slice/unit", 10_000, G.Limits(; guard_share = 0, pressure = 401))
+        @test G.has_headroom(mount, "/slice/unit", 10_000, G.Limits(; guard_share = 0, pressure = 400))
         level!(leaf; high = 900, max = 600, current = 500)
         @test G.free_bytes(mount, "/slice/unit", 10_000) == 100
         level!(leaf; high = 200, current = 500)  # a squeeze: the limit sits under the usage
