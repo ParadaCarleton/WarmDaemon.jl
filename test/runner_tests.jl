@@ -688,6 +688,13 @@ end
         failed && (saw_failure[] = true)
         return failed
     end
+    """Record admission after the failing worker has exited."""
+    function note_pending()::Nothing
+        if isready(failed_worker) && istaskfailed(fetch(failed_worker))
+            pending_started[] = true
+        end
+        return nothing
+    end
     end
     """
     """Build an item on the selected lane. Include the interrupt lane in its timing key."""
@@ -699,8 +706,8 @@ end
     gpu_hold = lane === :cpu ? item("GPU waits", "@test Interrupted.hold()"; gpu = true) : ""
     cpu_holders = Threads.nthreads() - (lane === :cpu ? 2 : 1)
     cpu_hold = join(item("CPU waits $index", "@test Interrupted.hold()") for index in 1:cpu_holders)
-    pending = item("CPU pending", "Interrupted.pending_started[] = true") *
-              item("GPU pending", "Interrupted.pending_started[] = true"; gpu = true)
+    pending = item("CPU pending", "Interrupted.note_pending()") *
+              item("GPU pending", "Interrupted.note_pending()"; gpu = true)
     @test_throws TaskFailedException run_items(setup * interrupt * gpu_hold * cpu_hold * pending; gpu_packages = ["LinearAlgebra"])
     @test Base.invokelatest(() -> Main.Interrupted.saw_failure[])
     @test !Base.invokelatest(() -> Main.Interrupted.pending_started[])
