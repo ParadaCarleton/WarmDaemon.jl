@@ -706,6 +706,27 @@ end
     @test !Base.invokelatest(() -> Main.Interrupted.pending_started[])
 end
 
+@testset "items that wait leave their threads to more items" begin
+    count = Threads.nthreads() + 2
+    items = join("@testitem \"waits $index\" setup = [Meeting] begin\n    @test Meeting.meet($count)\nend\n" for index in 1:count)
+    outcome, printed = run_items(meeting("more than the threads") * items)
+    @test outcome.passed
+    @test occursin("DONE ($count/$count)", printed)
+end
+
+@testset "a failed extra item reaches the caller after the other extra items end" begin
+    started, ended = Ref(0), Ref(false)
+    start_item() = (started[] += 1) == 1 ? Threads.@spawn(error("the extra item failed")) : Threads.@spawn((sleep(1); ended[] = true; 1.0))
+    @test_throws CompositeException W.fill_idle_threads(start_item, () -> started[] == 2; threads = 1000)
+    @test ended[]
+end
+
+@testset "a thread counts as idle once a whole thread's time went unused" begin
+    before = (; wall = 10.0, cpu = 5.0)
+    @test W.left_thread_idle(before, (; wall = 12.0, cpu = 10.9), 4)
+    @test !W.left_thread_idle(before, (; wall = 12.0, cpu = 11.1), 4)
+end
+
 @testset "the runner refuses two items that share a name" begin
     dir = mktempdir()
     first_file, second_file = joinpath(dir, "first_tests.jl"), joinpath(dir, "second_tests.jl")

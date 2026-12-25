@@ -312,9 +312,41 @@ shared_end_counters()::SharedEnd = (; wall = time(), cpu = process_cpu_seconds()
 """Return the seconds of `timing` before `cutoff`."""
 seconds_before(timing::ItemTiming, cutoff::Real)::Float64 = max(0, min(timing.stopped, cutoff) - timing.started)
 
+"""Seconds between looks for an idle thread. Each look may start one more item."""
+const FILL_SECONDS = 1.0
+
+"""The most extra items that run at once, per thread: each open item holds memory."""
+const FILL_SHARE = 1
+
+"""Whether the process left at least one of its `threads` unused between two readings of `(; wall, cpu)`."""
+left_thread_idle(before::NamedTuple, after::NamedTuple, threads::Integer)::Bool =
+    after.cpu - before.cpu < (threads - 1) * (after.wall - before.wall)
+
+"""
+Call `start_item` after each `FILL_SECONDS` that left a thread idle, until `drained()`. It returns the task of one more item.
+An item that waits for a lock or a device frees its thread, and one worker per thread puts nothing in its place.
+Mooncake derives every gradient rule under one lock, so a cold suite can leave most threads idle.
+Start nothing while memory is so short that the governor would release some.
+Return the results of the tasks once all end.
+"""
+function fill_idle_threads(start_item::Start, drained::Drained; threads::Integer = Threads.nthreads())::Vector{Float64} where {Start, Drained}
+    tasks = Task[]
+    reading() = (; wall = time(), cpu = process_cpu_seconds())
+    before = reading()
+    while timedwait(drained, FILL_SECONDS; pollint = 0.05) === :timed_out
+        after = reading()
+        idle = left_thread_idle(before, after, threads)
+        before = after
+        idle && count(!istaskdone, tasks) < FILL_SHARE * threads && Governor.has_headroom() && push!(tasks, start_item())
+    end
+    isempty(tasks) || waitall(tasks; failfast = false)
+    return fetch.(tasks)
+end
+
 """
 Start one worker per available thread and take shared items in priority order.
 Use one worker for a nonempty GPU lane, then let it take shared CPU items.
+Start more items while threads stay idle (`fill_idle_threads`).
 Stop assigning work after an interrupt or worker failure.
 Return counters and item seconds through the end of the shared CPU items.
 """
@@ -341,10 +373,11 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
         end
         return nothing
     end
-    """Run shared items until none is left or a worker stops the run."""
-    function take_shared()::Float64
-        seconds = 0.0
-        while !stopping[]
+    """Run shared items until none is left, `most` ran, or a worker stops the run."""
+    function take_shared(most::Real = Inf)::Float64
+        seconds, taken = 0.0, 0
+        while !stopping[] && taken < most
+            taken += 1
             index = Threads.atomic_add!(next_shared, 1)
             (index > last_shared || stopping[]) && break
             timing = run_claimed!(shared[index])
@@ -355,6 +388,9 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
     end
     lane_worker = isempty(lane) ? Task[] : [Threads.@spawn (run_lane(); take_shared())]
     workers = [lane_worker; [Threads.@spawn(take_shared()) for _ in 1:min(Threads.nthreads() - length(lane_worker), length(shared))]]
+    filler = Threads.@spawn :interactive sum(
+        fill_idle_threads(() -> Threads.@spawn(:default, take_shared(1)), () -> stopping[] || next_shared[] > last_shared); init = 0.0)
+    push!(workers, filler)
     try
         foreach(wait, workers)
     catch

@@ -392,6 +392,10 @@ function decide(free::Integer, swapping::Bool, memory::NamedTuple, now::Integer,
     return (; step, wanted = :none, memory = (; memory.released, largest, fruitless))
 end
 
+"""Whether the host has more free memory than the pressure line, below which the governor releases memory."""
+has_headroom(limits::Limits = LIMITS[])::Bool =
+    above_guard(host_memory().available, Sys.total_physical_memory(), limits) > limits.pressure
+
 """Ignore a reading: the default `report` of a turn."""
 discard(::NamedTuple)::Nothing = nothing
 
