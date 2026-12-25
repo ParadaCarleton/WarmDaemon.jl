@@ -504,11 +504,17 @@ function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::M
     (; test_files, setup_files) = suite_files(suite)
     files = isempty(names) ? test_files : joinpath.(SETTINGS[].tree, names)
     add_run_files!([setup_files; files])
-    own = Usage.sources(SETTINGS[].tree, Base.active_project(), nothing)
-    directory = Usage.profile_directory(dirname(something(TestOrder.PATH[], joinpath(tempdir(), "durations.toml"))))
-    profile(selection::ItemSelection)::Function =
-        Usage.sampling_chosen() ? () -> Usage.start_suite_profile(own, directory, string(selection)) : no_profile
-    run_once(selection::ItemSelection) = run_suite(files; setup_files, SETTINGS[].gpu_packages, selection, start_profile = profile(selection))
+    profile = if Usage.sampling_chosen()
+        own = Usage.sources(SETTINGS[].tree, Base.active_project(), nothing)
+        state = dirname(something(Usage.REPORT_PATH[], joinpath(tempdir(), "usage")))
+        directory = Usage.profile_directory(state)
+        selection -> () -> Usage.start_suite_profile(own, directory, string(selection))
+    else
+        Returns(no_profile)
+    end
+    """Run the selected items with the configured profile hook."""
+    run_once(selection::ItemSelection)::NamedTuple =
+        run_suite(files; setup_files, SETTINGS[].gpu_packages, selection, start_profile = profile(selection))
     gpu_only && return run_once(GpuItems).passed ? 0 : 1
     return run_with_cpu_floor(run_once, isempty(names) ? suite.cpu_use_floor : nothing)
 end

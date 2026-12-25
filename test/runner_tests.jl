@@ -752,6 +752,19 @@ end
             @test code == 0
             @test !occursin("WARMD-USE", printed)
             @test readdir() == [".boxrun-files"]
+            rm(".boxrun-files")
+            state = mkdir("daemon")
+            timings = mkdir("timings")
+            saved_report, saved_timings = W.Usage.REPORT_PATH[], W.TestOrder.PATH[]
+            try
+                W.Usage.REPORT_PATH[] = abspath(state, "usage")
+                W.TestOrder.PATH[] = abspath(timings, "durations.toml")
+                @test first(profiled("yes")) == 0
+                @test isfile(joinpath(state, "profile", "AllItems-time.folded"))
+                @test !ispath(joinpath(timings, "profile"))
+            finally
+                W.Usage.REPORT_PATH[], W.TestOrder.PATH[] = saved_report, saved_timings
+            end
         end
     end
     rm(path)
