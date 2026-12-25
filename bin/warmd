@@ -375,7 +375,7 @@ def sync_tree(tree: Path, files: str, root: Path) -> None:
         name, link = path.relative_to(tree).as_posix(), path.is_symlink()
         folder = not link and path.is_dir()  # reads no link target
         if name in listed:
-            fits = not folder and link == (name in links)
+            fits = link == (name in links) and folder == (not link and (root / name).is_dir())
         else:
             fits = folder or (name not in folders and not link and MANIFEST.fullmatch(path.name) is not None)
         if not fits:

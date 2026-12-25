@@ -502,9 +502,11 @@ def test_sync_tree_makes_an_empty_folder_for_a_submodule(tmp_path: Path) -> None
     (root / "vendor").mkdir(parents=True)
     (root / "vendor/unlisted").write_text("one")
     tree.mkdir()
-    for _ in range(2):
-        warmd.sync_tree(tree, "vendor\n", root)
-        assert [path.name for path in tree.rglob("*")] == ["vendor"]
+    warmd.sync_tree(tree, "vendor\n", root)
+    assert [path.name for path in tree.rglob("*")] == ["vendor"]
+    (tree / "vendor/Manifest.toml").write_text("resolved")
+    warmd.sync_tree(tree, "vendor\n", root)
+    assert (tree / "vendor/Manifest.toml").read_text() == "resolved"
 
 
 def test_sync_tree_survives_an_interrupted_sync(tmp_path: Path) -> None:
