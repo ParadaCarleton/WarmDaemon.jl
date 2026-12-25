@@ -20,6 +20,8 @@
 	<integer>20</integer>
 	<key>ProcessType</key>
 	<string>Interactive</string>
+	<key>LowPriorityIO</key>
+	<true/>
 	<key>LimitLoadToSessionType</key>
 	<array>
 		<string>Aqua</string>
