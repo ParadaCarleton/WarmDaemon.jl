@@ -18,6 +18,9 @@ jobs:
       - uses: julia-actions/cache@v2
       - name: Governor, profile signal, and sampling policy tests
         run: julia --project=test -t2 -e 'using Pkg; Pkg.instantiate(); include("test/governor_tests.jl"); include("test/signal_tests.jl"); include("test/usage_sampling_tests.jl")'
+      - uses: astral-sh/setup-uv@v6
+      - name: File sync tests with the Mac's rsync
+        run: uv run --no-project --with pytest --with hypothesis python -m pytest -q -p no:cacheprovider test/test_warmd.py -k sync_tree
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 60

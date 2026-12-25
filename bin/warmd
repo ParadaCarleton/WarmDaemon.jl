@@ -30,6 +30,7 @@ import hashlib
 import os
 import re
 import secrets
+import shutil
 import signal
 import socket
 import subprocess
@@ -367,10 +368,26 @@ def sync_tree(tree: Path, files: str, root: Path) -> None:
     """Make the daemon's tree hold exactly `files` from the job directory `root`, and keep the Julia manifests its start resolved: a
     repository that tracks no manifest loads every package its start did not load through them."""
     listed = set(files.splitlines())
-    for path in [path for path in tree.rglob("*") if not path.is_dir() and path.relative_to(tree).as_posix() not in listed and not MANIFEST.fullmatch(path.name)]:
+    for path in [path for path in tree.rglob("*") if (path.is_symlink() or not path.is_dir()) and path.relative_to(tree).as_posix() not in listed and not MANIFEST.fullmatch(path.name)]:
         path.unlink()
+    links = {name for name in listed if (root / name).is_symlink()}
     # --no-times: a changed file gets a fresh mtime, so Revise sees it; --checksum leaves unchanged files alone.
-    subprocess.run(["rsync", "-l", "--checksum", "--no-times", "--files-from=-", f"{root}/", f"{tree}/"], input=files, text=True, check=True)
+    subprocess.run(["rsync", "--checksum", "--no-times", "--files-from=-", f"{root}/", f"{tree}/"],
+                   input="".join(f"{name}\n" for name in sorted(listed - links)), text=True, check=True)
+    for name in links:  # macOS's rsync refuses a link whose target is missing
+        copy_link(root / name, tree / name)
+
+
+def copy_link(source: Path, copy: Path) -> None:
+    """Make `copy` a link with the target of the link `source`. An equal link stays as it is."""
+    target = os.readlink(source)
+    if copy.is_symlink() and os.readlink(copy) == target:
+        return
+    if copy.is_dir() and not copy.is_symlink():
+        shutil.rmtree(copy)
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.unlink(missing_ok=True)
+    copy.symlink_to(target)
 
 
 def require_matching_threads(threads: int) -> None:

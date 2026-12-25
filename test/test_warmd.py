@@ -450,6 +450,43 @@ def test_the_client_refuses_a_wrong_warmd_toml(state: Path, tmp_path: Path, edit
     assert done.returncode == 64 and message in done.stderr, done.stderr
 
 
+def test_sync_tree_copies_links_without_reading_their_targets(tmp_path: Path) -> None:
+    """Regression: macOS's rsync refuses a link whose target is missing, so one such link failed every job on the Mac."""
+    root, tree = tmp_path / "job", tmp_path / "tree"
+    (root / "folder").mkdir(parents=True)
+    tree.mkdir()
+    (root / "folder/file").write_text("one")
+    targets = {"dangling": "/nowhere/kit", "new/nested": "../folder/file", "linked_folder": "folder"}
+    (root / "new").mkdir()
+    for name, target in targets.items():
+        (root / name).symlink_to(target)
+    files = "\n".join(["folder/file", *targets]) + "\n"
+    for _ in range(2):  # the second run meets its own links
+        warmd.sync_tree(tree, files, root)
+        assert {name: os.readlink(tree / name) for name in targets} == targets
+        assert (tree / "folder/file").read_text() == "one" and not (tree / "folder/file").is_symlink()
+    warmd.sync_tree(tree, "folder/file\n", root)
+    assert not any((tree / name).is_symlink() for name in targets)
+    assert (root / "folder/file").read_text() == "one"
+
+
+def test_sync_tree_replaces_a_path_whose_kind_changed(tmp_path: Path) -> None:
+    root, tree = tmp_path / "job", tmp_path / "tree"
+    root.mkdir()
+    (tree / "was_folder").mkdir(parents=True)
+    (tree / "was_folder/old").write_text("old")
+    (tree / "was_file").write_text("old")
+    (tree / "was_link").symlink_to("was_file")
+    (tree / "moved_link").symlink_to("/old/target")
+    (root / "was_folder").symlink_to("/new/target")
+    (root / "was_file").symlink_to("/new/target")
+    (root / "moved_link").symlink_to("/new/target")
+    (root / "was_link").write_text("new")
+    warmd.sync_tree(tree, "was_folder\nwas_file\nmoved_link\nwas_link\n", root)
+    assert {os.readlink(tree / name) for name in ("was_folder", "was_file", "moved_link")} == {"/new/target"}
+    assert (tree / "was_link").read_text() == "new" and not (tree / "was_link").is_symlink()
+
+
 def test_a_floor_may_be_an_integer(tmp_path: Path) -> None:
     assert warmd.read_config(make_repo(tmp_path, CONFIG + "cpu_use_floor = 1\n")).name == "toy"
 
