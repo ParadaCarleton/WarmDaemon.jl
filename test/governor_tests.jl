@@ -333,9 +333,9 @@ end
 
 @testset "a walk over glibc's free chunks waits until the walks take a hundredth of the time" begin
     now, walks = Ref(UInt64(0)), Ref(0)
-    resident, file_backed, in_use, free_lists = Ref(20gib), Ref(0), Ref(4gib), Ref(13gib)
-    """Advance the clock and return the simulated allocator credit."""
-    walk(live::Integer, held::NamedTuple)::Int = (walks[] += 1; now[] += 100_000_000; free_lists[])
+    resident, file_backed, in_use, used_by_allocator = Ref(20gib), Ref(0), Ref(4gib), Ref(7gib)
+    """Advance the clock and return the simulated allocator count."""
+    walk()::Int = (walks[] += 1; now[] += 100_000_000; used_by_allocator[])
     """Return independent counts for anonymous and total resident memory."""
     read_resident()::NamedTuple = (; total = resident[] + file_backed[], anonymous = resident[])
     reader = G.ReusableReader(; walk, resident = read_resident, in_use = () -> in_use[], clock = () -> now[])
@@ -358,12 +358,26 @@ end
     reader(3gib)
     @test walks[] == 1
     now[] += 1
-    free_lists[] = 5gib
     resident[] = 12gib
     @test reader(3gib) == 5gib && walks[] == 2
     resident[] += 8gib  # a C library takes memory: only a walk tells it from free lists
+    used_by_allocator[] += 8gib
     @test reader(3gib) == 5gib && walks[] == 3
     @test reader(3gib) == 5gib && walks[] == 3
+end
+
+@testset "a walk limits reuse to pages resident after the scan" begin
+    resident = Ref(20gib)
+    """Simulate the kernel dropping anonymous pages during the allocator walk."""
+    function walk()::Int
+        resident[] = 7gib
+        return 4gib
+    end
+    """Return both resident counters for a process with no file-backed pages."""
+    read_resident()::NamedTuple = (; total = resident[], anonymous = resident[])
+    reader = G.ReusableReader(; walk, resident = read_resident, in_use = Returns(4gib))
+    @test reader(4gib) == 3gib
+    @test reader(4gib) == 3gib
 end
 
 @testset "reusable memory is the anonymous memory that nothing uses, at most what stays resident past the live heap" begin
@@ -384,7 +398,7 @@ end
 end
 
 """Read the reusable bytes of this process by a walk."""
-walked()::Int = G.walked_reusable_bytes(Int(ccall(:jl_gc_live_bytes, Int64, ())), G.process_resident())
+walked()::Int = G.host_reader(G.MALLINFO2())(Int(ccall(:jl_gc_live_bytes, Int64, ())))
 
 if Sys.islinux()
     @testset "a walk finds memory that the collector freed, and not memory that a trim gave back" begin

@@ -243,14 +243,13 @@ reusable_bytes(anonymous::Integer, use::Integer, resident::Integer, live::Intege
     clamp(Int(anonymous) - Int(use), 0, max(0, Int(resident) - Int(live)))
 
 """
-Read reusable bytes beside the `live` heap; 0 without glibc. glibc walks its free chunks to count the bytes in use.
-Empty cells of Julia's small-object pages are reusable, so only the pages' live objects count as in use.
+Count bytes in use by glibc's callers, Julia's small-object pools, and compiled code.
+Count only live objects in Julia's pools. Return `nothing` without glibc's allocator counters.
 """
-function walked_reusable_bytes(live::Integer, resident::NamedTuple)::Int
+function walked_used_bytes()::Union{Nothing, Int}
     glibc = glibc_used_bytes()
-    glibc === nothing && return 0
-    use = glibc + Int(ccall(:jl_gc_pool_live_bytes, Int64, ())) + Int(ccall(:jl_jit_total_bytes, Csize_t, ()))
-    return reusable_bytes(resident.anonymous, use, resident.total, live)
+    glibc === nothing && return nothing
+    return glibc + Int(ccall(:jl_gc_pool_live_bytes, Int64, ())) + Int(ccall(:jl_jit_total_bytes, Csize_t, ()))
 end
 
 const WALK_SHARE = 0.01  # share of a thread's time for the walks over glibc's free chunks
@@ -265,7 +264,7 @@ Between walks, subtract `other` and Julia's bytes in use from anonymous resident
 Memory that a C library takes would count as reusable, so growth by `WALK_GROWTH` calls for a walk too.
 """
 @kwdef mutable struct ReusableReader{Walk, Resident, InUse, Clock}
-    walk::Walk = walked_reusable_bytes
+    walk::Walk = walked_used_bytes
     resident::Resident = process_resident
     in_use::InUse = Base.gc_live_bytes  # unlike the live heap, it counts the allocations since the last collection
     clock::Clock = time_ns
@@ -277,15 +276,19 @@ end
 function (reader::ReusableReader)(live::Integer)::Int
     started = reader.clock()::UInt64
     resident = reader.resident()::NamedTuple
-    in_use = Int(reader.in_use()::Integer)
     if started < reader.walk_at && resident.anonymous < reader.walk_above
+        in_use = Int(reader.in_use()::Integer)
         return clamp(resident.anonymous - in_use - reader.other, 0, max(0, resident.total - Int(live)))
     end
-    reusable = reader.walk(live, resident)::Int
+    use = reader.walk()::Union{Nothing, Int}
     ended = reader.clock()::UInt64
-    reader.other = resident.anonymous - in_use - reusable
     reader.walk_at = ended + round(UInt64, (ended - started) / WALK_SHARE)
-    reader.walk_above = resident.anonymous + WALK_GROWTH
+    current = reader.resident()::NamedTuple
+    reader.walk_above = current.anonymous + WALK_GROWTH
+    use === nothing && return 0
+    # A page can leave or enter RAM while the allocator walk is in progress.
+    reusable = reusable_bytes(min(resident.anonymous, current.anonymous), use, min(resident.total, current.total), live)
+    reader.other = current.anonymous - Int(reader.in_use()::Integer) - reusable
     return reusable
 end
 
