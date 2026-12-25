@@ -147,7 +147,9 @@ It does this while a `warmd run` or `warmd test` job runs.
 This lets the heap grow further between collections when memory is available.
 The governor uses Julia's default target during detected swap bursts.
 By default, it subtracts 10% of total RAM from available host memory before applying any cgroup limit.
-It then counts as free the memory that the process holds and its next allocations reuse: its anonymous resident memory less the bytes in use by glibc's callers, Julia's small objects and compiled code, up to the process's resident memory beyond its live heap.
+On Linux with glibc allocator counters, the governor adds an estimate of reusable memory to this headroom.
+The estimate subtracts allocations tracked by glibc, Julia's small-object pools, and compiled code from anonymous resident memory.
+The estimate is limited to resident memory beyond the live heap.
 It uses Julia's default target with less than 4 GiB free by this count.
 It can release memory below 1 GiB free before that credit, with at least 10 seconds between releases.
 A release that reduces resident memory by less than 256 MiB doubles the gap, up to 160 seconds.

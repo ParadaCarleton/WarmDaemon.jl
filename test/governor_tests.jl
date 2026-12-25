@@ -331,7 +331,7 @@ end
     @test G.release_host_memory(() -> popfirst!(smaller)) == gib
 end
 
-@testset "a walk over glibc's free chunks waits until the walks take a hundredth of the time" begin
+@testset "allocator walks observe the cooldown or run early after anonymous memory grows" begin
     now, walks = Ref(UInt64(0)), Ref(0)
     resident, file_backed, in_use, used_by_allocator = Ref(20gib), Ref(0), Ref(4gib), Ref(7gib)
     """Advance the clock and return the simulated allocator count."""

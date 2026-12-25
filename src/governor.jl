@@ -1,7 +1,7 @@
 """
 The governor sets Julia's `--heap-target-increment` from the headroom under the tightest cgroup limit.
-The step counts memory that the process holds and its next allocations reuse as free (`reusable_bytes`): resident memory
-that nothing uses. Releases still read the headroom the kernel sees.
+On Linux, the step includes an estimate of reusable resident memory.
+Releases use the headroom the kernel reports.
 A nonzero increment sets the next collection target relative to the heap left after a collection.
 The governor uses a zero increment during detected swap bursts.
 An automatic collection restores Julia's adaptive sizing after the increment changes to zero.
@@ -235,9 +235,9 @@ function resident_bytes()::Int
 end
 
 """
-Bytes the process holds that its next allocations reuse: its `anonymous` resident bytes less the bytes in `use`, at most
-the `resident` bytes past the `live` heap. glibc's own free count (`fordblks`) also holds the pages that `malloc_trim` gave
-back, 13 to 17 GiB in a fit whose trims found 0 to 4 GiB; the bytes in use do not change with a trim.
+Estimate reusable bytes from anonymous resident bytes and bytes in use.
+Limit the estimate to resident bytes beyond the live heap.
+glibc's free count includes pages released by `malloc_trim`. Its count of bytes in use excludes those pages.
 """
 reusable_bytes(anonymous::Integer, use::Integer, resident::Integer, live::Integer)::Int =
     clamp(Int(anonymous) - Int(use), 0, max(0, Int(resident) - Int(live)))
@@ -252,16 +252,15 @@ function walked_used_bytes()::Union{Nothing, Int}
     return glibc + Int(ccall(:jl_gc_pool_live_bytes, Int64, ())) + Int(ccall(:jl_jit_total_bytes, Csize_t, ()))
 end
 
-const WALK_SHARE = 0.01  # share of a thread's time for the walks over glibc's free chunks
+const WALK_SHARE = 0.01  # target share of elapsed time for allocator walks
 const WALK_GROWTH = GIB  # anonymous resident bytes gained since the last walk
 
 """
-Read the bytes that the next allocations reuse (`reusable_bytes`), from the live heap.
-glibc counts its free lists by a walk over every free chunk, about 0.1 µs each, under the lock of the chunk's arena.
-After a walk, the next one waits until the walks take `WALK_SHARE` of the time.
-Each walk also gives the `other` resident bytes, such as code and stacks: neither reusable nor in use by Julia.
-Between walks, subtract `other` and Julia's bytes in use from anonymous resident bytes.
-Memory that a C library takes would count as reusable, so growth by `WALK_GROWTH` calls for a walk too.
+Estimate reusable memory between allocator walks.
+glibc walks the free chunks under each arena's lock.
+After a walk, wait its duration divided by `WALK_SHARE` before the next walk.
+Between walks, subtract Julia's bytes in use and the saved residual from anonymous resident bytes.
+Anonymous RSS growth of `WALK_GROWTH` triggers an early walk.
 """
 @kwdef mutable struct ReusableReader{Walk, Resident, InUse, Clock}
     walk::Walk = walked_used_bytes
@@ -273,6 +272,7 @@ Memory that a C library takes would count as reusable, so growth by `WALK_GROWTH
     walk_above::Int = 0
 end
 
+"""Estimate reusable bytes and refresh the allocator reading when due."""
 function (reader::ReusableReader)(live::Integer)::Int
     started = reader.clock()::UInt64
     resident = reader.resident()::NamedTuple
