@@ -152,7 +152,8 @@ It also names the functions whose own code allocated the most bytes, each with t
 - `ITEMS` is `AllItems`, `CpuItems` or `GpuItems`. The warm rerun of a cold suite writes `CpuItems`.
 - The files go to `out/profile` in a boxrun job. Elsewhere they go to `~/.local/state/warmd/NAME/profile`.
 - Open a file in a flamegraph viewer that reads folded stacks, such as <https://speedscope.app>.
-- An item that runs a profiler of its own needs `tags = [:alone]`.
+- The runner isolates items and setups that name `Profile` or `@profile`.
+- Tag an item `:alone` if it calls a profiler through an indirect reference.
 - `WARMD_SAMPLE=no` turns the profile off. It is off by default on macOS, where samples cost more.
 
 The allocation sampler keeps 1 in 100,000 allocations, whatever their size.

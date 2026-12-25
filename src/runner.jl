@@ -231,7 +231,7 @@ function needs_gpu(item::Item, setups::AbstractDict{Symbol, <:Expr}, gpu_package
 end
 
 """Symbols whose items run alone: they read process-wide allocation or time counters, or change process-wide state."""
-const ALONE_SYMBOLS = Set(Symbol.(["@allocated", "@allocations", "@elapsed", "@timed", "@time", "@timev", "set_num_threads", "redirect_stdout", "redirect_stderr", "ENV", "withenv"]))
+const ALONE_SYMBOLS = Set(Symbol.(["@allocated", "@allocations", "@elapsed", "@timed", "@time", "@timev", "set_num_threads", "redirect_stdout", "redirect_stderr", "ENV", "withenv", "Profile", "@profile"]))
 
 """Whether `item` must run with no other item beside it: a `:alone` tag, or an `ALONE_SYMBOLS` name in its body or setups."""
 function runs_alone(item::Item, setups::Dict{Symbol, Expr})::Bool
