@@ -70,7 +70,7 @@ end
 collection_limit()::UInt64 = ccall(:jl_gc_get_max_memory, UInt64, ())
 
 """Read the count captured by `row`. Return `nothing` when the row is absent."""
-function page_count(text::AbstractString, row::Regex)::Union{Nothing, Int}
+function page_count(text::AbstractString, row::AbstractPattern)::Union{Nothing, Int}
     found = match(row, text)
     found === nothing && return nothing
     count = parse(Int, found[1]::AbstractString)
@@ -81,14 +81,15 @@ end
 """
 The pages swapped out since boot, from the text of Linux's `/proc/vmstat`.
 With zswap, a page goes to a compressed pool in RAM (`zswpout`).
-`pswpout` counts pages written to disk, among them those that leave the pool (`zswpwb`).
-So the sum counts each page once. A kernel without zswap lists neither of its counts.
+`pswpout` counts swap device writes, including pages written back from the pool (`zswpwb`).
+Use only `pswpout` when either zswap counter is unavailable.
 """
 function swapped_pages(text::AbstractString)::Int
     written = page_count(text, r"^pswpout(?=[ \t]|$)[ \t]*([^\n]*)$"m)
     written === nothing && error("/proc/vmstat has no pswpout")
-    compressed = something(page_count(text, r"^zswpout(?=[ \t]|$)[ \t]*([^\n]*)$"m), 0)
-    writeback = something(page_count(text, r"^zswpwb(?=[ \t]|$)[ \t]*([^\n]*)$"m), 0)
+    compressed = page_count(text, r"^zswpout(?=[ \t]|$)[ \t]*([^\n]*)$"m)
+    writeback = page_count(text, r"^zswpwb(?=[ \t]|$)[ \t]*([^\n]*)$"m)
+    (compressed === nothing || writeback === nothing) && return written
     return written + compressed - writeback
 end
 
