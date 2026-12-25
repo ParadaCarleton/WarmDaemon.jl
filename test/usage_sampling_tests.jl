@@ -98,8 +98,13 @@ end
 end
 
 @testset "the error of an estimate grows with the size of single samples" begin
-    @test Usage.AllocationShare(fill(10, 100), 0.5) == Usage.AllocationShare(2000.0, 200.0, 100)
-    @test Usage.AllocationShare([1000], 0.5) == Usage.AllocationShare(2000.0, 2000.0, 1)
+    many = Usage.AllocationShare(fill(10, 100), 0.5)
+    one = Usage.AllocationShare([1000], 0.5)
+    @test many.bytes == one.bytes == 2000
+    @test many.error ≈ sqrt(20_000)
+    @test one.error ≈ sqrt(2_000_000)
+    @test Usage.AllocationShare([1000], 1).error == 0
+    @test_throws ArgumentError Usage.AllocationShare([1000], 0)
 end
 
 @testset "profiles go to a job's `out` folder, else to the state directory" begin

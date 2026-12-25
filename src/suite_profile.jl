@@ -56,8 +56,11 @@ end
 The share of allocations whose sizes in the sample are `sizes`.
 The sampler keeps each allocation with one chance, whatever its size, so a few large ones can decide the bytes. The error shows it.
 """
-AllocationShare(sizes::AbstractVector{<:Integer}, rate::Real)::AllocationShare =
-    AllocationShare(sum(sizes; init = 0) / rate, sqrt(sum(abs2 ∘ float, sizes; init = 0.0)) / rate, length(sizes))
+function AllocationShare(sizes::AbstractVector{<:Integer}, rate::Real)::AllocationShare
+    0 < rate <= 1 || throw(ArgumentError("the allocation sample rate must be in (0, 1]"))
+    squares = sum(abs2 ∘ float, sizes; init = 0.0)
+    return AllocationShare(sum(sizes; init = 0) / rate, sqrt((1 - rate) * squares) / rate, length(sizes))
+end
 
 """The line that names the functions of the project whose own code allocated the most bytes, from the sampled `allocations`."""
 function allocation_line(allocations::Allocations, own::Sources, rate::Real)::String where {Allocations}
