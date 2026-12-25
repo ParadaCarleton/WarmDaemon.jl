@@ -744,9 +744,9 @@ end
             code, printed = profiled(SubString("yes"))
             @test code == 0
             @test occursin("WARMD-USE threads", printed)
-            for kind in ("time", "allocations")
-                @test isfile(joinpath("out", "profile", "AllItems-$kind.folded"))
-            end
+            @test isfile(joinpath("out", "profile", "AllItems-time.folded"))
+            @test isfile(joinpath("out", "profile", "AllItems-allocations.folded")) ==
+                  (W.Usage.ALLOC_PROFILE_STATE() != C_NULL)
             rm("out"; recursive = true)
             code, printed = profiled("no")
             @test code == 0

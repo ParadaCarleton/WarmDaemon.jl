@@ -54,12 +54,18 @@ const FOLDED_LINE = r"^[^ ].* \d+$"
         @test !Usage.Profile.is_running()
         @test Usage.Profile.init() == settings
         @test isempty(Usage.Profile.Allocs.fetch().allocs)
-        for kind in ("time", "allocations")
+        kinds = Usage.ALLOC_PROFILE_STATE() == C_NULL ? ("time",) : ("time", "allocations")
+        for kind in kinds
             rows = readlines(joinpath(directory, "items-$kind.folded"))
             @test all(contains(FOLDED_LINE), rows)
             kind == "allocations" && @test any(contains("fresh_vector"), rows)
         end
-        @test any(startswith("allocated under project functions"), lines)
+        if Usage.ALLOC_PROFILE_STATE() == C_NULL
+            @test !isfile(joinpath(directory, "items-allocations.folded"))
+            @test "allocations: unavailable on this Julia build" in lines
+        else
+            @test any(startswith("allocated under project functions"), lines)
+        end
         # A second profile starts: the first left nothing on.
         @test !isempty(Usage.start_suite_profile(own, directory, "items")())
     end
@@ -117,7 +123,7 @@ end
 @testset "a time sampler startup failure stops allocation sampling" begin
     """Fail startup after setting a deterministic allocation sampling rate."""
     function unavailable(own::Usage.Sources)::Union{}
-        Usage.Profile.Allocs.start(; sample_rate = 1)
+        Usage.ALLOC_PROFILE_STATE() == C_NULL || Usage.Profile.Allocs.start(; sample_rate = 1)
         error("the time sampler could not start")
     end
     mktempdir() do directory
@@ -125,6 +131,24 @@ end
         @test finish() == ["profile: the report failed; read the daemon log"]
         Base.donotdelete(zeros(1000))
         @test isempty(Usage.Profile.Allocs.fetch().allocs)
+    end
+end
+
+@testset "suite profiling leaves an active allocation sampler alone" begin
+    state = Usage.ALLOC_PROFILE_STATE()
+    if state != C_NULL
+        Usage.Profile.Allocs.start(; sample_rate = 1)
+        try
+            mktempdir() do directory
+                lines = Usage.start_suite_profile(Usage.Source[], directory, "items")()
+                @test "allocations: the allocation profiler is in use" in lines
+                @test ccall(state, Cint, ()) != 0
+                @test !isfile(joinpath(directory, "items-allocations.folded"))
+            end
+        finally
+            Usage.Profile.Allocs.stop()
+            Usage.Profile.Allocs.clear()
+        end
     end
 end
 

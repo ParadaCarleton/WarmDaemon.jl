@@ -6,6 +6,19 @@ A suite allocates billions of objects, and each kept one holds its stack until t
 """
 const ALLOCATION_RATE = 1.0e-5
 
+"""
+Find the allocation profiler's running-state API.
+Julia added this symbol with synchronized shutdown of in-flight allocation recorders.
+"""
+const ALLOC_PROFILE_STATE = OncePerProcess{Ptr{Cvoid}}() do
+    try
+        cglobal(:jl_alloc_profile_is_running, Cvoid)
+    catch problem
+        problem isa ErrorException || rethrow()
+        C_NULL
+    end
+end
+
 """Map semicolon-separated stacks to their weights. List the outermost function first."""
 const Folded = Dict{String, Int}
 
@@ -116,22 +129,32 @@ Return the report lines from that function. Report profile failures in the journ
 function start_suite_profile(own::Sources, directory::AbstractString, name::AbstractString;
                              rate::Real = ALLOCATION_RATE, start_time::StartTime = start_samples)::Function where {StartTime}
     Profile.is_running() && return Returns(["profile: skipped while the time profiler is in use"])
+    state = ALLOC_PROFILE_STATE()
+    sample_allocations = state != C_NULL && ccall(state, Cint, ()) == 0
     finish_time = try
-        Profile.Allocs.clear()
-        Profile.Allocs.start(; sample_rate = rate)
+        if sample_allocations
+            Profile.Allocs.clear()
+            Profile.Allocs.start(; sample_rate = rate)
+        end
         start_time(own)
     catch problem
-        Profile.Allocs.stop()
-        Profile.Allocs.clear()
+        if sample_allocations
+            Profile.Allocs.stop()
+            Profile.Allocs.clear()
+        end
         return Returns(suite_profile_failed(problem, catch_backtrace()))
     end
     function finish()::Vector{String}
-        Profile.Allocs.stop()
+        sample_allocations && Profile.Allocs.stop()
         try
             # First, so that no failure leaves the time sampler on.
             lines = finish_time() do data, lookup
                 mkpath(directory)
                 write_folded(joinpath(directory, "$name-time.folded"), folded_time(data, lookup, own))
+            end
+            if !sample_allocations
+                reason = state == C_NULL ? "unavailable on this Julia build" : "the allocation profiler is in use"
+                return [lines; "allocations: $reason"; "flamegraph: $(joinpath(directory, "$name-time.folded"))"]
             end
             allocations = Profile.Allocs.fetch().allocs
             write_folded(joinpath(directory, "$name-allocations.folded"), folded_bytes(allocations, own))
@@ -139,7 +162,7 @@ function start_suite_profile(own::Sources, directory::AbstractString, name::Abst
         catch problem
             return suite_profile_failed(problem, catch_backtrace())
         finally
-            Profile.Allocs.clear()
+            sample_allocations && Profile.Allocs.clear()
         end
     end
     return finish
