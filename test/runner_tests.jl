@@ -716,9 +716,35 @@ end
 
 @testset "a failed extra item reaches the caller after the other extra items end" begin
     started, ended = Ref(0), Ref(false)
-    start_item() = (started[] += 1) == 1 ? Threads.@spawn(error("the extra item failed")) : Threads.@spawn((sleep(1); ended[] = true; 1.0))
+    second_started = Channel{Nothing}(1)
+    """Start the failed worker and a second worker that releases it."""
+    function start_item()::Task
+        started[] += 1
+        if started[] == 1
+            return Threads.@spawn begin
+                take!(second_started)
+                error("the extra item failed")
+            end
+        end
+        return @async begin
+            put!(second_started, nothing)
+            sleep(0.1)
+            ended[] = true
+            1.0
+        end
+    end
     @test_throws CompositeException W.fill_idle_threads(start_item, () -> started[] == 2; threads = 1000, has_headroom = Returns(true))
     @test ended[]
+end
+
+@testset "the filler counts tasks that finish before the next admission" begin
+    started = Ref(0)
+    """Complete each extra item before the next admission check."""
+    function start_item()::Task
+        started[] += 1
+        return @async 2.0
+    end
+    @test W.fill_idle_threads(start_item, () -> started[] == 3; threads = 1000, has_headroom = Returns(true)) == 6
 end
 
 @testset "a failed admission check joins the items it already started" begin

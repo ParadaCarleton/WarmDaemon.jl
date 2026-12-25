@@ -326,29 +326,34 @@ left_thread_idle(before::NamedTuple, after::NamedTuple, threads::Integer)::Bool 
 fill_counters()::NamedTuple = (; wall = time_ns() / 1e9, cpu = process_cpu_seconds())
 
 """
-Call `start_item` after each `FILL_SECONDS` that left a thread idle, until `drained()`. It returns the task of one more item.
-An item that waits for a lock or a device frees its thread, and one worker per thread puts nothing in its place.
-Mooncake derives every gradient rule under one lock, so a cold suite can leave most threads idle.
-Start nothing while memory is so short that the governor would release some.
-Return the results of the tasks once all end.
+Start one more item after a polling window with spare CPU and memory.
+Stop admitting work when `drained()` or a failed worker reports the end.
+Return total item seconds after all the started tasks end.
 """
 function fill_idle_threads(start_item::Start, drained::Drained; threads::Integer = Threads.nthreads(),
-                           has_headroom::Headroom = Governor.has_headroom)::Vector{Float64} where {Start, Drained, Headroom}
+                           has_headroom::Headroom = Governor.has_headroom)::Real where {Start, Drained, Headroom}
     tasks = Task[]
+    seconds = 0.0
     before = fill_counters()
     try
         while timedwait(drained, FILL_SECONDS; pollint = 0.05) === :timed_out
+            filter!(tasks) do task
+                (!istaskdone(task) || istaskfailed(task)) && return true
+                seconds += fetch(task)
+                return false
+            end
+            any(istaskfailed, tasks) && break
             after = fill_counters()
             idle = left_thread_idle(before, after, threads)
             before = after
-            idle && count(!istaskdone, tasks) < FILL_SHARE * threads && has_headroom() && push!(tasks, start_item())
+            idle && length(tasks) < FILL_SHARE * threads && has_headroom() && push!(tasks, start_item())
         end
         isempty(tasks) || waitall(tasks; failfast = false)
     catch
         waitall(tasks; failfast = false, throw = false)
         rethrow()
     end
-    return fetch.(tasks)
+    return seconds + sum(fetch, tasks; init = 0.0)
 end
 
 """
@@ -396,8 +401,8 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
     end
     lane_worker = isempty(lane) ? Task[] : [Threads.@spawn (run_lane(); take_shared())]
     workers = [lane_worker; [Threads.@spawn(take_shared()) for _ in 1:min(Threads.nthreads() - length(lane_worker), length(shared))]]
-    filler = Threads.@spawn :interactive sum(
-        fill_idle_threads(() -> Threads.@spawn(:default, take_shared(1)), () -> stopping[] || next_shared[] > last_shared); init = 0.0)
+    filler = Threads.@spawn :interactive fill_idle_threads(
+        () -> Threads.@spawn(:default, take_shared(1)), () -> stopping[] || next_shared[] > last_shared)
     push!(workers, filler)
     try
         foreach(wait, workers)
