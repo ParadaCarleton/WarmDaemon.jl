@@ -260,13 +260,15 @@ reusable_bytes(glibc::Integer, pool::Integer, resident::Integer, live::Integer):
 walked_reusable_bytes(live::Integer, resident::Integer)::Int = reusable_bytes(glibc_free_bytes(), pool_free_bytes(), resident, live)
 
 const WALK_SHARE = 0.01  # share of a thread's time for the walks over glibc's free chunks
+const WALK_GROWTH = GIB  # resident bytes gained since the last walk that call for the next one at once
 
 """
 Read the bytes that the next allocations reuse (`reusable_bytes`), from the live heap.
-glibc reports its free lists only after a walk over every free chunk, about 0.1 µs each, under the lock of the chunk's arena.
-So a walk waits until the walks take `WALK_SHARE` of the time. It also gives the `other` resident bytes: neither reusable nor
-in use by Julia, such as code and stacks. They change slowly, so between walks the reusable bytes are the resident bytes less
-`other` and Julia's bytes in use.
+glibc counts its free lists by a walk over every free chunk, about 0.1 µs each, under the lock of the chunk's arena.
+After a walk, the next one waits until the walks take `WALK_SHARE` of the time.
+Each walk also gives the `other` resident bytes, such as code and stacks: neither reusable nor in use by Julia.
+Between walks, the reusable bytes are the resident bytes less `other` and Julia's bytes in use.
+Memory that a C library takes would count as reusable, so growth by `WALK_GROWTH` calls for a walk too.
 """
 @kwdef mutable struct ReusableReader{Walk, Resident, InUse, Clock}
     walk::Walk = walked_reusable_bytes
@@ -275,17 +277,21 @@ in use by Julia, such as code and stacks. They change slowly, so between walks t
     clock::Clock = time_ns
     other::Int = 0
     walk_at::UInt64 = UInt64(0)
+    walk_above::Int = 0
 end
 
 function (reader::ReusableReader)(live::Integer)::Int
     started = reader.clock()::UInt64
     resident = reader.resident()::Int
     in_use = Int(reader.in_use()::Integer)
-    started < reader.walk_at && return clamp(resident - in_use - reader.other, 0, max(0, resident - Int(live)))
+    if started < reader.walk_at && resident < reader.walk_above
+        return clamp(resident - in_use - reader.other, 0, max(0, resident - Int(live)))
+    end
     reusable = reader.walk(live, resident)::Int
-    reader.other = resident - in_use - reusable
     ended = reader.clock()::UInt64
+    reader.other = resident - in_use - reusable
     reader.walk_at = ended + round(UInt64, (ended - started) / WALK_SHARE)
+    reader.walk_above = resident + WALK_GROWTH
     return reusable
 end
 

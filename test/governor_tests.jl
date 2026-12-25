@@ -339,11 +339,11 @@ end
     @test reader(3gib) == 13gib && walks[] == 1  # 3 GiB are neither reusable nor in use by Julia
     in_use[] += 2gib  # allocations fill the free lists
     @test reader(3gib) == 11gib
-    resident[] += gib  # memory new to the process holds the next ones
-    in_use[] += gib
+    resident[] += gib ÷ 2  # memory new to the process holds the next ones
+    in_use[] += gib ÷ 2
     @test reader(3gib) == 11gib
     in_use[] = 4gib  # a collection frees them all
-    @test reader(3gib) == 14gib
+    @test reader(3gib) == 13gib + gib ÷ 2
     resident[] = 6gib  # a trim gave the free lists back
     @test reader(3gib) == 0
     @test walks[] == 1
@@ -352,7 +352,11 @@ end
     @test walks[] == 1
     now[] += 1
     free_lists[] = 5gib
+    resident[] = 12gib
     @test reader(3gib) == 5gib && walks[] == 2
+    resident[] += 8gib  # a C library takes memory: only a walk tells it from free lists
+    @test reader(3gib) == 5gib && walks[] == 3
+    @test reader(3gib) == 5gib && walks[] == 3
 end
 
 @testset "reusable memory is glibc's free lists and Julia's empty cells, at most what stays resident past the live heap" begin
