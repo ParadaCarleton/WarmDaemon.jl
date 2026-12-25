@@ -395,7 +395,8 @@ def serve(state: Path, threads: int, tree_hash: str, requests: list[list[str]], 
                     requests.append(["STOP"])
                     if before_stop_reply is not None:
                         before_stop_reply()
-                    conn.sendall(b"DaemonMode::sync_end\n")
+                    with suppress(BrokenPipeError):  # the client may have given up
+                        conn.sendall(b"DaemonMode::sync_end\n")
                 elif mode == "DaemonMode::runfile":
                     requests.append([reader.readline().decode().rstrip("\n") for _ in range(3)])
                     conn.sendall(pending.pop(0) if pending else b"\x1eWARMD-ACK\nhi\nDaemonMode::end_ok\n")
@@ -425,6 +426,26 @@ def test_a_restart_waits_for_a_daemon_that_still_ends_its_last_job(state: Path, 
         found = warmd.wait_for_daemon(home, "new", ignored=())
     assert found.hash == "new" and found.pid == os.getppid()
     assert requests == [["STOP"]]
+
+
+@pytest.mark.parametrize("command", ["run", "stop"])
+def test_a_silent_daemon_holds_a_client_no_longer_than_its_wait(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str) -> None:
+    """The daemon accepts the stop and never replies. Each client gives up at its own limit."""
+    assert warmd.STOP_REPLY_SECONDS > 240  # an interrupted job's end and its leftover work take up to 120 s each
+    monkeypatch.chdir(make_repo(tmp_path))
+    monkeypatch.setattr(warmd, "STATE", state)
+    monkeypatch.setattr(warmd, "WAIT_SECONDS" if command == "run" else "STOP_REPLY_SECONDS", 2)
+    monkeypatch.setenv("WARMD_LANE", "main")
+    released, started = threading.Event(), time.monotonic()
+    with serve(state, 2, "old", [], before_stop_reply=released.wait):
+        with pytest.raises(SystemExit) as stopped:
+            if command == "run":
+                warmd.wait_for_daemon(warmd.Home(state / "toy"), "new", ignored=())
+            else:
+                warmd.stop()
+        released.set()
+    assert stopped.value.code == 73
+    assert 1.5 < time.monotonic() - started < 10
 
 
 @pytest.mark.parametrize("restart", [False, True])
