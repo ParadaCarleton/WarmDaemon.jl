@@ -122,11 +122,11 @@ Start both samplers. Return a function that stops them, writes `directory/NAME-t
 and returns the report's lines. A failure of the report goes to the journal and never fails the suite.
 """
 function start_suite_profile(own::Sources, directory::AbstractString, name::AbstractString;
-                             start_time::StartTime = start_samples)::Function where {StartTime}
+                             rate::Real = ALLOCATION_RATE, start_time::StartTime = start_samples)::Function where {StartTime}
     Profile.is_running() && return Returns(["profile: skipped while the time profiler is in use"])
     finish_time = try
         Profile.Allocs.clear()
-        Profile.Allocs.start(; sample_rate = ALLOCATION_RATE)
+        Profile.Allocs.start(; sample_rate = rate)
         start_time(own)
     catch problem
         Profile.Allocs.stop()
@@ -143,7 +143,7 @@ function start_suite_profile(own::Sources, directory::AbstractString, name::Abst
             end
             allocations = Profile.Allocs.fetch().allocs
             write_folded(joinpath(directory, "$name-allocations.folded"), folded_bytes(allocations, own))
-            return [lines; allocation_line(allocations, own, ALLOCATION_RATE); "flamegraphs: $(joinpath(directory, name))-{time,allocations}.folded"]
+            return [lines; allocation_line(allocations, own, rate); "flamegraphs: $(joinpath(directory, name))-{time,allocations}.folded"]
         catch problem
             return suite_profile_failed(problem, catch_backtrace())
         finally

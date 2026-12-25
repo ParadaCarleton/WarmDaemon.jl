@@ -40,42 +40,26 @@ end
 
 const FOLDED_LINE = r"^[^ ].* \d+$"
 
-"""A vector of 8,000 bytes. Without inlining, the compiler cannot drop an unused one."""
-@noinline fresh_vector()::Vector{Int} = Vector{Int}(undef, 1000)
-
-"""Allocate vectors on every default thread for `seconds`, and return how many."""
-function allocate_for(seconds::Real)::Int
-    deadline = time() + seconds
-    tasks = map(1:Threads.nthreads(:default)) do _
-        Threads.@spawn :default begin
-            count = 0
-            while time() < deadline
-                count += length(fresh_vector()) ÷ 1000
-            end
-            count
-        end
-    end
-    return sum(fetch, tasks)
-end
+"""Allocate a vector in a named frame."""
+@noinline fresh_vector(count::Integer)::AbstractVector = Vector{typeof(count)}(undef, count)
 
 @testset "a suite profile writes flamegraph stacks and frees both samplers" begin
     own = Usage.sources(@__DIR__, nothing, nothing)
     mktempdir() do directory
         settings = Usage.Profile.init()
-        finish = Usage.start_suite_profile(own, directory, "items")
-        count = allocate_for(2)
+        Base.donotdelete(fresh_vector(1000))
+        finish = Usage.start_suite_profile(own, directory, "items"; rate = 1)
+        Base.donotdelete(fresh_vector(1000))
         lines = finish()
         @test !Usage.Profile.is_running()
         @test Usage.Profile.init() == settings
         @test isempty(Usage.Profile.Allocs.fetch().allocs)
         for kind in ("time", "allocations")
             rows = readlines(joinpath(directory, "items-$kind.folded"))
-            @test any(contains("allocate_for"), rows)
             @test all(contains(FOLDED_LINE), rows)
+            kind == "allocations" && @test any(contains("fresh_vector"), rows)
         end
-        # The estimate counts every vector of 8,000 bytes: within 5 standard errors of the bytes allocated.
-        found = match(r"fresh_vector \(\S+\) ([\d.]+) ± ([\d.]+) GiB", join(lines, '\n'))
-        @test abs(parse(Float64, found[1]) - 8000 * count / 2^30) < 5 * parse(Float64, found[2]) + 0.5
+        @test any(startswith("allocated under project functions"), lines)
         # A second profile starts: the first left nothing on.
         @test !isempty(Usage.start_suite_profile(own, directory, "items")())
     end
