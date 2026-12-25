@@ -742,7 +742,7 @@ end
             code, printed = profiled("yes")
             @test code == 0
             @test occursin("WARMD-USE threads (mean of", printed)
-            @test occursin(r"WARMD-USE allocated by own code \(\d+ samples\): __body__ \(profiled_tests.jl\)", printed)
+            @test occursin(r"WARMD-USE allocated under project functions \(\d+ samples\): __body__ \(profiled_tests.jl\)", printed)
             @test any(startswith("__body__ (profiled_tests.jl)"), readlines(joinpath("out", "profile", "AllItems-allocations.folded")))
             rm("out"; recursive = true)
             code, printed = profiled("no")

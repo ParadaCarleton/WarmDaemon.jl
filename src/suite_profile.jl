@@ -65,7 +65,7 @@ function AllocationShare(sizes::AbstractVector{<:Integer}, rate::Real)::Allocati
     return AllocationShare(sum(sizes; init = 0) / rate, sqrt((1 - rate) * squares) / rate, length(sizes))
 end
 
-"""The line that names the functions of the project whose own code allocated the most bytes, from the sampled `allocations`."""
+"""Rank sampled allocation bytes by their innermost project function."""
 function allocation_line(allocations::Allocations, own::Sources, rate::Real)::String where {Allocations}
     sizes = Dict{FunctionKey, Vector{Int}}()
     for allocation in allocations
@@ -76,7 +76,7 @@ function allocation_line(allocations::Allocations, own::Sources, rate::Real)::St
     shares = sort!([key => AllocationShare(kept, rate) for (key, kept) in sizes]; by = entry -> last(entry).bytes, rev = true)
     gib(bytes::Real)::String = tenths(bytes / 2^30)
     parts = ["$(key.name) ($(key.file)) $(gib(share.bytes)) ± $(gib(share.error)) GiB" for (key, share) in Iterators.take(shares, TOP_FUNCTIONS)]
-    return "allocated by own code ($(length(allocations)) samples): " * join(parts, ", ")
+    return "allocated under project functions ($(length(allocations)) samples): " * join(parts, ", ")
 end
 
 """The stacks of the sampled `allocations`, each weighted by its bytes."""

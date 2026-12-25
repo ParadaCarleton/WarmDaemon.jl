@@ -145,7 +145,8 @@ Julia 1.14 refuses `Profile.init` while the usage sampler runs.
 ## Suite profile
 
 Each `warmd test` of `@testitem`s samples its items by time and by allocated bytes, and prints the same `WARMD-USE` thread lines.
-It also names the functions whose own code allocated the most bytes, each with the standard error of the estimate.
+The report assigns each sampled allocation to the innermost project function on its stack, including callers of library code.
+It ranks those functions by estimated bytes and gives each estimate's standard error.
 
 - The profile covers the items that run together. It stops before the `:alone` items, because those may measure time or allocations.
 - `ITEMS-time.folded` weights each stack by its samples. `ITEMS-allocations.folded` weights it by the sampled bytes.

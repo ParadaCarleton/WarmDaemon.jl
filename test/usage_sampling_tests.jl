@@ -155,6 +155,14 @@ end
     @test_throws ArgumentError Usage.AllocationShare([1000], 0)
 end
 
+@testset "the allocation report credits project callers of library code" begin
+    library = Base.StackTraces.StackFrame(:allocate, Symbol("/dependency/memory.jl"), 1)
+    project = Base.StackTraces.StackFrame(:parse, Symbol("/tree/input.jl"), 1)
+    allocation = (; stacktrace = [library, project], size = 2^30)
+    report = Usage.allocation_line([allocation], [Usage.Source("/tree", "")], 1)
+    @test report == "allocated under project functions (1 samples): parse (input.jl) 1.0 ± 0.0 GiB"
+end
+
 @testset "profiles go to a job's `out` folder, else to the state directory" begin
     mktempdir() do directory
         cd(directory) do
