@@ -1,3 +1,4 @@
+using Mmap: Mmap
 using Test
 using WarmDaemon: WarmDaemon as W
 
@@ -334,8 +335,8 @@ end
 @testset "allocator walks observe the cooldown or run early after anonymous memory grows" begin
     now, walks = Ref(UInt64(0)), Ref(0)
     resident, file_backed, in_use, used_by_allocator = Ref(20gib), Ref(0), Ref(4gib), Ref(7gib)
-    """Advance the clock and return the simulated allocator count."""
-    walk()::Int = (walks[] += 1; now[] += 100_000_000; used_by_allocator[])
+    """Advance the clock and return the simulated allocator counts."""
+    walk()::NamedTuple = (walks[] += 1; now[] += 100_000_000; (; used = used_by_allocator[], free = 100gib))
     """Return independent counts for anonymous and total resident memory."""
     read_resident()::NamedTuple = (; total = resident[] + file_backed[], anonymous = resident[])
     reader = G.ReusableReader(; walk, resident = read_resident, in_use = () -> in_use[], clock = () -> now[])
@@ -369,9 +370,9 @@ end
 @testset "a walk limits reuse to pages resident after the scan" begin
     resident = Ref(20gib)
     """Simulate the kernel dropping anonymous pages during the allocator walk."""
-    function walk()::Int
+    function walk()::NamedTuple
         resident[] = 7gib
-        return 4gib
+        return (; used = 4gib, free = 100gib)
     end
     """Return both resident counters for a process with no file-backed pages."""
     read_resident()::NamedTuple = (; total = resident[], anonymous = resident[])
@@ -381,10 +382,13 @@ end
 end
 
 @testset "reusable memory is the anonymous memory that nothing uses, at most what stays resident past the live heap" begin
-    @test G.reusable_bytes(10gib, 4gib, 12gib, gib) == 6gib
-    @test G.reusable_bytes(10gib, 4gib, 12gib, 9gib) == 3gib
-    @test G.reusable_bytes(4gib, 5gib, 12gib, gib) == 0
-    @test G.reusable_bytes(4gib, gib, gib, 2gib) == 0
+    """Return allocator counts with `used` bytes in use."""
+    counts(used::Integer, free::Integer = 100gib)::NamedTuple = (; used, free)
+    @test G.reusable_bytes(10gib, counts(4gib), 12gib, gib) == 6gib
+    @test G.reusable_bytes(10gib, counts(4gib), 12gib, 9gib) == 3gib
+    @test G.reusable_bytes(10gib, counts(4gib, 2gib), 12gib, gib) == 2gib  # 4 GiB belong to no allocator
+    @test G.reusable_bytes(4gib, counts(5gib), 12gib, gib) == 0
+    @test G.reusable_bytes(4gib, counts(gib), gib, 2gib) == 0
     @test G.process_resident("VmRSS:\t 900 kB\nRssAnon:\t     512 kB\nRssFile:\t 388 kB\n") ==
           (; total = 900 * 1024, anonymous = 512 * 1024)
     @test_throws ErrorException G.process_resident("VmRSS:\t 900 kB\n")
@@ -405,7 +409,7 @@ if G.MALLINFO2() != C_NULL
         GC.gc()
         ccall(:malloc_trim, Cint, (Csize_t,), 0)
         code_bytes = Base.jit_total_bytes()
-        @test G.walked_used_bytes() >= code_bytes
+        @test G.allocator_counts().used >= code_bytes
         before = walked()
         # Blocks under glibc's mmap threshold stay on its heaps. The kept ones hold the heap's top, so a free alone gives nothing back.
         blocks = [fill(0x01, 100_000) for _ in 1:10_000]
@@ -424,6 +428,16 @@ if G.MALLINFO2() != C_NULL
         GC.gc()
         @test walked() - before > 2^20 * 2sizeof(Int)
         @test length(small) == 2^20
+    end
+
+    @testset "a private mapping that stays in use is not reusable" begin
+        GC.gc()
+        ccall(:malloc_trim, Cint, (Csize_t,), 0)
+        before = walked()
+        mapped = Mmap.mmap(Vector{UInt8}, gib)
+        fill!(mapped, 0x01)
+        @test walked() - before < gib ÷ 5
+        @test sum(view(mapped, 1:4096:gib)) == gib ÷ 4096
     end
 end
 

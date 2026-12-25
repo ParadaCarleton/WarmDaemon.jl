@@ -205,12 +205,38 @@ const MALLINFO2 = OncePerProcess{Ptr{Cvoid}}() do
     return Base.Libc.Libdl.dlsym_e(libc, :mallinfo2)
 end
 
-"""Bytes that callers of glibc's `malloc` hold, on its heaps and in mappings of their own; `nothing` without glibc."""
-function glibc_used_bytes()::Union{Nothing, Int}
+"""glibc's counts over all of its arenas, or `nothing` without `mallinfo2`."""
+function glibc_counts()::Union{Nothing, MallInfo2}
     mallinfo2 = MALLINFO2()
-    mallinfo2 == C_NULL && return nothing
-    counts = ccall(mallinfo2, MallInfo2, ())
-    return Int(counts.uordblks) + Int(counts.hblkhd)
+    return mallinfo2 == C_NULL ? nothing : ccall(mallinfo2, MallInfo2, ())
+end
+
+"""Size classes of Julia's small-object pools on 64-bit Julia (`JL_GC_N_POOLS` in Julia's `src/julia_internal.h`)."""
+const POOL_CLASSES = 49
+
+"""Bytes of a pool page with Julia's default pages (`GC_PAGE_SZ` in Julia's `src/gc-stock.h`)."""
+const POOL_PAGE = 2^14
+
+"""Julia's per-class counts of the pages its last sweep kept (`jl_gc_page_fragmentation_stats`), or `C_NULL` where Julia lacks them."""
+const POOL_STATS = OncePerProcess{Ptr{NTuple{2, Csize_t}}}() do
+    Sys.WORD_SIZE == 64 || return Ptr{NTuple{2, Csize_t}}(C_NULL)
+    try
+        cglobal(:jl_gc_pool_live_bytes)  # `pool_free_bytes` calls it too
+        return cglobal(:jl_gc_page_fragmentation_stats, NTuple{2, Csize_t})
+    catch
+        return Ptr{NTuple{2, Csize_t}}(C_NULL)
+    end
+end
+
+"""
+Bytes in empty cells of the small-object pages that Julia's last sweep kept: their pages' bytes less the live small objects.
+New objects of the same sizes fill them before Julia takes another page. 0 where Julia lacks the page counts.
+"""
+function pool_free_bytes()::Int
+    stats = POOL_STATS()
+    stats == C_NULL && return 0
+    pages = sum((class::Int) -> Int(unsafe_load(stats, class)[2]), 1:POOL_CLASSES)
+    return pages * POOL_PAGE - Int(ccall(:jl_gc_pool_live_bytes, Int64, ()))
 end
 
 """Read total and anonymous resident bytes from Linux's `/proc/self/status`."""
@@ -235,21 +261,24 @@ function resident_bytes()::Int
 end
 
 """
-Estimate reusable bytes from anonymous resident bytes and bytes in use.
+Estimate reusable bytes: `anonymous` resident bytes less the bytes in use, at most the bytes on free lists.
 Limit the estimate to resident bytes beyond the live heap.
 glibc's free count includes pages released by `malloc_trim`. Its count of bytes in use excludes those pages.
+The free lists bound the estimate because it also contains anonymous mappings that no allocator counts.
 """
-reusable_bytes(anonymous::Integer, use::Integer, resident::Integer, live::Integer)::Int =
-    clamp(Int(anonymous) - Int(use), 0, max(0, Int(resident) - Int(live)))
+reusable_bytes(anonymous::Integer, counts::NamedTuple, resident::Integer, live::Integer)::Int =
+    clamp(min(Int(anonymous) - Int(counts.used), Int(counts.free)), 0, max(0, Int(resident) - Int(live)))
 
 """
-Count bytes in use by glibc's callers, Julia's small-object pools, and compiled code.
-Count only live objects in Julia's pools. Return `nothing` without glibc's allocator counters.
+Count the bytes in use and the free bytes of glibc's heaps and Julia's small-object pools.
+Compiled code counts as in use. Return `nothing` without glibc's allocator counters.
 """
-function walked_used_bytes()::Union{Nothing, Int}
-    glibc = glibc_used_bytes()
+function allocator_counts()::Union{Nothing, NamedTuple}
+    glibc = glibc_counts()
     glibc === nothing && return nothing
-    return glibc + Int(ccall(:jl_gc_pool_live_bytes, Int64, ())) + Int(Base.jit_total_bytes())
+    pool = Int(ccall(:jl_gc_pool_live_bytes, Int64, ()))
+    return (; used = Int(glibc.uordblks) + Int(glibc.hblkhd) + pool + Int(Base.jit_total_bytes()),
+            free = Int(glibc.fordblks) + max(0, pool_free_bytes()))
 end
 
 const WALK_SHARE = 0.01  # target share of elapsed time for allocator walks
@@ -263,7 +292,7 @@ Between walks, subtract Julia's bytes in use and the saved residual from anonymo
 Anonymous RSS growth of `WALK_GROWTH` triggers an early walk.
 """
 @kwdef mutable struct ReusableReader{Walk, Resident, InUse, Clock}
-    walk::Walk = walked_used_bytes
+    walk::Walk = allocator_counts
     resident::Resident = process_resident
     in_use::InUse = Base.gc_live_bytes  # unlike the live heap, it counts the allocations since the last collection
     clock::Clock = time_ns
@@ -280,14 +309,14 @@ function (reader::ReusableReader)(live::Integer)::Int
         in_use = Int(reader.in_use()::Integer)
         return clamp(resident.anonymous - in_use - reader.other, 0, max(0, resident.total - Int(live)))
     end
-    use = reader.walk()::Union{Nothing, Int}
+    counts = reader.walk()::Union{Nothing, NamedTuple}
     ended = reader.clock()::UInt64
     reader.walk_at = ended + round(UInt64, (ended - started) / WALK_SHARE)
     current = reader.resident()::NamedTuple
     reader.walk_above = current.anonymous + WALK_GROWTH
-    use === nothing && return 0
+    counts === nothing && return 0
     # A page can leave or enter RAM while the allocator walk is in progress.
-    reusable = reusable_bytes(min(resident.anonymous, current.anonymous), use, min(resident.total, current.total), live)
+    reusable = reusable_bytes(min(resident.anonymous, current.anonymous), counts, min(resident.total, current.total), live)
     reader.other = current.anonymous - Int(reader.in_use()::Integer) - reusable
     return reusable
 end
