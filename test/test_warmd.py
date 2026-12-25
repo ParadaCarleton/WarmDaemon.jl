@@ -35,6 +35,7 @@ sys.dont_write_bytecode = True  # a cache file in bin/ would reach the installed
 loader = importlib.machinery.SourceFileLoader("warmd", str(CLIENT))
 warmd = importlib.util.module_from_spec(importlib.util.spec_from_loader("warmd", loader))
 loader.exec_module(warmd)
+CORES = len(os.sched_getaffinity(0)) if hasattr(os, "sched_getaffinity") else os.cpu_count()  # macOS has no CPU affinity
 lock_spec = importlib.util.spec_from_file_location("wait_lock", CLIENT.with_name("wait_lock.py"))
 assert lock_spec is not None and lock_spec.loader is not None
 wait_lock = importlib.util.module_from_spec(lock_spec)
@@ -556,8 +557,8 @@ def fake_julia(tmp_path: Path, body: str) -> str:
     return f"{fake.parent}:{os.environ['PATH']}"
 
 
-@pytest.mark.parametrize(("override", "want"), [({"WARMD_THREADS": "3"}, "3"), ({}, str(len(os.sched_getaffinity(0)))),
-                                                ({"OMP_NUM_THREADS": "2"}, str(len(os.sched_getaffinity(0))))])
+@pytest.mark.parametrize(("override", "want"), [({"WARMD_THREADS": "3"}, "3"), ({}, str(CORES)),
+                                                ({"OMP_NUM_THREADS": "2"}, str(CORES))])
 def test_the_daemon_runs_and_precompiles_on_every_core_unless_told(state: Path, tmp_path: Path, override: dict[str, str], want: str) -> None:
     """The daemon takes every core of its box; its precompile and garbage collector use the same count."""
     make_repo(state / "toy" / "tree")
