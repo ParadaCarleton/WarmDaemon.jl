@@ -405,9 +405,12 @@ function memory_headroom(mount::AbstractString, group::AbstractString, available
     return free_bytes(mount, group, guarded)
 end
 
-"""Allow another item when memory headroom reaches the governor's pressure threshold."""
+"""
+Allow another item when the headroom covers `limits.reserve`, the free memory that the governor leaves alone.
+An item can allocate more than the pressure line before the next reading.
+"""
 has_headroom(mount::AbstractString, group::AbstractString, available::Integer, limits::Limits)::Bool =
-    memory_headroom(mount, group, available, limits) >= limits.pressure
+    memory_headroom(mount, group, available, limits) >= limits.reserve
 
 """Check whether the process has headroom for another item."""
 function has_headroom()::Bool

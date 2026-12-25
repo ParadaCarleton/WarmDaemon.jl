@@ -688,7 +688,7 @@ end
         failed && (saw_failure[] = true)
         return failed
     end
-    """Record admission after the failing worker has exited."""
+    # Record admission after the failing worker has exited.
     function note_pending()::Nothing
         if isready(failed_worker) && istaskfailed(fetch(failed_worker))
             pending_started[] = true
@@ -723,8 +723,9 @@ end
     shared = [W.prepare(item, setups) for item in items]
     progress = W.Progress(Test.DefaultTestSet("overflow"), Ref(0), count, Ref(0.0), ReentrantLock())
     """Make spare capacity available independently of host load."""
-    fill(start::Start, drained::Drained)::Real where {Start, Drained} =
-        W.fill_idle_threads(start, drained; threads = 1000, has_headroom = Returns(true))
+    function fill(start::Start, drained::Drained)::Real where {Start, Drained}
+        return W.fill_idle_threads(start, drained; threads = 1000, has_headroom = Returns(true))
+    end
     _, printed = captured(() -> W.run_together!(progress, W.Prepared[], shared; fill))
     counts = Test.get_test_counts(progress.results)
     @test counts.cumulative_passes == count
