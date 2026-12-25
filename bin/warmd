@@ -372,7 +372,7 @@ def sync_tree(tree: Path, files: str, root: Path) -> None:
     folders = {parent.as_posix() for name in listed for parent in Path(name).parents}
     for path in list(tree.rglob("*")):  # remove each path that the job lacks or holds as another kind: rsync can refuse to replace those
         name, link = path.relative_to(tree).as_posix(), path.is_symlink()
-        folder = path.is_dir() and not link
+        folder = not link and path.is_dir()  # reads no link target
         if name in listed:
             fits = not folder and link == (name in links)
         else:

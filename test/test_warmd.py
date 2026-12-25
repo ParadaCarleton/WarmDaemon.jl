@@ -491,6 +491,20 @@ def test_sync_tree_replaces_a_path_whose_kind_changed(tmp_path: Path) -> None:
     assert (tree / "file_from_folder").read_text() == "new"
 
 
+def test_sync_tree_removes_a_link_into_a_folder_it_cannot_read(tmp_path: Path) -> None:
+    root, tree, closed = tmp_path / "job", tmp_path / "tree", tmp_path / "closed"
+    for folder in (root, tree, closed):
+        folder.mkdir()
+    (root / "file").write_text("one")
+    (tree / "old").symlink_to(closed / "inside")
+    closed.chmod(0)
+    try:
+        warmd.sync_tree(tree, "file\n", root)
+    finally:
+        closed.chmod(0o700)
+    assert [path.name for path in tree.iterdir()] == ["file"]
+
+
 @pytest.mark.parametrize("old_is_link", [False, True])
 def test_sync_tree_keeps_resolved_manifests_but_no_old_manifest_in_the_way(tmp_path: Path, old_is_link: bool) -> None:
     root, tree, outside = tmp_path / "job", tmp_path / "tree", tmp_path / "outside"
