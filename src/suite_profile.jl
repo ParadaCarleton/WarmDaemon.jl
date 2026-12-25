@@ -86,10 +86,12 @@ function folded_bytes(allocations::Allocations, own::Sources)::Folded where {All
     return folded
 end
 
-"""Write `folded` to `path`, one `stack weight` line each."""
+"""Replace `path` with a complete folded profile."""
 function write_folded(path::AbstractString, folded::AbstractDict{<:AbstractString, <:Integer})::Nothing
-    open(path, "w") do stream
+    mktemp(dirname(path)) do partial, stream
         foreach(((stack, weight),) -> println(stream, stack, ' ', weight), sort!(collect(folded); by = last, rev = true))
+        close(stream)
+        Base.rename(partial, path)
     end
     return nothing
 end

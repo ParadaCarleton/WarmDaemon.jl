@@ -181,4 +181,17 @@ end
     end
 end
 
+@testset "publishing a folded profile replaces a link without writing through it" begin
+    mktempdir() do directory
+        original = joinpath(directory, "saved.folded")
+        path = joinpath(directory, "AllItems-time.folded")
+        write(original, "old 5\n")
+        symlink(original, path)
+        Usage.write_folded(path, Dict("new" => 2))
+        @test read(original, String) == "old 5\n"
+        @test read(path, String) == "new 2\n"
+        @test !islink(path)
+    end
+end
+
 end
