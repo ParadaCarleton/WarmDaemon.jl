@@ -39,7 +39,8 @@ On macOS, the daemon runs every logical CPU.
 Set the box's CPU count in boxrun to that number.
 The installer loads `dev.warmd.NAME` from `launchd/warmd.plist`.
 The agent runs the daemon at nice 20 without a QoS clamp. On an idle 8-core Mac, the Utility clamp cut the work of 16 niced threads to a third.
-The plist sets launchd's `ProcessType` to `Interactive`. The default type held each busy thread to 0.67 of a CPU on an idle Mac.
+The plist sets launchd's `ProcessType` to `Interactive` to remove the default CPU and I/O throttling.
+In one run on an idle Mac, busy threads used about 0.67 CPU each with the default type.
 The Mac needs `python3` 3.11 or later first in `PATH` and juliaup in `~/.juliaup/bin`. The `fork` channel has no macOS build, so a start with `julia = "fork"` fails at once and says so.
 
 Install on a box before a boxrun job that runs warmd starts there: boxrun binds `~/.local/state/warmd` writable only when it exists at job start.
