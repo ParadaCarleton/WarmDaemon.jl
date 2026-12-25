@@ -717,7 +717,29 @@ end
 @testset "a failed extra item reaches the caller after the other extra items end" begin
     started, ended = Ref(0), Ref(false)
     start_item() = (started[] += 1) == 1 ? Threads.@spawn(error("the extra item failed")) : Threads.@spawn((sleep(1); ended[] = true; 1.0))
-    @test_throws CompositeException W.fill_idle_threads(start_item, () -> started[] == 2; threads = 1000)
+    @test_throws CompositeException W.fill_idle_threads(start_item, () -> started[] == 2; threads = 1000, has_headroom = Returns(true))
+    @test ended[]
+end
+
+@testset "a failed admission check joins the items it already started" begin
+    checks, ended = Ref(0), Ref(false)
+    """Fail the second headroom read."""
+    function has_headroom()::Bool
+        checks[] += 1
+        checks[] == 2 && error("headroom read failed")
+        return true
+    end
+    """Keep the first extra item alive through the next admission check."""
+    function start_item()::Task
+        return @async begin
+            timedwait(() -> checks[] >= 2, 10) === :ok || error("the second check did not run")
+            yield()
+            ended[] = true
+            1.0
+        end
+    end
+    # Publish the observation to the worker before throwing, then require the caller to join it.
+    @test_throws "headroom read failed" W.fill_idle_threads(start_item, Returns(false); threads = 1000, has_headroom)
     @test ended[]
 end
 

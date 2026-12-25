@@ -329,17 +329,23 @@ Mooncake derives every gradient rule under one lock, so a cold suite can leave m
 Start nothing while memory is so short that the governor would release some.
 Return the results of the tasks once all end.
 """
-function fill_idle_threads(start_item::Start, drained::Drained; threads::Integer = Threads.nthreads())::Vector{Float64} where {Start, Drained}
+function fill_idle_threads(start_item::Start, drained::Drained; threads::Integer = Threads.nthreads(),
+                           has_headroom::Headroom = Governor.has_headroom)::Vector{Float64} where {Start, Drained, Headroom}
     tasks = Task[]
     reading() = (; wall = time(), cpu = process_cpu_seconds())
     before = reading()
-    while timedwait(drained, FILL_SECONDS; pollint = 0.05) === :timed_out
-        after = reading()
-        idle = left_thread_idle(before, after, threads)
-        before = after
-        idle && count(!istaskdone, tasks) < FILL_SHARE * threads && Governor.has_headroom() && push!(tasks, start_item())
+    try
+        while timedwait(drained, FILL_SECONDS; pollint = 0.05) === :timed_out
+            after = reading()
+            idle = left_thread_idle(before, after, threads)
+            before = after
+            idle && count(!istaskdone, tasks) < FILL_SHARE * threads && has_headroom() && push!(tasks, start_item())
+        end
+        isempty(tasks) || waitall(tasks; failfast = false)
+    catch
+        waitall(tasks; failfast = false, throw = false)
+        rethrow()
     end
-    isempty(tasks) || waitall(tasks; failfast = false)
     return fetch.(tasks)
 end
 
