@@ -331,6 +331,30 @@ end
     @test G.release_host_memory(() -> popfirst!(smaller)) == gib
 end
 
+@testset "a walk over glibc's free chunks waits until the walks take a hundredth of the time" begin
+    now, walks = Ref(UInt64(0)), Ref(0)
+    resident, in_use, free_lists = Ref(20gib), Ref(4gib), Ref(13gib)
+    walk(live::Int, held::Int)::Int = (walks[] += 1; now[] += 100_000_000; free_lists[])
+    reader = G.ReusableReader(; walk, resident = () -> resident[], in_use = () -> in_use[], clock = () -> now[])
+    @test reader(3gib) == 13gib && walks[] == 1  # 3 GiB are neither reusable nor in use by Julia
+    in_use[] += 2gib  # allocations fill the free lists
+    @test reader(3gib) == 11gib
+    resident[] += gib  # memory new to the process holds the next ones
+    in_use[] += gib
+    @test reader(3gib) == 11gib
+    in_use[] = 4gib  # a collection frees them all
+    @test reader(3gib) == 14gib
+    resident[] = 6gib  # a trim gave the free lists back
+    @test reader(3gib) == 0
+    @test walks[] == 1
+    now[] = 100_000_000 + 9_999_999_999
+    reader(3gib)
+    @test walks[] == 1
+    now[] += 1
+    free_lists[] = 5gib
+    @test reader(3gib) == 5gib && walks[] == 2
+end
+
 @testset "reusable memory is glibc's free lists and Julia's empty cells, at most what stays resident past the live heap" begin
     @test G.reusable_bytes(4gib, 3gib, 12gib, gib) == 7gib
     @test G.reusable_bytes(4gib, 3gib, 6gib, gib) == 5gib  # a trim left glibc counting bytes it gave back
@@ -341,7 +365,7 @@ end
         live = Int(ccall(:jl_gc_live_bytes, Int64, ()))
         @test G.glibc_free_bytes() >= 0
         @test G.resident_bytes() > live
-        @test 0 <= G.host_reusable_bytes(live) <= G.resident_bytes() - live
+        @test 0 <= G.walked_reusable_bytes(live, G.resident_bytes()) <= G.resident_bytes() - live
         # Keeping one small object in four leaves the other cells of their pages empty, and the page counts show it.
         made = [Ref(index) for index in 1:2^22]
         kept = made[1:4:end]

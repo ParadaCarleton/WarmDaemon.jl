@@ -256,11 +256,41 @@ so only resident bytes count.
 reusable_bytes(glibc::Integer, pool::Integer, resident::Integer, live::Integer)::Int =
     clamp(Int(glibc) + max(0, Int(pool)), 0, max(0, Int(resident) - Int(live)))
 
-"""Read reusable bytes beside the `live` heap on Linux. Return zero elsewhere."""
-function host_reusable_bytes(live::Integer)::Int
-    Sys.islinux() || return 0
-    return reusable_bytes(glibc_free_bytes(), pool_free_bytes(), resident_bytes(), live)
+"""Read reusable bytes beside the `live` heap with a walk over glibc's free chunks."""
+walked_reusable_bytes(live::Integer, resident::Integer)::Int = reusable_bytes(glibc_free_bytes(), pool_free_bytes(), resident, live)
+
+const WALK_SHARE = 0.01  # share of a thread's time for the walks over glibc's free chunks
+
+"""
+Read the bytes that the next allocations reuse (`reusable_bytes`), from the live heap.
+glibc reports its free lists only after a walk over every free chunk, about 0.1 µs each, under the lock of the chunk's arena.
+So a walk waits until the walks take `WALK_SHARE` of the time. It also gives the `other` resident bytes: neither reusable nor
+in use by Julia, such as code and stacks. They change slowly, so between walks the reusable bytes are the resident bytes less
+`other` and Julia's bytes in use.
+"""
+@kwdef mutable struct ReusableReader{Walk, Resident, InUse, Clock}
+    walk::Walk = walked_reusable_bytes
+    resident::Resident = resident_bytes
+    in_use::InUse = Base.gc_live_bytes  # unlike the live heap, it counts the allocations since the last collection
+    clock::Clock = time_ns
+    other::Int = 0
+    walk_at::UInt64 = UInt64(0)
 end
+
+function (reader::ReusableReader)(live::Integer)::Int
+    started = reader.clock()::UInt64
+    resident = reader.resident()::Int
+    in_use = Int(reader.in_use()::Integer)
+    started < reader.walk_at && return clamp(resident - in_use - reader.other, 0, max(0, resident - Int(live)))
+    reusable = reader.walk(live, resident)::Int
+    reader.other = resident - in_use - reusable
+    ended = reader.clock()::UInt64
+    reader.walk_at = ended + round(UInt64, (ended - started) / WALK_SHARE)
+    return reusable
+end
+
+"""The reader of a job's reusable bytes: zero off Linux."""
+host_reader() = Sys.islinux() ? ReusableReader() : Returns(0)
 
 """The cgroup v2 path in the text of `/proc/self/cgroup`, or `""` without one."""
 function cgroup_path(text::AbstractString)::String
@@ -326,10 +356,10 @@ discard(::NamedTuple)::Nothing = nothing
 
 """
 Read the free memory, store its step and do what `decide` asks, passing each decision to `report`; return the next memory.
-`reusable` gives the bytes the process holds and will reuse, from its live heap (`host_reusable_bytes`).
+`reusable` gives the bytes the process holds and will reuse, from its live heap (`ReusableReader`).
 """
 function turn!(mount::AbstractString, group::AbstractString, set_increment::Setter, release::Release, memory::NamedTuple,
-               limits::Limits; report::Report = discard, reusable::Reusable = host_reusable_bytes)::NamedTuple where {Setter, Release, Report, Reusable}
+               limits::Limits; reusable::Reusable, report::Report = discard)::NamedTuple where {Setter, Release, Report, Reusable}
     started = time_ns()
     host = host_memory()
     now = time_ns()
@@ -455,9 +485,10 @@ fresh_memory()::NamedTuple = (released = nothing, largest = 0, fruitless = 0)
 function govern(timer::Timer, mount::AbstractString, group::AbstractString, set_increment::Setter, release::Release,
                 limits::Limits; report::Report = discard)::Nothing where {Setter, Release, Report}
     memory = fresh_memory()
+    reusable = host_reader()
     try
         while isopen(timer)
-            memory = turn!(mount, group, set_increment, release, memory, limits; report)
+            memory = turn!(mount, group, set_increment, release, memory, limits; report, reusable)
             try
                 wait(timer)
             catch problem
