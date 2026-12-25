@@ -368,6 +368,12 @@ end
     @test_throws ErrorException G.anonymous_bytes("VmRSS:\t 900 kB\n")
 end
 
+@testset "an unavailable allocator walk gives no reusable credit" begin
+    reader = G.host_reader(C_NULL)
+    @test reader(gib) == 0
+    @test reader(gib ÷ 2) == 0
+end
+
 """Read the reusable bytes of this process by a walk."""
 walked()::Int = G.walked_reusable_bytes(Int(ccall(:jl_gc_live_bytes, Int64, ())), G.resident_bytes())
 

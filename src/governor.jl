@@ -283,8 +283,9 @@ function (reader::ReusableReader)(live::Integer)::Int
     return reusable
 end
 
-"""The reader of a job's reusable bytes: zero off Linux."""
-host_reader() = Sys.islinux() ? ReusableReader() : Returns(0)
+"""Return a reader for a job. Report zero when the allocator walk is unavailable."""
+host_reader(mallinfo2::Ptr)::Union{ReusableReader, Returns{Int}} =
+    mallinfo2 == C_NULL ? Returns(0) : ReusableReader()
 
 """The cgroup v2 path in the text of `/proc/self/cgroup`, or `""` without one."""
 function cgroup_path(text::AbstractString)::String
@@ -479,7 +480,7 @@ fresh_memory()::NamedTuple = (released = nothing, largest = 0, fruitless = 0)
 function govern(timer::Timer, mount::AbstractString, group::AbstractString, set_increment::Setter, release::Release,
                 limits::Limits; report::Report = discard)::Nothing where {Setter, Release, Report}
     memory = fresh_memory()
-    reusable = host_reader()
+    reusable = host_reader(MALLINFO2())
     try
         while isopen(timer)
             memory = turn!(mount, group, set_increment, release, memory, limits; report, reusable)
