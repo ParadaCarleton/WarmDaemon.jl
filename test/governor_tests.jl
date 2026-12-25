@@ -1,4 +1,3 @@
-using Mmap: Mmap
 using Test
 using WarmDaemon: WarmDaemon as W
 
@@ -367,6 +366,24 @@ end
     @test reader(3gib) == 5gib && walks[] == 3
 end
 
+@testset "between walks, reuse stays within the free lists of the last walk and what a collection returned" begin
+    resident, in_use, walks = Ref(10gib), Ref(4gib), Ref(0)
+    """Return simulated allocator counts with 1 GiB on free lists."""
+    walk()::NamedTuple = (walks[] += 1; (; used = 5gib, free = gib))
+    """Return both resident counters for a process with no file-backed pages."""
+    read_resident()::NamedTuple = (; total = resident[], anonymous = resident[])
+    reader = G.ReusableReader(; walk, resident = read_resident, in_use = () -> in_use[], clock = Returns(UInt64(5)))
+    @test reader(gib) == gib
+    reader.walk_at = typemax(UInt64)
+    resident[] += 3gib ÷ 4  # a private mapping
+    @test reader(gib) == gib
+    in_use[] -= gib ÷ 2  # a collection
+    @test reader(gib) == 3gib ÷ 2
+    in_use[] += gib
+    @test reader(gib) == gib ÷ 2
+    @test walks[] == 1
+end
+
 @testset "a walk limits reuse to pages resident after the scan" begin
     resident = Ref(20gib)
     """Simulate the kernel dropping anonymous pages during the allocator walk."""
@@ -428,16 +445,6 @@ if G.MALLINFO2() != C_NULL
         GC.gc()
         @test walked() - before > 2^20 * 2sizeof(Int)
         @test length(small) == 2^20
-    end
-
-    @testset "a private mapping that stays in use is not reusable" begin
-        GC.gc()
-        ccall(:malloc_trim, Cint, (Csize_t,), 0)
-        before = walked()
-        mapped = Mmap.mmap(Vector{UInt8}, gib)
-        fill!(mapped, 0x01)
-        @test walked() - before < gib ÷ 5
-        @test sum(view(mapped, 1:4096:gib)) == gib ÷ 4096
     end
 end
 
