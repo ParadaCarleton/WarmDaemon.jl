@@ -26,6 +26,7 @@ beside a job that holds the other CPUs. The default lane is the daemon NAME on e
 """
 import contextlib
 import fcntl
+import filecmp
 import hashlib
 import os
 import re
@@ -370,7 +371,7 @@ def sync_tree(tree: Path, files: str, root: Path) -> None:
     listed = set(files.splitlines())
     links = {name for name in listed if (root / name).is_symlink()}
     folders = {parent.as_posix() for name in listed for parent in Path(name).parents}
-    for path in list(tree.rglob("*")):  # remove each path that the job lacks or holds as another kind: rsync can refuse to replace those
+    for path in list(tree.rglob("*")):  # remove each path that the job lacks or holds as another kind
         name, link = path.relative_to(tree).as_posix(), path.is_symlink()
         folder = not link and path.is_dir()  # reads no link target
         if name in listed:
@@ -379,21 +380,24 @@ def sync_tree(tree: Path, files: str, root: Path) -> None:
             fits = folder or (name not in folders and not link and MANIFEST.fullmatch(path.name) is not None)
         if not fits:
             shutil.rmtree(path) if folder else path.unlink(missing_ok=True)  # a removed folder took its files along
-    # --no-times: a changed file gets a fresh mtime, so Revise sees it; --checksum leaves unchanged files alone.
-    subprocess.run(["rsync", "--checksum", "--no-times", "--files-from=-", f"{root}/", f"{tree}/"],
-                   input="".join(f"{name}\n" for name in sorted(listed - links)), text=True, check=True)
-    for name in links:  # macOS's rsync refuses a link whose target is missing
-        copy_link(root / name, tree / name)
+    for name in listed:
+        copy_changed(root / name, tree / name)
 
 
-def copy_link(source: Path, copy: Path) -> None:
-    """Make `copy` a link with the target of the link `source`. An equal link stays as it is."""
-    target = os.readlink(source)
-    if copy.is_symlink() and os.readlink(copy) == target:
+def copy_changed(source: Path, copy: Path) -> None:
+    """Make `copy` equal the file or link `source`. An equal copy keeps its time, and a changed one gets a fresh time, so Revise reads
+    only the changed files. The new copy replaces the old one whole, so no reader meets half a file."""
+    if source.is_symlink():
+        if copy.is_symlink() and os.readlink(copy) == os.readlink(source):
+            return
+    elif copy.is_file() and filecmp.cmp(source, copy, shallow=False):
+        if copy.stat().st_mode != source.stat().st_mode:
+            shutil.copymode(source, copy)
         return
     copy.parent.mkdir(parents=True, exist_ok=True)
-    copy.unlink(missing_ok=True)
-    copy.symlink_to(target)
+    staged = copy.with_name(f"{copy.name}.warmd-new")  # the next sync removes one that a crash left
+    shutil.copy(source, staged, follow_symlinks=False)
+    staged.replace(copy)
 
 
 def require_matching_threads(threads: int) -> None:

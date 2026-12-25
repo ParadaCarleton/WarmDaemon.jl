@@ -471,6 +471,40 @@ def test_sync_tree_copies_links_without_reading_their_targets(tmp_path: Path) ->
     assert (root / "folder/file").read_text() == "one"
 
 
+def test_sync_tree_writes_only_the_files_that_changed(tmp_path: Path) -> None:
+    """Revise reads a file whose time or inode moved, so an equal file keeps both and a changed one gets a new inode with a fresh time."""
+    root, tree = tmp_path / "job", tmp_path / "tree"
+    names = ("same.jl", "changed.jl", "now_runs", "deep/new.jl")
+    (root / "deep").mkdir(parents=True)
+    tree.mkdir()
+    for name in names:
+        (root / name).write_text("one")
+    warmd.sync_tree(tree, "\n".join(names[:3]) + "\n", root)
+    for name in names[:3]:
+        os.utime(tree / name, (1_000_000_000, 1_000_000_000))
+    before = {name: (tree / name).stat() for name in names[:3]}
+    (root / "changed.jl").write_text("two")
+    os.utime(root / "changed.jl", (1_000_000_000, 1_000_000_000))  # equal size and time: only the content tells them apart
+    (root / "now_runs").chmod(0o755)
+    with (tree / "changed.jl").open() as reader:
+        warmd.sync_tree(tree, "\n".join(names) + "\n", root)
+        assert reader.read() == "one", "a reader of the old file saw the new one"
+    after = {name: (tree / name).stat() for name in names}
+    assert [(after["same.jl"].st_ino, after["same.jl"].st_mtime)] == [(before["same.jl"].st_ino, before["same.jl"].st_mtime)]
+    assert after["changed.jl"].st_ino != before["changed.jl"].st_ino and after["changed.jl"].st_mtime > 1_500_000_000
+    assert {name: (tree / name).read_text() for name in names} == {"same.jl": "one", "changed.jl": "two", "now_runs": "one", "deep/new.jl": "one"}
+    assert os.access(tree / "now_runs", os.X_OK) and not os.access(tree / "same.jl", os.X_OK)
+    assert {path.relative_to(tree).as_posix() for path in tree.rglob("*") if path.is_file()} == set(names)
+
+
+def test_sync_tree_fails_on_a_listed_file_that_is_missing(tmp_path: Path) -> None:
+    root, tree = tmp_path / "job", tmp_path / "tree"
+    root.mkdir()
+    tree.mkdir()
+    with pytest.raises(FileNotFoundError):
+        warmd.sync_tree(tree, "gone.jl\n", root)
+
+
 def test_sync_tree_replaces_a_path_whose_kind_changed(tmp_path: Path) -> None:
     root, tree = tmp_path / "job", tmp_path / "tree"
     root.mkdir()
