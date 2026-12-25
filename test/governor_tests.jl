@@ -333,10 +333,17 @@ end
 
 @testset "a walk over glibc's free chunks waits until the walks take a hundredth of the time" begin
     now, walks = Ref(UInt64(0)), Ref(0)
-    resident, in_use, free_lists = Ref(20gib), Ref(4gib), Ref(13gib)
-    walk(live::Int, held::Int)::Int = (walks[] += 1; now[] += 100_000_000; free_lists[])
-    reader = G.ReusableReader(; walk, resident = () -> resident[], in_use = () -> in_use[], clock = () -> now[])
+    resident, file_backed, in_use, free_lists = Ref(20gib), Ref(0), Ref(4gib), Ref(13gib)
+    """Advance the clock and return the simulated allocator credit."""
+    walk(live::Integer, held::NamedTuple)::Int = (walks[] += 1; now[] += 100_000_000; free_lists[])
+    """Return independent counts for anonymous and total resident memory."""
+    read_resident()::NamedTuple = (; total = resident[] + file_backed[], anonymous = resident[])
+    reader = G.ReusableReader(; walk, resident = read_resident, in_use = () -> in_use[], clock = () -> now[])
     @test reader(3gib) == 13gib && walks[] == 1  # 3 GiB are neither reusable nor in use by Julia
+    file_backed[] += gib ÷ 2
+    @test reader(3gib) == 13gib && walks[] == 1
+    file_backed[] += 2gib
+    @test reader(3gib) == 13gib && walks[] == 1
     in_use[] += 2gib  # allocations fill the free lists
     @test reader(3gib) == 11gib
     resident[] += gib ÷ 2  # memory new to the process holds the next ones
@@ -364,8 +371,10 @@ end
     @test G.reusable_bytes(10gib, 4gib, 12gib, 9gib) == 3gib
     @test G.reusable_bytes(4gib, 5gib, 12gib, gib) == 0
     @test G.reusable_bytes(4gib, gib, gib, 2gib) == 0
-    @test G.anonymous_bytes("VmRSS:\t 900 kB\nRssAnon:\t     512 kB\nRssFile:\t 388 kB\n") == 512 * 1024
-    @test_throws ErrorException G.anonymous_bytes("VmRSS:\t 900 kB\n")
+    @test G.process_resident("VmRSS:\t 900 kB\nRssAnon:\t     512 kB\nRssFile:\t 388 kB\n") ==
+          (; total = 900 * 1024, anonymous = 512 * 1024)
+    @test_throws ErrorException G.process_resident("VmRSS:\t 900 kB\n")
+    @test_throws ErrorException G.process_resident("RssAnon:\t 512 kB\n")
 end
 
 @testset "an unavailable allocator walk gives no reusable credit" begin
@@ -375,7 +384,7 @@ end
 end
 
 """Read the reusable bytes of this process by a walk."""
-walked()::Int = G.walked_reusable_bytes(Int(ccall(:jl_gc_live_bytes, Int64, ())), G.resident_bytes())
+walked()::Int = G.walked_reusable_bytes(Int(ccall(:jl_gc_live_bytes, Int64, ())), G.process_resident())
 
 if Sys.islinux()
     @testset "a walk finds memory that the collector freed, and not memory that a trim gave back" begin

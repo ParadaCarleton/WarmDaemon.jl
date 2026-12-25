@@ -213,12 +213,18 @@ function glibc_used_bytes()::Union{Nothing, Int}
     return Int(counts.uordblks) + Int(counts.hblkhd)
 end
 
-"""Resident bytes that belong to no file, from the text of Linux's `/proc/self/status`: heaps, stacks and compiled code."""
-function anonymous_bytes(text::AbstractString)::Int
-    found = match(r"^RssAnon:\s+(\d+) kB$"m, text)
-    found === nothing && error("/proc/self/status has no RssAnon")
-    return 1024 * parse(Int, found[1]::AbstractString)
+"""Read total and anonymous resident bytes from Linux's `/proc/self/status`."""
+function process_resident(text::AbstractString)::NamedTuple
+    total = match(r"^VmRSS:[ \t]+(\d+) kB$"m, text)
+    total === nothing && error("/proc/self/status has no VmRSS")
+    anonymous = match(r"^RssAnon:[ \t]+(\d+) kB$"m, text)
+    anonymous === nothing && error("/proc/self/status has no RssAnon")
+    return (; total = 1024 * parse(Int, total[1]::AbstractString),
+            anonymous = 1024 * parse(Int, anonymous[1]::AbstractString))
 end
+
+"""Read both resident counters from one procfs snapshot."""
+process_resident()::NamedTuple = process_resident(read("/proc/self/status", String))
 
 """Read how many bytes of this process are resident in RAM."""
 function resident_bytes()::Int
@@ -240,27 +246,27 @@ reusable_bytes(anonymous::Integer, use::Integer, resident::Integer, live::Intege
 Read reusable bytes beside the `live` heap; 0 without glibc. glibc walks its free chunks to count the bytes in use.
 Empty cells of Julia's small-object pages are reusable, so only the pages' live objects count as in use.
 """
-function walked_reusable_bytes(live::Integer, resident::Integer)::Int
+function walked_reusable_bytes(live::Integer, resident::NamedTuple)::Int
     glibc = glibc_used_bytes()
     glibc === nothing && return 0
     use = glibc + Int(ccall(:jl_gc_pool_live_bytes, Int64, ())) + Int(ccall(:jl_jit_total_bytes, Csize_t, ()))
-    return reusable_bytes(anonymous_bytes(read("/proc/self/status", String)), use, resident, live)
+    return reusable_bytes(resident.anonymous, use, resident.total, live)
 end
 
 const WALK_SHARE = 0.01  # share of a thread's time for the walks over glibc's free chunks
-const WALK_GROWTH = GIB  # resident bytes gained since the last walk that call for the next one at once
+const WALK_GROWTH = GIB  # anonymous resident bytes gained since the last walk
 
 """
 Read the bytes that the next allocations reuse (`reusable_bytes`), from the live heap.
 glibc counts its free lists by a walk over every free chunk, about 0.1 µs each, under the lock of the chunk's arena.
 After a walk, the next one waits until the walks take `WALK_SHARE` of the time.
 Each walk also gives the `other` resident bytes, such as code and stacks: neither reusable nor in use by Julia.
-Between walks, the reusable bytes are the resident bytes less `other` and Julia's bytes in use.
+Between walks, subtract `other` and Julia's bytes in use from anonymous resident bytes.
 Memory that a C library takes would count as reusable, so growth by `WALK_GROWTH` calls for a walk too.
 """
 @kwdef mutable struct ReusableReader{Walk, Resident, InUse, Clock}
     walk::Walk = walked_reusable_bytes
-    resident::Resident = resident_bytes
+    resident::Resident = process_resident
     in_use::InUse = Base.gc_live_bytes  # unlike the live heap, it counts the allocations since the last collection
     clock::Clock = time_ns
     other::Int = 0
@@ -270,16 +276,16 @@ end
 
 function (reader::ReusableReader)(live::Integer)::Int
     started = reader.clock()::UInt64
-    resident = reader.resident()::Int
+    resident = reader.resident()::NamedTuple
     in_use = Int(reader.in_use()::Integer)
-    if started < reader.walk_at && resident < reader.walk_above
-        return clamp(resident - in_use - reader.other, 0, max(0, resident - Int(live)))
+    if started < reader.walk_at && resident.anonymous < reader.walk_above
+        return clamp(resident.anonymous - in_use - reader.other, 0, max(0, resident.total - Int(live)))
     end
     reusable = reader.walk(live, resident)::Int
     ended = reader.clock()::UInt64
-    reader.other = resident - in_use - reusable
+    reader.other = resident.anonymous - in_use - reusable
     reader.walk_at = ended + round(UInt64, (ended - started) / WALK_SHARE)
-    reader.walk_above = resident + WALK_GROWTH
+    reader.walk_above = resident.anonymous + WALK_GROWTH
     return reusable
 end
 
