@@ -69,11 +69,22 @@ end
 """Julia's internal heap limit in bytes."""
 collection_limit()::UInt64 = ccall(:jl_gc_get_max_memory, UInt64, ())
 
-"""The pages swapped out since boot, from the text of Linux's `/proc/vmstat`."""
+"""The count in the line `name` of `/proc/vmstat`'s text, or nothing without that line."""
+function page_count(text::AbstractString, name::AbstractString)::Union{Nothing, Int}
+    found = match(Regex("^$name (\\d+)\$", "m"), text)
+    return found === nothing ? nothing : parse(Int, found[1]::AbstractString)
+end
+
+"""
+The pages swapped out since boot, from the text of Linux's `/proc/vmstat`.
+With zswap, a page goes to a compressed pool in RAM (`zswpout`).
+`pswpout` counts pages written to disk, among them those that leave the pool (`zswpwb`).
+So the sum counts each page once. A kernel without zswap lists neither of its counts.
+"""
 function swapped_pages(text::AbstractString)::Int
-    found = match(r"^pswpout (\d+)$"m, text)
-    found === nothing && error("/proc/vmstat has no pswpout")
-    return parse(Int, found[1]::AbstractString)
+    written = page_count(text, "pswpout")
+    written === nothing && error("/proc/vmstat has no pswpout")
+    return written + something(page_count(text, "zswpout"), 0) - something(page_count(text, "zswpwb"), 0)
 end
 
 """`vm_statistics64` of macOS's `<mach/vm_statistics.h>`; every count is in pages."""
