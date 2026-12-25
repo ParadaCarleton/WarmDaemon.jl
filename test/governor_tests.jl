@@ -400,7 +400,7 @@ end
 """Read the reusable bytes of this process by a walk."""
 walked()::Int = G.host_reader(G.MALLINFO2())(Int(ccall(:jl_gc_live_bytes, Int64, ())))
 
-if Sys.islinux()
+if G.MALLINFO2() != C_NULL
     @testset "a walk finds memory that the collector freed, and not memory that a trim gave back" begin
         GC.gc()
         ccall(:malloc_trim, Cint, (Csize_t,), 0)
