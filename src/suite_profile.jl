@@ -127,7 +127,7 @@ function start_suite_profile(own::Sources, directory::AbstractString, name::Abst
             return [lines; allocation_line(allocations, own, ALLOCATION_RATE); "flamegraphs: $(joinpath(directory, name))-{time,allocations}.folded"]
         catch problem
             problem isa InterruptException && rethrow()
-            journal("warmd: the suite's profile failed: ", Base.invokelatest(sprint, showerror, problem, catch_backtrace()))
+            journal_or_drop("warmd: the suite's profile failed: ", Base.invokelatest(sprint, showerror, problem, catch_backtrace()))
             return ["profile: the report failed; read the daemon log"]
         finally
             Profile.Allocs.clear()

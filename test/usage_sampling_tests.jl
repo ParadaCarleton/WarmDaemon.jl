@@ -89,6 +89,29 @@ end
     end
 end
 
+if Sys.islinux()
+    @testset "a full journal leaves a profile write failure advisory" begin
+        previous = Usage.JOURNAL[]
+        full = open("/dev/full", "w")
+        try
+            Usage.JOURNAL[] = full
+            mktemp() do file, _
+                finish = Usage.start_suite_profile(Usage.Source[], joinpath(file, "below"), "items")
+                @test finish() == ["profile: the report failed; read the daemon log"]
+                @test !Usage.Profile.is_running()
+                @test isempty(Usage.Profile.Allocs.fetch().allocs)
+            end
+        finally
+            Usage.JOURNAL[] = previous
+            try
+                close(full)
+            catch problem
+                problem isa SystemError || rethrow()
+            end
+        end
+    end
+end
+
 @testset "suite sampling leaves an active profiler alone" begin
     previous_words, previous_delay = Usage.Profile.init()
     Usage.Profile.init(; n = 1_000_000, delay = 5)

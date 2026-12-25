@@ -11,7 +11,7 @@ using Base.StackTraces: StackFrame
 using Profile: Profile
 using TOML: TOML
 
-using ..WarmDaemon: JOURNAL, Pkg, journal
+using ..WarmDaemon: JOURNAL, Pkg, journal, journal_or_drop
 
 """
 Seconds between samples: each one stops every thread for a moment, so a fast profiler would slow the run it measures.
