@@ -143,6 +143,18 @@ end
     @test folded["run (gpu/helpers.jl)"] == 4
 end
 
+@testset "the time graph and thread report decode the same default-thread samples" begin
+    own = [Usage.Source("/tree", "")]
+    thread = first(Threads.threadpooltids(:default))
+    other_thread = maximum(Threads.threadpooltids(:default)) + 1
+    data = UInt[11, thread, 1, 1, 1, 0, 0,
+                11, other_thread, 1, 1, 1, 0, 0,
+                11, thread, 1, 1, 2, 0, 0]
+    lookup = Dict(UInt(11) => [Base.StackTraces.StackFrame(:solve, Symbol("/tree/src/solve.jl"), 1)])
+    @test Usage.thread_counts(data, lookup, own).states == Dict(:work => 1, :idle => 1)
+    @test Usage.folded_time(data, lookup, own) == Dict("solve (src/solve.jl)" => 1)
+end
+
 @testset "the error of an estimate grows with the size of single samples" begin
     many = Usage.AllocationShare(fill(10, 100), 0.5)
     one = Usage.AllocationShare([1000], 0.5)

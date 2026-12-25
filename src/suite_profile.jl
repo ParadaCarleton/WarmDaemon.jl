@@ -35,14 +35,10 @@ end
 
 """The stacks of the default threads that were not idle, each weighted by its samples. `data` and `lookup` come from `Profile.retrieve`."""
 function folded_time(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, own::Sources)::Folded
-    folded, first_word, pool = Folded(), firstindex(data), Threads.threadpooltids(:default)
-    for index in eachindex(data)
-        Profile.is_block_end(data, index) || continue
-        words = view(data, first_word:(index - Profile.nmeta - 2))
-        first_word = index + 1
-        Int(data[index - Profile.META_OFFSET_THREADID]) in pool || continue
-        frames = Iterators.flatten(get(lookup, word, ()) for word in words)
-        thread_state(frames, data[index - Profile.META_OFFSET_SLEEPSTATE] == 2, own).state === :idle && continue
+    folded, pool = Folded(), Threads.threadpooltids(:default)
+    each_profile_sample(data, lookup) do thread, asleep, frames
+        thread in pool || return
+        thread_state(frames, asleep, own).state === :idle && return
         fold!(folded, frames, 1, own)
     end
     return folded

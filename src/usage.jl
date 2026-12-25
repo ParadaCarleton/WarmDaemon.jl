@@ -190,12 +190,27 @@ end
 
 include("steps.jl")
 
+"""Visit each profile block with its thread, sleep flag, and innermost-first frames."""
+function each_profile_sample(visit::Visit, data::AbstractVector{<:Unsigned}, lookup::AbstractDict)::Nothing where {Visit}
+    first_word = firstindex(data)
+    for index in eachindex(data)
+        Profile.is_block_end(data, index) || continue
+        words = view(data, first_word:(index - Profile.nmeta - 2))
+        first_word = index + 1
+        thread = Int(data[index - Profile.META_OFFSET_THREADID])
+        asleep = data[index - Profile.META_OFFSET_SLEEPSTATE] == 2
+        frames = Iterators.flatten(get(lookup, word, ()) for word in words)
+        visit(thread, asleep, frames)
+    end
+    return nothing
+end
+
 """
 The samples of the default threads in each state, of the working ones by source file, and each tick of the sampler.
 `data` and `lookup` come from `Profile.retrieve`. A tick ends when a thread comes a second time.
 """
 function thread_counts(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, own::Sources)::NamedTuple
-    states, files, first_word = Dict{Symbol, Int}(), Dict{String, Int}(), firstindex(data)
+    states, files = Dict{Symbol, Int}(), Dict{String, Int}()
     pool = Threads.threadpooltids(:default)
     ticks, seen, stacks, busy = ThreadTick[], Set{Int}(), Stack[], 0
     function close_tick!()::Nothing
@@ -205,19 +220,14 @@ function thread_counts(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, o
         busy = 0
         return nothing
     end
-    for index in eachindex(data)
-        Profile.is_block_end(data, index) || continue
-        words = view(data, first_word:(index - Profile.nmeta - 2))
-        first_word = index + 1
-        thread = Int(data[index - Profile.META_OFFSET_THREADID])
+    each_profile_sample(data, lookup) do thread, asleep, frames
         thread in seen && close_tick!()
         push!(seen, thread)
-        thread in pool || continue
-        frames = Iterators.flatten(get(lookup, word, ()) for word in words)
-        (; state, file) = thread_state(frames, data[index - Profile.META_OFFSET_SLEEPSTATE] == 2, own)
+        thread in pool || return
+        (; state, file) = thread_state(frames, asleep, own)
         states[state] = get(states, state, 0) + 1
         isnothing(file) || (files[file] = get(files, file, 0) + 1)
-        state === :idle && continue
+        state === :idle && return
         busy += 1
         push!(stacks, own_functions(frames, own))
     end
