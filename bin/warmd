@@ -398,8 +398,11 @@ def copy_changed(source: Path, copy: Path, staged: Path) -> None:
         return
     copy.parent.mkdir(parents=True, exist_ok=True)
     staged.unlink(missing_ok=True)  # an interrupted sync leaves one
-    shutil.copyfile(source, staged, follow_symlinks=False)
-    if not staged.is_symlink():
+    if source.is_symlink():
+        staged.symlink_to(os.readlink(source))
+    else:
+        staged.touch(mode=0o600)  # private until it has its own mode
+        shutil.copyfile(source, staged)
         match_mode(source, staged)
     staged.replace(copy)
 

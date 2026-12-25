@@ -20,7 +20,7 @@ jobs:
         run: julia --project=test -t2 -e 'using Pkg; Pkg.instantiate(); include("test/governor_tests.jl"); include("test/signal_tests.jl"); include("test/usage_sampling_tests.jl")'
       - uses: astral-sh/setup-uv@v6
       - name: File sync tests on macOS
-        run: uv run --no-project --with pytest --with hypothesis python -m pytest -q -p no:cacheprovider test/test_warmd.py -k sync_tree
+        run: uv run --no-project --with pytest --with hypothesis python -m pytest -q -p no:cacheprovider test/test_warmd.py -k 'sync_tree or interrupted_copy'
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 60

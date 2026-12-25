@@ -515,6 +515,22 @@ def test_sync_tree_opens_no_file_further_than_its_source(tmp_path: Path) -> None
                 (tree / name).chmod(0o644)
 
 
+def test_an_interrupted_copy_leaves_a_private_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, tree = tmp_path / "job", tmp_path / "tree"
+    root.mkdir()
+    tree.mkdir()
+    (root / "private").write_text("one")
+    (root / "private").chmod(0o600)
+
+    def interrupted(source: Path, copy: Path) -> None:
+        raise KeyboardInterrupt
+    monkeypatch.setattr(warmd, "match_mode", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        warmd.sync_tree(tree, "private\n", root)
+    assert (tmp_path / "incoming").read_text() == "one" and (tmp_path / "incoming").stat().st_mode & 0o777 == 0o600
+    assert not list(tree.iterdir())
+
+
 def test_sync_tree_makes_an_empty_folder_for_a_submodule(tmp_path: Path) -> None:
     root, tree = tmp_path / "job", tmp_path / "tree"
     (root / "vendor").mkdir(parents=True)
