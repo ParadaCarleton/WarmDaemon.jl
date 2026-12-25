@@ -363,7 +363,8 @@ Start more items while threads stay idle (`fill_idle_threads`).
 Stop assigning work after an interrupt or worker failure.
 Return counters and item seconds through the end of the shared CPU items.
 """
-function run_together!(progress::Progress, lane::AbstractVector{Prepared}, shared::AbstractVector{Prepared})::@NamedTuple{ended::SharedEnd, item_seconds::Float64}
+function run_together!(progress::Progress, lane::AbstractVector{Prepared}, shared::AbstractVector{Prepared};
+                       fill::Fill = fill_idle_threads)::@NamedTuple{ended::SharedEnd, item_seconds::Float64} where {Fill}
     next_shared = Threads.Atomic{Int}(firstindex(shared))
     last_shared = lastindex(shared)
     stopping = Threads.Atomic{Bool}(false)
@@ -400,10 +401,13 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
         return seconds
     end
     lane_worker = isempty(lane) ? Task[] : [Threads.@spawn (run_lane(); take_shared())]
-    workers = [lane_worker; [Threads.@spawn(take_shared()) for _ in 1:min(Threads.nthreads() - length(lane_worker), length(shared))]]
-    filler = Threads.@spawn :interactive fill_idle_threads(
-        () -> Threads.@spawn(:default, take_shared(1)), () -> stopping[] || next_shared[] > last_shared)
-    push!(workers, filler)
+    shared_workers = min(Threads.nthreads() - length(lane_worker), length(shared))
+    workers = [lane_worker; [Threads.@spawn(take_shared()) for _ in 1:shared_workers]]
+    if shared_workers < length(shared)
+        filler = Threads.@spawn :interactive fill(
+            () -> Threads.@spawn(:default, take_shared(1)), () -> stopping[] || next_shared[] > last_shared)
+        push!(workers, filler)
+    end
     try
         foreach(wait, workers)
     catch

@@ -707,10 +707,20 @@ end
 end
 
 @testset "items that wait leave their threads to more items" begin
-    count = Threads.nthreads() + 2
-    items = join("@testitem \"waits $index\" setup = [Meeting] begin\n    @test Meeting.meet($count)\nend\n" for index in 1:count)
-    outcome, printed = run_items(meeting("more than the threads") * items)
-    @test outcome.passed
+    threads = Threads.nthreads()
+    count = threads + min(threads, 2)
+    source = join("@testitem \"waits $index\" setup = [Meeting] begin\n    @test Meeting.meet($count)\nend\n" for index in 1:count)
+    path = joinpath(mktempdir(), "fill_tests.jl")
+    write(path, meeting("more than the threads") * source)
+    items, setups = W.discover([path])
+    shared = [W.prepare(item, setups) for item in items]
+    progress = W.Progress(Test.DefaultTestSet("overflow"), Ref(0), count, Ref(0.0), ReentrantLock())
+    """Make spare capacity available independently of host load."""
+    fill(start::Start, drained::Drained)::Real where {Start, Drained} =
+        W.fill_idle_threads(start, drained; threads = 1000, has_headroom = Returns(true))
+    _, printed = captured(() -> W.run_together!(progress, W.Prepared[], shared; fill))
+    counts = Test.get_test_counts(progress.results)
+    @test counts.cumulative_passes == count
     @test occursin("DONE ($count/$count)", printed)
 end
 
