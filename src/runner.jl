@@ -409,16 +409,11 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
         push!(workers, filler)
     end
     try
-        foreach(wait, workers)
+        finished, _ = waitall(workers; failfast = true, throw = false)
+        foreach(wait, finished)
     catch
         stopping[] = true
-        for worker in workers
-            try
-                wait(worker)
-            catch problem
-                problem isa TaskFailedException || rethrow()
-            end
-        end
+        waitall(workers; failfast = false, throw = false)
         rethrow()
     end
     cutoff = ended[].wall

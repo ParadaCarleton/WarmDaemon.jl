@@ -757,6 +757,38 @@ end
     @test W.fill_idle_threads(start_item, () -> started[] == 3; threads = 1000, has_headroom = Returns(true)) == 6
 end
 
+@testset "a failed filler stops admissions while an original worker waits" begin
+    count = Threads.nthreads()
+    source = """
+    @testsetup module FillFailure
+    const release = Channel{Nothing}(1)
+    const pending_started = Threads.Atomic{Bool}(false)
+    end
+    """ * join("@testitem \"hold $index\" setup = [FillFailure] begin\n    fetch(FillFailure.release)\nend\n" for index in 1:count) *
+         "@testitem \"pending after fill failure\" setup = [FillFailure] begin\n    FillFailure.pending_started[] = true\nend\n"
+    path = joinpath(mktempdir(), "fill_failure_tests.jl")
+    write(path, source)
+    items, setups = W.discover([path])
+    shared = [W.prepare(item, setups) for item in items]
+    progress = W.Progress(Test.DefaultTestSet("fill failure"), Ref(0), count + 1, Ref(0.0), ReentrantLock())
+    gate = Base.invokelatest(() -> Main.FillFailure.release)
+    observed = Ref{Task}()
+    """Fail the filler and release the workers after observing the admission stop."""
+    function fill(start::Start, drained::Drained)::Union{} where {Start, Drained}
+        observed[] = Threads.@spawn begin
+            try
+                timedwait(drained, 5)
+            finally
+                put!(gate, nothing)
+            end
+        end
+        error("the filler failed")
+    end
+    @test_throws TaskFailedException captured(() -> W.run_together!(progress, W.Prepared[], shared; fill))
+    @test fetch(observed[]) === :ok
+    @test !Base.invokelatest(() -> Main.FillFailure.pending_started[])
+end
+
 @testset "a failed admission check joins the items it already started" begin
     checks, ended = Ref(0), Ref(false)
     """Fail the second headroom read."""
