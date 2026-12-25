@@ -38,4 +38,78 @@ end
     end
 end
 
+const FOLDED_LINE = r"^[^ ].* \d+$"
+
+"""A vector of 8,000 bytes. Without inlining, the compiler cannot drop an unused one."""
+@noinline fresh_vector()::Vector{Int} = Vector{Int}(undef, 1000)
+
+"""Allocate vectors on every default thread for `seconds`, and return how many."""
+function allocate_for(seconds::Real)::Int
+    deadline = time() + seconds
+    tasks = map(1:Threads.nthreads(:default)) do _
+        Threads.@spawn :default begin
+            count = 0
+            while time() < deadline
+                count += length(fresh_vector()) ÷ 1000
+            end
+            count
+        end
+    end
+    return sum(fetch, tasks)
+end
+
+@testset "a suite profile writes flamegraph stacks and frees both samplers" begin
+    own = Usage.sources(@__DIR__, nothing, nothing)
+    mktempdir() do directory
+        settings = Usage.Profile.init()
+        finish = Usage.start_suite_profile(own, directory, "items")
+        count = allocate_for(2)
+        lines = finish()
+        @test !Usage.Profile.is_running()
+        @test Usage.Profile.init() == settings
+        @test isempty(Usage.Profile.Allocs.fetch().allocs)
+        for kind in ("time", "allocations")
+            rows = readlines(joinpath(directory, "items-$kind.folded"))
+            @test any(contains("allocate_for"), rows)
+            @test all(contains(FOLDED_LINE), rows)
+        end
+        # The estimate counts every vector of 8,000 bytes: within 5 standard errors of the bytes allocated.
+        found = match(r"fresh_vector \(\S+\) ([\d.]+) ± ([\d.]+) GiB", join(lines, '\n'))
+        @test abs(parse(Float64, found[1]) - 8000 * count / 2^30) < 5 * parse(Float64, found[2]) + 0.5
+        # A second profile starts: the first left nothing on.
+        @test !isempty(Usage.start_suite_profile(own, directory, "items")())
+    end
+end
+
+@testset "a report that cannot be written stops the samplers and fails nothing" begin
+    mktemp() do file, _
+        finish = Usage.start_suite_profile(Usage.Source[], joinpath(file, "below"), "items")
+        @test finish() == ["profile: the report failed; read the daemon log"]
+        @test !Usage.Profile.is_running()
+    end
+end
+
+@testset "a stack starts at the item's body, and a frame's name holds no separator" begin
+    frame(name) = Base.StackTraces.StackFrame(Symbol(name), Symbol("/tree/a;b.jl"), 1)
+    folded = Usage.Folded()
+    Usage.fold!(folded, frame.(["inner", "macro expansion", "", "__body__", "run_item"]), 3)
+    Usage.fold!(folded, frame.(["inner", "__body__", "run_item"]), 4)
+    @test folded == Dict("__body__ (a,b.jl);inner (a,b.jl)" => 7)
+end
+
+@testset "the error of an estimate grows with the size of single samples" begin
+    @test Usage.AllocationShare(fill(10, 100), 0.5) == Usage.AllocationShare(2000.0, 200.0, 100)
+    @test Usage.AllocationShare([1000], 0.5) == Usage.AllocationShare(2000.0, 2000.0, 1)
+end
+
+@testset "profiles go to a job's `out` folder, else to the state directory" begin
+    mktempdir() do directory
+        cd(directory) do
+            @test Usage.profile_directory("/state") == "/state/profile"
+            mkdir("out")
+            @test Usage.profile_directory("/state") == joinpath(pwd(), "out", "profile")
+        end
+    end
+end
+
 end

@@ -62,14 +62,17 @@ function uses_profiler(path::AbstractString, seen::Set{String} = Set{String}()):
 end
 
 """
-Whether to sample the threads of a run of the script at `path`. `WARMD_SAMPLE=no` leaves the profiler to a script that
-`uses_profiler` misses; `WARMD_SAMPLE=yes` samples on macOS (`DEFAULT_SAMPLE`).
+Whether `WARMD_SAMPLE` asks for samples. `no` leaves the profiler to a script that `uses_profiler` misses; `yes` samples
+on macOS (`DEFAULT_SAMPLE`).
 """
-function samples_threads(path::AbstractString)::Bool
+function sampling_chosen()::Bool
     choice = get(ENV, "WARMD_SAMPLE", DEFAULT_SAMPLE)
     choice in ("yes", "no") || throw(ArgumentError("WARMD_SAMPLE must be yes or no, got $choice"))
-    return choice == "yes" && !uses_profiler(path)
+    return choice == "yes"
 end
+
+"""Whether to sample the threads of a run of the script at `path`."""
+samples_threads(path::AbstractString)::Bool = sampling_chosen() && !uses_profiler(path)
 
 """`work(report)` with the report file at `path` open for writing. Without that file, journal the reason and discard the report: the script still runs."""
 function with_report(work::F, path::AbstractString)::Any where {F}
@@ -302,6 +305,7 @@ end
 
 """
 Start the slow sampler. Return a function that stops it, restores the profiler settings and returns the report's thread lines.
+That function first passes the samples, as `Profile.retrieve` gives them, to its argument.
 A script that reached the profiler anyway keeps its own samples, and the lines say so.
 """
 function start_samples(own::Sources)::Function
@@ -310,23 +314,27 @@ function start_samples(own::Sources)::Function
     sample_words, sample_delay = Profile.init()
     Profile.clear()
     Profile.start_timer()
-    function finish()::Vector{String}
+    function finish(read_samples::Read)::Vector{String} where {Read}
         full = Profile.is_buffer_full()  # Julia stops the timer when the buffer fills
         current_words, current_delay = Profile.init()
         ours = current_words == sample_words && current_delay == sample_delay && (full || Profile.is_running())
         Profile.stop_timer()
-        lines = full ? ["threads: the sample buffer filled, so the samples miss the end of the run"] : String[]
-        if ours
-            data, lookup = Profile.retrieve()
-            (; states, files, ticks) = thread_counts(data, lookup, own)
-            append!(lines, thread_lines(states, files, Threads.nthreads(:default)))
-            append!(lines, step_lines(ticks, Threads.nthreads(:default)))
-            Profile.clear()
-        else
-            lines = ["threads: not sampled, since the script used the profiler"]
+        try
+            lines = full ? ["threads: the sample buffer filled, so the samples miss the end of the run"] : String[]
+            if ours
+                data, lookup = Profile.retrieve()
+                read_samples(data, lookup)
+                (; states, files, ticks) = thread_counts(data, lookup, own)
+                append!(lines, thread_lines(states, files, Threads.nthreads(:default)))
+                append!(lines, step_lines(ticks, Threads.nthreads(:default)))
+            else
+                lines = ["threads: not sampled, since the script used the profiler"]
+            end
+            return lines
+        finally
+            ours && Profile.clear()
+            Profile.init(; n = previous_words, delay = previous_delay)
         end
-        Profile.init(; n = previous_words, delay = previous_delay)
-        return lines
     end
     return finish
 end
@@ -339,7 +347,7 @@ Pass `sample = false` to leave the profiler available to the script.
 """
 function reported(work::F, output::IO, own::Sources; sample::Bool)::Any where {F}
     gpu_log = tempname()
-    finish_samples = sample ? start_samples(own) : () -> ["threads: usage sampling disabled"]
+    finish_samples = sample ? start_samples(own) : Returns(["threads: usage sampling disabled"])
     Base.cumulative_compile_timing(true)
     meter, before = start_gpu_meter(gpu_log), counters()
     try
@@ -347,7 +355,7 @@ function reported(work::F, output::IO, own::Sources; sample::Bool)::Any where {F
     finally
         after = counters()
         thread_report = try
-            finish_samples()
+            finish_samples(Returns(nothing))
         catch problem
             problem isa InterruptException && rethrow()
             journal("warmd: the usage report failed: ", Base.invokelatest(sprint, showerror, problem, catch_backtrace()))
@@ -369,5 +377,7 @@ function reported(work::F, output::IO, own::Sources; sample::Bool)::Any where {F
         end
     end
 end
+
+include("suite_profile.jl")
 
 end

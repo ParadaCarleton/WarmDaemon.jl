@@ -78,7 +78,7 @@ function run_tree(tree::AbstractString)::Bool
         Base.identify_package(settings.package_name) == Base.PkgId(package) ||
             error("run_tree: $(settings.package_name) resolves to a different package in the active environment")
         (; test_files, setup_files) = suite_files(suite)
-        outcome = run_suite(test_files; setup_files, settings.gpu_packages, selection = CpuItems)
+        outcome = run_suite(test_files; setup_files, settings.gpu_packages, selection = CpuItems, start_profile = no_profile)
         failed = extension_problems()
         foreach(problem -> println(stderr, "warmd: the run fails: ", problem), failed)
         return outcome.passed && isempty(failed)

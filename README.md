@@ -142,6 +142,22 @@ The usage sampler skips scripts that name `Profile`, directly or in a detected i
 Set `WARMD_SAMPLE=no` if a script needs the profiler and this check misses it.
 Julia 1.14 refuses `Profile.init` while the usage sampler runs.
 
+## Suite profile
+
+Each `warmd test` of `@testitem`s samples its items by time and by allocated bytes, and prints the same `WARMD-USE` thread lines.
+It also names the functions whose own code allocated the most bytes, each with the standard error of the estimate.
+
+- The profile covers the items that run together. It stops before the `:alone` items, because those may measure time or allocations.
+- `ITEMS-time.folded` weights each stack by its samples. `ITEMS-allocations.folded` weights it by the sampled bytes.
+- `ITEMS` is `AllItems`, `CpuItems` or `GpuItems`. The warm rerun of a cold suite writes `CpuItems`.
+- The files go to `out/profile` in a boxrun job. Elsewhere they go to `~/.local/state/warmd/NAME/profile`.
+- Open a file in a flamegraph viewer that reads folded stacks, such as <https://speedscope.app>.
+- An item that runs a profiler of its own needs `tags = [:alone]`.
+- `WARMD_SAMPLE=no` turns the profile off. It is off by default on macOS, where samples cost more.
+
+The allocation sampler keeps 1 in 100,000 allocations, whatever their size.
+A few large arrays can therefore decide a function's bytes. Read the standard error before you rank two functions.
+
 ## Collector
 
 The daemon adjusts Julia's heap target increment based on available memory on Linux and macOS.

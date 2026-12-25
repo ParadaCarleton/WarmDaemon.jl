@@ -373,6 +373,9 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
     return (; ended = ended[], item_seconds)
 end
 
+"""A suite's `start_profile` that profiles nothing."""
+no_profile()::Returns{Vector{String}} = Returns(String[])
+
 """Select all test items, only CPU items, or only GPU items."""
 @enum ItemSelection AllItems CpuItems GpuItems
 
@@ -386,10 +389,12 @@ Fail when all selected items skip and report their skip reasons.
 Print the suite summary and return its pass status, CPU use, and warmth.
 Measure CPU use and warmth through the end of the shared CPU items.
 Return `nothing` for CPU use when no shared CPU item ran.
+Call `start_profile` as the shared items start and what it returns when they end: `:alone` items may measure time or allocations.
+Print the lines that the second call returns.
 Mark a measured run cold when compile time exceeds both `COLD_COMPILE_SECONDS` and `COLD_COMPILE_SHARE` of measured item time.
 """
 function run_suite(files::AbstractVector{<:AbstractString}; setup_files::AbstractVector{<:AbstractString},
-                   gpu_packages::AbstractVector{<:AbstractString}, selection::ItemSelection)::@NamedTuple{passed::Bool, cpu_use::Union{Nothing, Float64}, warm::Bool}
+                   gpu_packages::AbstractVector{<:AbstractString}, selection::ItemSelection, start_profile::Function)::@NamedTuple{passed::Bool, cpu_use::Union{Nothing, Float64}, warm::Bool}
     # Measure from discovery on: the serial build counts against the CPU-use gate.
     Base.cumulative_compile_timing(true)
     compile_start, wall_start, cpu_start = Base.cumulative_compile_time_ns()[1], time(), process_cpu_seconds()
@@ -420,9 +425,15 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     shared = kind(false, false)
     alone = [kind(false, true); kind(true, true)]
     local window, world_held
+    profile_lines = String[]
     try
-        window = run_together!(progress, kind(true, false), shared)
-        world_held = Base.get_world_counter() == world  # `:alone` items may define methods
+        finish_profile = start_profile()
+        try
+            window = run_together!(progress, kind(true, false), shared)
+            world_held = Base.get_world_counter() == world  # `:alone` items may define methods
+        finally
+            append!(profile_lines, finish_profile())
+        end
         foreach(each -> run_recorded!(progress, each), alone)
     finally
         TestOrder.save()
@@ -459,6 +470,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     else
         println("WARMD-CPU use $(round(cpu_use; digits = 3)): $(round(cpu_seconds; digits = 1)) cpu-s over $(round(cpu_wall; digits = 1)) s on $(Threads.nthreads()) threads, $(warm ? "warm" : "cold") run: compile $(round(100 * shared_compile_seconds / shared_seconds; digits = 1))% of shared item-s ($(round(shared_seconds; digits = 1)) s; cold above $(round(Int, 100 * COLD_COMPILE_SHARE))% and $COLD_COMPILE_SECONDS compile-s)")
     end
+    foreach(line -> println("WARMD-USE ", line), profile_lines)
     println("WARMD-MEM daemon peak RSS $(round(Sys.maxrss() / 2^30; digits = 1)) GiB")
     return (; passed, cpu_use, warm)
 end
@@ -491,7 +503,11 @@ function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::M
     (; test_files, setup_files) = suite_files(suite)
     files = isempty(names) ? test_files : joinpath.(SETTINGS[].tree, names)
     add_run_files!([setup_files; files])
-    run_once(selection::ItemSelection) = run_suite(files; setup_files, SETTINGS[].gpu_packages, selection)
+    own = Usage.sources(SETTINGS[].tree, Base.active_project(), nothing)
+    directory = Usage.profile_directory(dirname(something(TestOrder.PATH[], joinpath(tempdir(), "durations.toml"))))
+    profile(selection::ItemSelection)::Function =
+        Usage.sampling_chosen() ? () -> Usage.start_suite_profile(own, directory, string(selection)) : no_profile
+    run_once(selection::ItemSelection) = run_suite(files; setup_files, SETTINGS[].gpu_packages, selection, start_profile = profile(selection))
     gpu_only && return run_once(GpuItems).passed ? 0 : 1
     return run_with_cpu_floor(run_once, isempty(names) ? suite.cpu_use_floor : nothing)
 end

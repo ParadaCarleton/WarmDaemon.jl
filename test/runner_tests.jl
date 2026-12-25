@@ -13,7 +13,7 @@ end
 """Write `source` to `path`, then run its items with `run_suite`; return the outcome and the output."""
 function run_items(source::String; path::String = joinpath(mktempdir(), "items_tests.jl"), gpu_packages::Vector{String} = String[])
     write(path, source)
-    return captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.AllItems))
+    return captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.AllItems, start_profile = W.no_profile))
 end
 
 """A setup whose `meet(count)` waits up to 30 s until `count` items arrived; `tag` makes a fresh module with a zero count."""
@@ -382,7 +382,7 @@ end
 @testset "a run that leaves GPU items out refuses a file of GPU items only" begin
     path = joinpath(mktempdir(), "gpu_only_tests.jl")
     write(path, "@testitem \"on the GPU only\" begin\n    using LinearAlgebra: LinearAlgebra\nend\n")
-    @test_throws "leaves GPU items out" W.run_suite([path]; setup_files = [path], gpu_packages = ["LinearAlgebra"], selection = W.CpuItems)
+    @test_throws "leaves GPU items out" W.run_suite([path]; setup_files = [path], gpu_packages = ["LinearAlgebra"], selection = W.CpuItems, start_profile = W.no_profile)
 end
 
 @testset "a GPU-only run takes the GPU items and leaves the others" begin
@@ -398,7 +398,7 @@ end
     end
     """)
     gpu_packages = ["LinearAlgebra"]
-    outcome, printed = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.GpuItems))
+    outcome, printed = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.GpuItems, start_profile = W.no_profile))
     @test outcome.passed && isnothing(outcome.cpu_use)
     @test occursin("1 on the GPU", printed)
     cpu_path = joinpath(TREE, "cpu_only_run_tests.jl")
@@ -406,7 +406,7 @@ end
     empty_path = joinpath(TREE, "empty_gpu_selection_tests.jl")
     write(empty_path, "# No test items.\n")
     for path in (cpu_path, empty_path)
-        outcome, printed = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.GpuItems))
+        outcome, printed = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.GpuItems, start_profile = W.no_profile))
         @test !outcome.passed && isnothing(outcome.cpu_use)
         @test occursin("loads a GPU package", printed)
         code, printed = captured(() -> W.run_tests(W.SETTINGS[].suite, ["--gpu-only", basename(path)], Module(:GpuOnly)))
@@ -448,7 +448,7 @@ end
     write(path, "@testitem \"CPU item with view inputs\" begin\n    @test true\nend\n")
     files = view([SubString(path, firstindex(path), lastindex(path))], :)
     gpu_packages = view(["LinearAlgebra"], :)
-    outcome, _ = captured(() -> W.run_suite(files; setup_files = files, gpu_packages, selection = W.AllItems))
+    outcome, _ = captured(() -> W.run_suite(files; setup_files = files, gpu_packages, selection = W.AllItems, start_profile = W.no_profile))
     @test outcome.passed
     names = view([basename(path)], :)
     code, _ = captured(() -> W.run_tests(W.SETTINGS[].suite, names, Module(:ViewInputs)))
@@ -717,4 +717,38 @@ end
     @test occursin("same name", problem.msg) && occursin("first_tests.jl", problem.msg) && occursin("second_tests.jl", problem.msg)
     @test !occursin("other", problem.msg)
     @test length(first(W.discover([second_file]))) == 2
+end
+
+@testset "a test run profiles the items that run together, and only those" begin
+    sampling = "Base.require(Base.PkgId(Base.UUID(\"9abbd945-dff8-562f-b5e8-e1ebf5ef1b79\"), \"Profile\")).is_running()"
+    path = joinpath(TREE, "profiled_tests.jl")
+    """Run a shared item and an alone item with `WARMD_SAMPLE` set to `choice`; return the exit code and the output."""
+    function profiled(choice::String)::Tuple{Int, String}
+        write(path, """
+        @testitem "together" begin
+            foreach(_ -> Base.donotdelete(zeros(1000)), 1:3_000_000)
+            @test $sampling == $(choice == "yes")
+        end
+        @testitem "by itself" tags = [:alone] begin
+            @test !$sampling
+        end
+        """)
+        return withenv(() -> captured(() -> W.run_tests(W.SETTINGS[].suite, ["profiled_tests.jl"], Main)), "WARMD_SAMPLE" => choice)
+    end
+    mktempdir() do job
+        cd(job) do
+            mkdir("out")
+            code, printed = profiled("yes")
+            @test code == 0
+            @test occursin("WARMD-USE threads (mean of", printed)
+            @test occursin(r"WARMD-USE allocated by own code \(\d+ samples\): __body__ \(profiled_tests.jl\)", printed)
+            @test any(startswith("__body__ (profiled_tests.jl)"), readlines(joinpath("out", "profile", "AllItems-allocations.folded")))
+            rm("out"; recursive = true)
+            code, printed = profiled("no")
+            @test code == 0
+            @test !occursin("WARMD-USE", printed)
+            @test isempty(readdir())
+        end
+    end
+    rm(path)
 end
