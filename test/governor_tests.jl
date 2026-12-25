@@ -103,6 +103,7 @@ end
     @test G.bounded_step(10gib, false, defaults) == 4gib
     @test G.bounded_step(10gib, true, defaults) == 0
     @test G.swapped_pages("pswpin 7\npswpout 42\n") == 42
+    @test G.swapped_pages("old_pswpout 500\npswpout 42\nzswpout_pending 300\n") == 42
     # 100 pages went to the compressed pool, 30 of them on to disk, and 12 straight to disk.
     @test G.swapped_pages("pswpin 7\npswpout 42\nzswpin 9\nzswpout 100\nzswpwb 30\n") == 112
     @test_throws ErrorException G.swapped_pages("pswpin 7\n")
