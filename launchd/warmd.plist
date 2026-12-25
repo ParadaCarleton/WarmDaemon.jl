@@ -18,6 +18,8 @@
 	<integer>20</integer>
 	<key>Nice</key>
 	<integer>20</integer>
+	<key>ProcessType</key>
+	<string>Interactive</string>
 	<key>LimitLoadToSessionType</key>
 	<array>
 		<string>Aqua</string>

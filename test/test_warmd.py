@@ -1869,8 +1869,7 @@ def test_install_on_a_mac_writes_a_niced_launchd_agent_and_reloads_it(tmp_path: 
     assert "WARMD_SUPERVISED=1" in program and "__" not in program
     assert program.endswith('exec "$HOME/.local/share/warmd/bin/warmd" daemon toy')
     subprocess.run([shell, option, program], env={**env, "WARMD_THREADS": "8", "PYTHON_CPU_COUNT": "8"}, check=True, timeout=30)
-    # Background scheduling throttled a busy daemon.
-    assert agent.get("ProcessType", "Standard") == "Standard"
+    assert agent["ProcessType"] == "Interactive"  # any other type holds each thread to a part of a CPU
     uid = str(os.getuid())
     assert calls.read_text().splitlines() == [f"bootout user/{uid}/dev.warmd.toy", f"bootstrap user/{uid} {home}/Library/LaunchAgents/dev.warmd.toy.plist"]
     assert not (home / ".config" / "systemd" / "user" / "warmd@.service").exists()
