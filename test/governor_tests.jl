@@ -359,24 +359,40 @@ end
     @test reader(3gib) == 5gib && walks[] == 3
 end
 
-@testset "reusable memory is glibc's free lists and Julia's empty cells, at most what stays resident past the live heap" begin
-    @test G.reusable_bytes(4gib, 3gib, 12gib, gib) == 7gib
-    @test G.reusable_bytes(4gib, 3gib, 6gib, gib) == 5gib  # a trim left glibc counting bytes it gave back
-    @test G.reusable_bytes(4gib, 3gib, gib, 2gib) == 0
-    @test G.reusable_bytes(0, -gib, 12gib, gib) == 0  # a sweep's page counts can trail the live bytes
-    if Sys.islinux()
+@testset "reusable memory is the anonymous memory that nothing uses, at most what stays resident past the live heap" begin
+    @test G.reusable_bytes(10gib, 4gib, 12gib, gib) == 6gib
+    @test G.reusable_bytes(10gib, 4gib, 12gib, 9gib) == 3gib
+    @test G.reusable_bytes(4gib, 5gib, 12gib, gib) == 0
+    @test G.reusable_bytes(4gib, gib, gib, 2gib) == 0
+    @test G.anonymous_bytes("VmRSS:\t 900 kB\nRssAnon:\t     512 kB\nRssFile:\t 388 kB\n") == 512 * 1024
+    @test_throws ErrorException G.anonymous_bytes("VmRSS:\t 900 kB\n")
+end
+
+"""Read the reusable bytes of this process by a walk."""
+walked()::Int = G.walked_reusable_bytes(Int(ccall(:jl_gc_live_bytes, Int64, ())), G.resident_bytes())
+
+if Sys.islinux()
+    @testset "a walk finds memory that the collector freed, and not memory that a trim gave back" begin
         GC.gc()
-        live = Int(ccall(:jl_gc_live_bytes, Int64, ()))
-        @test G.glibc_free_bytes() >= 0
-        @test G.resident_bytes() > live
-        @test 0 <= G.walked_reusable_bytes(live, G.resident_bytes()) <= G.resident_bytes() - live
-        # Keeping one small object in four leaves the other cells of their pages empty, and the page counts show it.
+        ccall(:malloc_trim, Cint, (Csize_t,), 0)
+        before = walked()
+        # Blocks under glibc's mmap threshold stay on its heaps. The kept ones hold the heap's top, so a free alone gives nothing back.
+        blocks = [fill(0x01, 100_000) for _ in 1:10_000]
+        @test abs(walked() - before) < gib ÷ 5
+        kept = blocks[1:10:end]
+        blocks = nothing
+        GC.gc()
+        @test walked() - before > gib ÷ 2
+        ccall(:malloc_trim, Cint, (Csize_t,), 0)
+        @test abs(walked() - before) < gib ÷ 5  # glibc's own free count still holds these bytes
+        @test length(kept) == 1000
+        # One small object in four stays, so the other cells of their pages are empty.
         made = [Ref(index) for index in 1:2^22]
-        kept = made[1:4:end]
+        small = made[1:4:end]
         made = nothing
         GC.gc()
-        @test G.pool_free_bytes() > 2^20 * 2sizeof(Int)
-        @test length(kept) == 2^20
+        @test walked() - before > 2^20 * 2sizeof(Int)
+        @test length(small) == 2^20
     end
 end
 

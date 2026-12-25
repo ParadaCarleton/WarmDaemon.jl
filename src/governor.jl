@@ -1,7 +1,7 @@
 """
 The governor sets Julia's `--heap-target-increment` from the headroom under the tightest cgroup limit.
-The step counts memory that the process holds and its next allocations reuse as free (`reusable_bytes`): glibc's free
-lists and the empty cells of Julia's small-object pages. Releases still read the headroom the kernel sees.
+The step counts memory that the process holds and its next allocations reuse as free (`reusable_bytes`): resident memory
+that nothing uses. Releases still read the headroom the kernel sees.
 A nonzero increment sets the next collection target relative to the heap left after a collection.
 The governor uses a zero increment during detected swap bursts.
 An automatic collection restores Julia's adaptive sizing after the increment changes to zero.
@@ -205,39 +205,19 @@ const MALLINFO2 = OncePerProcess{Ptr{Cvoid}}() do
     return Base.Libc.Libdl.dlsym_e(libc, :mallinfo2)
 end
 
-"""Bytes on glibc's free lists (`fordblks`), which later `malloc` calls take before they ask the system for more; 0 without glibc."""
-function glibc_free_bytes()::Int
+"""Bytes that callers of glibc's `malloc` hold, on its heaps and in mappings of their own; `nothing` without glibc."""
+function glibc_used_bytes()::Union{Nothing, Int}
     mallinfo2 = MALLINFO2()
-    mallinfo2 == C_NULL && return 0
-    return Int(ccall(mallinfo2, MallInfo2, ()).fordblks)
+    mallinfo2 == C_NULL && return nothing
+    counts = ccall(mallinfo2, MallInfo2, ())
+    return Int(counts.uordblks) + Int(counts.hblkhd)
 end
 
-"""Size classes of Julia's small-object pools on 64-bit Julia (`JL_GC_N_POOLS` in Julia's `src/julia_internal.h`)."""
-const POOL_CLASSES = 49
-
-"""Bytes of a pool page with Julia's default pages (`GC_PAGE_SZ` in Julia's `src/gc-stock.h`)."""
-const POOL_PAGE = 2^14
-
-"""Julia's per-class counts of the pages its last sweep kept (`jl_gc_page_fragmentation_stats`), or `C_NULL` where Julia lacks them."""
-const POOL_STATS = OncePerProcess{Ptr{NTuple{2, Csize_t}}}() do
-    Sys.WORD_SIZE == 64 || return Ptr{NTuple{2, Csize_t}}(C_NULL)
-    try
-        cglobal(:jl_gc_pool_live_bytes)  # `pool_free_bytes` calls it too
-        return cglobal(:jl_gc_page_fragmentation_stats, NTuple{2, Csize_t})
-    catch
-        return Ptr{NTuple{2, Csize_t}}(C_NULL)
-    end
-end
-
-"""
-Bytes in empty cells of the small-object pages that Julia's last sweep kept: their pages' bytes less the live small objects.
-New objects of the same sizes fill them before Julia takes another page. 0 where Julia lacks the page counts.
-"""
-function pool_free_bytes()::Int
-    stats = POOL_STATS()
-    stats == C_NULL && return 0
-    pages = sum((class::Int) -> Int(unsafe_load(stats, class)[2]), 1:POOL_CLASSES)
-    return pages * POOL_PAGE - Int(ccall(:jl_gc_pool_live_bytes, Int64, ()))
+"""Resident bytes that belong to no file, from the text of Linux's `/proc/self/status`: heaps, stacks and compiled code."""
+function anonymous_bytes(text::AbstractString)::Int
+    found = match(r"^RssAnon:\s+(\d+) kB$"m, text)
+    found === nothing && error("/proc/self/status has no RssAnon")
+    return 1024 * parse(Int, found[1]::AbstractString)
 end
 
 """Read how many bytes of this process are resident in RAM."""
@@ -249,15 +229,23 @@ function resident_bytes()::Int
 end
 
 """
-Bytes the process holds that its next allocations reuse: glibc's free lists (`glibc`) and empty cells in Julia's pages
-(`pool`), at most the `resident` bytes past the `live` heap. glibc keeps counting the free bytes that `malloc_trim` gave back,
-so only resident bytes count.
+Bytes the process holds that its next allocations reuse: its `anonymous` resident bytes less the bytes in `use`, at most
+the `resident` bytes past the `live` heap. glibc's own free count (`fordblks`) also holds the pages that `malloc_trim` gave
+back, 13 to 17 GiB in a fit whose trims found 0 to 4 GiB; the bytes in use do not change with a trim.
 """
-reusable_bytes(glibc::Integer, pool::Integer, resident::Integer, live::Integer)::Int =
-    clamp(Int(glibc) + max(0, Int(pool)), 0, max(0, Int(resident) - Int(live)))
+reusable_bytes(anonymous::Integer, use::Integer, resident::Integer, live::Integer)::Int =
+    clamp(Int(anonymous) - Int(use), 0, max(0, Int(resident) - Int(live)))
 
-"""Read reusable bytes beside the `live` heap with a walk over glibc's free chunks."""
-walked_reusable_bytes(live::Integer, resident::Integer)::Int = reusable_bytes(glibc_free_bytes(), pool_free_bytes(), resident, live)
+"""
+Read reusable bytes beside the `live` heap; 0 without glibc. glibc walks its free chunks to count the bytes in use.
+Empty cells of Julia's small-object pages are reusable, so only the pages' live objects count as in use.
+"""
+function walked_reusable_bytes(live::Integer, resident::Integer)::Int
+    glibc = glibc_used_bytes()
+    glibc === nothing && return 0
+    use = glibc + Int(ccall(:jl_gc_pool_live_bytes, Int64, ())) + Int(ccall(:jl_jit_total_bytes, Csize_t, ()))
+    return reusable_bytes(anonymous_bytes(read("/proc/self/status", String)), use, resident, live)
+end
 
 const WALK_SHARE = 0.01  # share of a thread's time for the walks over glibc's free chunks
 const WALK_GROWTH = GIB  # resident bytes gained since the last walk that call for the next one at once
