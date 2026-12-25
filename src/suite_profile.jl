@@ -110,6 +110,7 @@ Start both samplers. Return a function that stops them, writes `directory/NAME-t
 and returns the report's lines. A failure of the report goes to the journal and never fails the suite.
 """
 function start_suite_profile(own::Sources, directory::AbstractString, name::AbstractString)::Function
+    Profile.is_running() && return Returns(["profile: skipped while the time profiler is in use"])
     finish_time = start_samples(own)
     Profile.Allocs.clear()
     Profile.Allocs.start(; sample_rate = ALLOCATION_RATE)

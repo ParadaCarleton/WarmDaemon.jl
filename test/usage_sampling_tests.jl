@@ -89,6 +89,24 @@ end
     end
 end
 
+@testset "suite sampling leaves an active profiler alone" begin
+    previous_words, previous_delay = Usage.Profile.init()
+    Usage.Profile.init(; n = 1_000_000, delay = 5)
+    Usage.Profile.start_timer()
+    try
+        mktempdir() do directory
+            @test Usage.start_suite_profile(Usage.Source[], directory, "items")() ==
+                  ["profile: skipped while the time profiler is in use"]
+            @test Usage.Profile.is_running()
+            @test isempty(readdir(directory))
+        end
+    finally
+        Usage.Profile.stop_timer()
+        Usage.Profile.clear()
+        Usage.Profile.init(; n = previous_words, delay = previous_delay)
+    end
+end
+
 @testset "a stack starts at the item's body, and a frame's name holds no separator" begin
     frame(name) = Base.StackTraces.StackFrame(Symbol(name), Symbol("/tree/a;b.jl"), 1)
     folded = Usage.Folded()
