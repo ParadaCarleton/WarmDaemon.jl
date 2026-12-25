@@ -6,11 +6,11 @@ A suite allocates billions of objects, and each kept one holds its stack until t
 """
 const ALLOCATION_RATE = 1.0e-5
 
-"""Folded stacks, outermost function first and joined by `;`, with the weight of each: the text format that flamegraph viewers read."""
+"""Map semicolon-separated stacks to their weights. List the outermost function first."""
 const Folded = Dict{String, Int}
 
 """Label `frame` with its function and source path. Replace separators used by the folded format."""
-function flame_name(frame::StackFrame, own::Sources)::String
+function flame_name(frame::Frame, own::Sources)::String where {Frame}
     file = something(own_file(frame, own), string(frame.file))
     return replace("$(function_name(frame.func)) ($file)", ';' => ',', '\n' => ' ')
 end
@@ -33,7 +33,7 @@ function fold!(folded::AbstractDict{<:AbstractString, <:Integer}, frames::Frames
     return nothing
 end
 
-"""The stacks of the default threads that were not idle, each weighted by its samples. `data` and `lookup` come from `Profile.retrieve`."""
+"""Count stacks of busy default threads. Use `data` and `lookup` from `Profile.retrieve`."""
 function folded_time(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, own::Sources)::Folded
     folded, pool = Folded(), Threads.threadpooltids(:default)
     each_profile_sample(data, lookup) do thread, asleep, frames
@@ -109,8 +109,9 @@ function suite_profile_failed(problem::Exception, trace::AbstractVector)::Vector
 end
 
 """
-Start both samplers. Return a function that stops them, writes `directory/NAME-time.folded` and `directory/NAME-allocations.folded`,
-and returns the report's lines. A failure of the report goes to the journal and never fails the suite.
+Start both samplers.
+Return a function that stops both samplers and writes the folded time and allocation profiles.
+Return the report lines from that function. Report profile failures in the journal.
 """
 function start_suite_profile(own::Sources, directory::AbstractString, name::AbstractString;
                              rate::Real = ALLOCATION_RATE, start_time::StartTime = start_samples)::Function where {StartTime}

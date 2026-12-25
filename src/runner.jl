@@ -374,7 +374,7 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
 end
 
 """A suite's `start_profile` that profiles nothing."""
-no_profile()::Returns{Vector{String}} = Returns(String[])
+no_profile()::Returns = Returns(())
 
 """Select all test items, only CPU items, or only GPU items."""
 @enum ItemSelection AllItems CpuItems GpuItems
@@ -389,12 +389,13 @@ Fail when all selected items skip and report their skip reasons.
 Print the suite summary and return its pass status, CPU use, and warmth.
 Measure CPU use and warmth through the end of the shared CPU items.
 Return `nothing` for CPU use when no shared CPU item ran.
-Call `start_profile` as the shared items start and what it returns when they end: `:alone` items may measure time or allocations.
-Print the lines that the second call returns.
+Call `start_profile` before the shared items start.
+Call its returned function after the shared items end to stop profiling and get the report lines.
+Run the `:alone` items after profiling stops.
 Mark a measured run cold when compile time exceeds both `COLD_COMPILE_SECONDS` and `COLD_COMPILE_SHARE` of measured item time.
 """
 function run_suite(files::AbstractVector{<:AbstractString}; setup_files::AbstractVector{<:AbstractString},
-                   gpu_packages::AbstractVector{<:AbstractString}, selection::ItemSelection, start_profile::Function)::@NamedTuple{passed::Bool, cpu_use::Union{Nothing, Float64}, warm::Bool}
+                   gpu_packages::AbstractVector{<:AbstractString}, selection::ItemSelection, start_profile::StartProfile)::NamedTuple where {StartProfile}
     # Measure from discovery on: the serial build counts against the CPU-use gate.
     Base.cumulative_compile_timing(true)
     compile_start, wall_start, cpu_start = Base.cumulative_compile_time_ns()[1], time(), process_cpu_seconds()

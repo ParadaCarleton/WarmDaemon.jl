@@ -11,7 +11,8 @@ function captured(f::Function)::Tuple{Any, String}
 end
 
 """Write `source` to `path`, then run its items with `run_suite`; return the outcome and the output."""
-function run_items(source::String; path::String = joinpath(mktempdir(), "items_tests.jl"), gpu_packages::Vector{String} = String[])
+function run_items(source::AbstractString; path::AbstractString = joinpath(mktempdir(), "items_tests.jl"),
+                   gpu_packages::AbstractVector{<:AbstractString} = String[])
     write(path, source)
     return captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.AllItems, start_profile = W.no_profile))
 end
@@ -451,6 +452,8 @@ end
     gpu_packages = view(["LinearAlgebra"], :)
     outcome, _ = captured(() -> W.run_suite(files; setup_files = files, gpu_packages, selection = W.AllItems, start_profile = W.no_profile))
     @test outcome.passed
+    source = SubString(read(path, String))
+    @test first(run_items(source; gpu_packages)).passed
     names = view([basename(path)], :)
     code, _ = captured(() -> W.run_tests(W.SETTINGS[].suite, names, Module(:ViewInputs)))
     @test code == 0
@@ -724,7 +727,7 @@ end
     sampling = "Base.require(Base.PkgId(Base.UUID(\"9abbd945-dff8-562f-b5e8-e1ebf5ef1b79\"), \"Profile\")).is_running()"
     path = joinpath(TREE, "profiled_tests.jl")
     """Run a shared item and an alone item with `WARMD_SAMPLE` set to `choice`; return the exit code and the output."""
-    function profiled(choice::String)::Tuple{Int, String}
+    function profiled(choice::AbstractString)::Tuple{Integer, AbstractString}
         write(path, """
         @testitem "together" begin
             @test $sampling == $(choice == "yes")
@@ -738,7 +741,7 @@ end
     mktempdir() do job
         cd(job) do
             touch(".boxrun-files")
-            code, printed = profiled("yes")
+            code, printed = profiled(SubString("yes"))
             @test code == 0
             @test occursin("WARMD-USE threads", printed)
             for kind in ("time", "allocations")
