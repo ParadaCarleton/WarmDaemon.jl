@@ -381,21 +381,24 @@ def sync_tree(tree: Path, files: str, root: Path) -> None:
         if not fits:
             shutil.rmtree(path) if folder else path.unlink(missing_ok=True)  # a removed folder took its files along
     for name in listed:
-        copy_changed(root / name, tree / name)
+        copy_changed(root / name, tree / name, staged=tree.with_name("incoming"))
 
 
-def copy_changed(source: Path, copy: Path) -> None:
+def copy_changed(source: Path, copy: Path, staged: Path) -> None:
     """Make `copy` equal the file or link `source`. An equal copy keeps its time, and a changed one gets a fresh time, so Revise reads
-    only the changed files. The new copy replaces the old one whole, so no reader meets half a file."""
+    only the changed files. The new copy is written at `staged`, on the same disk, and replaces the old one whole, so no reader meets half a file."""
     if source.is_symlink():
         if copy.is_symlink() and os.readlink(copy) == os.readlink(source):
             return
+    elif source.is_dir():  # a Git submodule, whose files the list leaves out
+        copy.mkdir(parents=True, exist_ok=True)
+        return
     elif copy.is_file() and filecmp.cmp(source, copy, shallow=False):
         if copy.stat().st_mode != source.stat().st_mode:
             shutil.copymode(source, copy)
         return
     copy.parent.mkdir(parents=True, exist_ok=True)
-    staged = copy.with_name(f"{copy.name}.warmd-new")  # the next sync removes one that a crash left
+    staged.unlink(missing_ok=True)  # an interrupted sync leaves one
     shutil.copy(source, staged, follow_symlinks=False)
     staged.replace(copy)
 

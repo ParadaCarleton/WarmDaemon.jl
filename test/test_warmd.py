@@ -497,6 +497,29 @@ def test_sync_tree_writes_only_the_files_that_changed(tmp_path: Path) -> None:
     assert {path.relative_to(tree).as_posix() for path in tree.rglob("*") if path.is_file()} == set(names)
 
 
+def test_sync_tree_makes_an_empty_folder_for_a_submodule(tmp_path: Path) -> None:
+    root, tree = tmp_path / "job", tmp_path / "tree"
+    (root / "vendor").mkdir(parents=True)
+    (root / "vendor/unlisted").write_text("one")
+    tree.mkdir()
+    for _ in range(2):
+        warmd.sync_tree(tree, "vendor\n", root)
+        assert [path.name for path in tree.rglob("*")] == ["vendor"]
+
+
+def test_sync_tree_survives_an_interrupted_sync(tmp_path: Path) -> None:
+    """A link that an interrupted sync left must not send the next file through it."""
+    root, tree, outside = tmp_path / "job", tmp_path / "tree", tmp_path / "outside"
+    root.mkdir()
+    tree.mkdir()
+    outside.write_text("untouched")
+    (tmp_path / "incoming").symlink_to(outside)
+    (root / ("x" * 255)).write_text("one")  # the longest name leaves no room for a suffix
+    warmd.sync_tree(tree, "x" * 255 + "\n", root)
+    assert (tree / ("x" * 255)).read_text() == "one" and outside.read_text() == "untouched"
+    assert sorted(path.name for path in tmp_path.iterdir()) == ["job", "outside", "tree"]
+
+
 def test_sync_tree_fails_on_a_listed_file_that_is_missing(tmp_path: Path) -> None:
     root, tree = tmp_path / "job", tmp_path / "tree"
     root.mkdir()
