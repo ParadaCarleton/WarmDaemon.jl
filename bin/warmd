@@ -368,9 +368,17 @@ def sync_tree(tree: Path, files: str, root: Path) -> None:
     """Make the daemon's tree hold exactly `files` from the job directory `root`, and keep the Julia manifests its start resolved: a
     repository that tracks no manifest loads every package its start did not load through them."""
     listed = set(files.splitlines())
-    for path in [path for path in tree.rglob("*") if (path.is_symlink() or not path.is_dir()) and path.relative_to(tree).as_posix() not in listed and not MANIFEST.fullmatch(path.name)]:
-        path.unlink()
     links = {name for name in listed if (root / name).is_symlink()}
+    folders = {parent.as_posix() for name in listed for parent in Path(name).parents}
+    for path in list(tree.rglob("*")):  # remove each path that the job lacks or holds as another kind: rsync can refuse to replace those
+        name, link = path.relative_to(tree).as_posix(), path.is_symlink()
+        folder = path.is_dir() and not link
+        if name in listed:
+            fits = not folder and link == (name in links)
+        else:
+            fits = folder or (name not in folders and not link and MANIFEST.fullmatch(path.name) is not None)
+        if not fits:
+            shutil.rmtree(path) if folder else path.unlink(missing_ok=True)  # a removed folder took its files along
     # --no-times: a changed file gets a fresh mtime, so Revise sees it; --checksum leaves unchanged files alone.
     subprocess.run(["rsync", "--checksum", "--no-times", "--files-from=-", f"{root}/", f"{tree}/"],
                    input="".join(f"{name}\n" for name in sorted(listed - links)), text=True, check=True)
@@ -383,8 +391,6 @@ def copy_link(source: Path, copy: Path) -> None:
     target = os.readlink(source)
     if copy.is_symlink() and os.readlink(copy) == target:
         return
-    if copy.is_dir() and not copy.is_symlink():
-        shutil.rmtree(copy)
     copy.parent.mkdir(parents=True, exist_ok=True)
     copy.unlink(missing_ok=True)
     copy.symlink_to(target)
