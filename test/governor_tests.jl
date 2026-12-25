@@ -103,6 +103,11 @@ end
     @test G.bounded_step(10gib, false, defaults) == 4gib
     @test G.bounded_step(10gib, true, defaults) == 0
     @test G.swapped_pages("pswpin 7\npswpout 42\n") == 42
+    @test G.swapped_pages("old_pswpout 500\npswpout 42\nzswpout_pending 300\n") == 42
+    @test G.swapped_pages("pswpout 42\nzswpin 9\nzswpout 100\n") == 42
+    @test G.swapped_pages("pswpout 42\nzswpwb 30\n") == 42
+    # 100 pages went to the compressed pool, 30 of them on to disk, and 12 straight to disk.
+    @test G.swapped_pages("pswpin 7\npswpout 42\nzswpin 9\nzswpout 100\nzswpwb 30\n") == 112
     @test_throws ErrorException G.swapped_pages("pswpin 7\n")
     """Check whether each sample reads as swapping."""
     function swapping(samples::NamedTuple...)::Tuple
@@ -364,6 +369,13 @@ end
     used_by_allocator[] += 8gib
     @test reader(3gib) == 5gib && walks[] == 3
     @test reader(3gib) == 5gib && walks[] == 3
+end
+
+if Sys.islinux()
+    @testset "a kernel file is read to its end" begin
+        names(text::AbstractString)::Vector{String} = [String(first(split(line))) for line in split(text, '\n'; keepempty = false)]
+        @test names(G.kernel_text("/proc/vmstat")) == names(read(`cat /proc/vmstat`, String))
+    end
 end
 
 @testset "between walks, reuse stays within the free lists of the last walk" begin

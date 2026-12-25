@@ -69,11 +69,36 @@ end
 """Julia's internal heap limit in bytes."""
 collection_limit()::UInt64 = ccall(:jl_gc_get_max_memory, UInt64, ())
 
-"""The pages swapped out since boot, from the text of Linux's `/proc/vmstat`."""
+"""
+Read all of a kernel file. Such a file has no size, and the kernel can return it in pieces.
+`read(path, String)` stops after the first piece: 4 KiB of `/proc/vmstat`, which ends before the counts of zswap.
+"""
+kernel_text(path::AbstractString)::String =
+    open(path) do file
+        text = IOBuffer()
+        write(text, file)
+        return String(take!(text))
+    end
+
+"""Read the count captured by `row`. Return `nothing` when the row is absent."""
+function page_count(text::AbstractString, row::Regex)::Union{Nothing, Int}
+    found = match(row, text)
+    return found === nothing ? nothing : parse(Int, found[1]::AbstractString)
+end
+
+"""
+The pages swapped out since boot, from the text of Linux's `/proc/vmstat`.
+With zswap, a page goes to a compressed pool in RAM (`zswpout`).
+`pswpout` counts swap device writes, including pages written back from the pool (`zswpwb`).
+Use only `pswpout` when either zswap counter is unavailable.
+"""
 function swapped_pages(text::AbstractString)::Int
-    found = match(r"^pswpout (\d+)$"m, text)
-    found === nothing && error("/proc/vmstat has no pswpout")
-    return parse(Int, found[1]::AbstractString)
+    written = page_count(text, r"^pswpout (\d+)$"m)
+    written === nothing && error("/proc/vmstat has no pswpout")
+    compressed = page_count(text, r"^zswpout (\d+)$"m)
+    writeback = page_count(text, r"^zswpwb (\d+)$"m)
+    (compressed === nothing || writeback === nothing) && return written
+    return written + compressed - writeback
 end
 
 """`vm_statistics64` of macOS's `<mach/vm_statistics.h>`; every count is in pages."""
@@ -128,7 +153,7 @@ function host_memory()::@NamedTuple{available::Int, swapped::Int}
     page = Int(ccall(:getpagesize, Cint, ()))
     Sys.isapple() && return mac_memory(mac_statistics(), page)
     Sys.islinux() || error("the governor reads the memory of Linux and macOS")
-    return (available = Int(Sys.free_physical_memory()), swapped = swapped_pages(read("/proc/vmstat", String)) * page)
+    return (available = Int(Sys.free_physical_memory()), swapped = swapped_pages(kernel_text("/proc/vmstat")) * page)
 end
 
 """
@@ -153,7 +178,7 @@ end
 
 """The bytes charged to `dir`, less inactive file cache that can be reclaimed without writeback."""
 function working_set(dir::AbstractString)::Int
-    stats = read(joinpath(dir, "memory.stat"), String)
+    stats = kernel_text(joinpath(dir, "memory.stat"))
     inactive = match(r"^inactive_file (\d+)$"m, stats)
     inactive === nothing && error("$dir/memory.stat has no inactive_file")
     cache = parse(Int, inactive[1]::AbstractString)
@@ -250,7 +275,7 @@ function process_resident(text::AbstractString)::NamedTuple
 end
 
 """Read both resident counters from one procfs snapshot."""
-process_resident()::NamedTuple = process_resident(read("/proc/self/status", String))
+process_resident()::NamedTuple = process_resident(kernel_text("/proc/self/status"))
 
 """Read how many bytes of this process are resident in RAM."""
 function resident_bytes()::Int
