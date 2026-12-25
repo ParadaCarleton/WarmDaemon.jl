@@ -89,10 +89,18 @@ function write_folded(path::AbstractString, folded::Folded)::Nothing
 end
 
 """
-Where a suite's profiles go: `out/profile` under the client's directory where `out` exists, as in a boxrun job, which keeps
-that folder; else `profile` in the daemon's state directory `state`.
+Find `out/profile` at the nearest boxrun job root.
+Use `profile` in the daemon's state directory outside a boxrun job.
 """
-profile_directory(state::AbstractString)::String = joinpath(isdir("out") ? abspath("out") : state, "profile")
+function profile_directory(state::AbstractString)::String
+    directory = pwd()
+    while true
+        isfile(joinpath(directory, ".boxrun-files")) && return joinpath(directory, "out", "profile")
+        parent = dirname(directory)
+        parent == directory && return joinpath(state, "profile")
+        directory = parent
+    end
+end
 
 """
 Start both samplers. Return a function that stops them, writes `directory/NAME-time.folded` and `directory/NAME-allocations.folded`,

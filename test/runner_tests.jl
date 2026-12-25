@@ -737,7 +737,7 @@ end
     end
     mktempdir() do job
         cd(job) do
-            mkdir("out")
+            touch(".boxrun-files")
             code, printed = profiled("yes")
             @test code == 0
             @test occursin("WARMD-USE threads (mean of", printed)
@@ -747,7 +747,7 @@ end
             code, printed = profiled("no")
             @test code == 0
             @test !occursin("WARMD-USE", printed)
-            @test isempty(readdir())
+            @test readdir() == [".boxrun-files"]
         end
     end
     rm(path)

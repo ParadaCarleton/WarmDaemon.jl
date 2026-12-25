@@ -107,7 +107,15 @@ end
         cd(directory) do
             @test Usage.profile_directory("/state") == "/state/profile"
             mkdir("out")
-            @test Usage.profile_directory("/state") == joinpath(pwd(), "out", "profile")
+            @test Usage.profile_directory("/state") == "/state/profile"
+            touch(".boxrun-files")
+            expected = joinpath(pwd(), "out", "profile")
+            @test Usage.profile_directory("/state") == expected
+            mkdir("nested")
+            cd("nested") do
+                mkdir("out")
+                @test Usage.profile_directory("/state") == expected
+            end
         end
     end
 end
