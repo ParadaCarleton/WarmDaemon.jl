@@ -366,7 +366,7 @@ end
     @test reader(3gib) == 5gib && walks[] == 3
 end
 
-@testset "between walks, reuse stays within the free lists of the last walk and what a collection returned" begin
+@testset "between walks, reuse stays within the free lists of the last walk" begin
     resident, in_use, walks = Ref(10gib), Ref(4gib), Ref(0)
     """Return simulated allocator counts with 1 GiB on free lists."""
     walk()::NamedTuple = (walks[] += 1; (; used = 5gib, free = gib))
@@ -377,8 +377,8 @@ end
     reader.walk_at = typemax(UInt64)
     resident[] += 3gib ÷ 4  # a private mapping
     @test reader(gib) == gib
-    in_use[] -= gib ÷ 2  # a collection
-    @test reader(gib) == 3gib ÷ 2
+    in_use[] -= gib ÷ 2  # a collection unmaps a buffer, and a private mapping takes its place
+    @test reader(gib) == gib
     in_use[] += gib
     @test reader(gib) == gib ÷ 2
     @test walks[] == 1

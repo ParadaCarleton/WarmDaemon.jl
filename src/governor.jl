@@ -289,7 +289,8 @@ Estimate reusable memory between allocator walks.
 glibc walks the free chunks under each arena's lock.
 After a walk, wait its duration divided by `WALK_SHARE` before the next walk.
 Between walks, subtract Julia's bytes in use and the saved residual from anonymous resident bytes.
-The free lists bound this reading too: Julia's bytes in use fill them, and a collection returns those bytes.
+The last walk's free lists bound this reading too, less the growth of Julia's bytes in use.
+A collection raises the bound only at the next walk: it can unmap its buffers instead of filling the free lists.
 Anonymous RSS growth of `WALK_GROWTH` triggers an early walk.
 """
 @kwdef mutable struct ReusableReader{Walk, Resident, InUse, Clock}
@@ -298,7 +299,8 @@ Anonymous RSS growth of `WALK_GROWTH` triggers an early walk.
     in_use::InUse = Base.gc_live_bytes  # unlike the live heap, it counts the allocations since the last collection
     clock::Clock = time_ns
     other::Int = 0
-    allocators::Int = 0  # Julia's bytes in use and the bytes on free lists, at the last walk
+    walked_free::Int = 0  # bytes on free lists at the last walk
+    walked_in_use::Int = 0  # Julia's bytes in use at the last walk
     walk_at::UInt64 = UInt64(0)
     walk_above::Int = 0
 end
@@ -309,8 +311,8 @@ function (reader::ReusableReader)(live::Integer)::Int
     resident = reader.resident()::NamedTuple
     if started < reader.walk_at && resident.anonymous < reader.walk_above
         in_use = Int(reader.in_use()::Integer)
-        reusable = min(resident.anonymous - reader.other, reader.allocators) - in_use
-        return clamp(reusable, 0, max(0, resident.total - Int(live)))
+        free = reader.walked_free - max(0, in_use - reader.walked_in_use)
+        return clamp(min(resident.anonymous - in_use - reader.other, free), 0, max(0, resident.total - Int(live)))
     end
     counts = reader.walk()::Union{Nothing, NamedTuple}
     ended = reader.clock()::UInt64
@@ -322,7 +324,8 @@ function (reader::ReusableReader)(live::Integer)::Int
     reusable = reusable_bytes(min(resident.anonymous, current.anonymous), counts, min(resident.total, current.total), live)
     in_use = Int(reader.in_use()::Integer)
     reader.other = current.anonymous - in_use - reusable
-    reader.allocators = in_use + Int(counts.free)
+    reader.walked_free = counts.free
+    reader.walked_in_use = in_use
     return reusable
 end
 
