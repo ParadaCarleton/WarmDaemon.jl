@@ -750,6 +750,12 @@ end
     @test W.left_thread_idle(before, (; wall = 12.0, cpu = 5.25), 1)
 end
 
+@testset "the filler measures time with the monotonic clock" begin
+    before = time_ns() / 1e9
+    reading = W.fill_counters()
+    @test before <= reading.wall <= time_ns() / 1e9
+end
+
 @testset "the runner refuses two items that share a name" begin
     dir = mktempdir()
     first_file, second_file = joinpath(dir, "first_tests.jl"), joinpath(dir, "second_tests.jl")

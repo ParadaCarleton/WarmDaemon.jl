@@ -322,6 +322,9 @@ const FILL_SHARE = 1
 left_thread_idle(before::NamedTuple, after::NamedTuple, threads::Integer)::Bool =
     after.cpu - before.cpu < (threads - 0.5) * (after.wall - before.wall)
 
+"""Read CPU seconds and a monotonic elapsed-time clock."""
+fill_counters()::NamedTuple = (; wall = time_ns() / 1e9, cpu = process_cpu_seconds())
+
 """
 Call `start_item` after each `FILL_SECONDS` that left a thread idle, until `drained()`. It returns the task of one more item.
 An item that waits for a lock or a device frees its thread, and one worker per thread puts nothing in its place.
@@ -332,11 +335,10 @@ Return the results of the tasks once all end.
 function fill_idle_threads(start_item::Start, drained::Drained; threads::Integer = Threads.nthreads(),
                            has_headroom::Headroom = Governor.has_headroom)::Vector{Float64} where {Start, Drained, Headroom}
     tasks = Task[]
-    reading() = (; wall = time(), cpu = process_cpu_seconds())
-    before = reading()
+    before = fill_counters()
     try
         while timedwait(drained, FILL_SECONDS; pollint = 0.05) === :timed_out
-            after = reading()
+            after = fill_counters()
             idle = left_thread_idle(before, after, threads)
             before = after
             idle && count(!istaskdone, tasks) < FILL_SHARE * threads && has_headroom() && push!(tasks, start_item())
