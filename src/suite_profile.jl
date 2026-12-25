@@ -9,19 +9,22 @@ const ALLOCATION_RATE = 1.0e-5
 """Folded stacks, outermost function first and joined by `;`, with the weight of each: the text format that flamegraph viewers read."""
 const Folded = Dict{String, Int}
 
-"""The name in a flamegraph of `frame`: its function and the name of its file. A name holds no `;`, which separates frames."""
-flame_name(frame::StackFrame)::String = replace("$(function_name(frame.func)) ($(basename(string(frame.file))))", ';' => ',', '\n' => ' ')
+"""Label `frame` with its function and source path. Replace separators used by the folded format."""
+function flame_name(frame::StackFrame, own::Sources)::String
+    file = something(own_file(frame, own), string(frame.file))
+    return replace("$(function_name(frame.func)) ($file)", ';' => ',', '\n' => ' ')
+end
 
 """
 Add `weight` to the stack `frames`, innermost first.
 A stack that passes through an item starts at the item's body, so that the runner's own frames do not hide it.
 """
-function fold!(folded::Folded, frames::Frames, weight::Integer)::Nothing where {Frames}
+function fold!(folded::AbstractDict{<:AbstractString, <:Integer}, frames::Frames, weight::Integer, own::Sources)::Nothing where {Frames}
     names = String[]
     for frame in frames
         # An inlined macro body has a frame of its own beside the frame of the function that holds it.
         frame.func in (Symbol(""), Symbol("macro expansion")) && continue
-        push!(names, flame_name(frame))
+        push!(names, flame_name(frame, own))
         frame.func === :__body__ && break
     end
     isempty(names) && return nothing
@@ -40,7 +43,7 @@ function folded_time(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, own
         Int(data[index - Profile.META_OFFSET_THREADID]) in pool || continue
         frames = Iterators.flatten(get(lookup, word, ()) for word in words)
         thread_state(frames, data[index - Profile.META_OFFSET_SLEEPSTATE] == 2, own).state === :idle && continue
-        fold!(folded, frames, 1)
+        fold!(folded, frames, 1, own)
     end
     return folded
 end
@@ -77,14 +80,14 @@ function allocation_line(allocations::Allocations, own::Sources, rate::Real)::St
 end
 
 """The stacks of the sampled `allocations`, each weighted by its bytes."""
-function folded_bytes(allocations::Allocations)::Folded where {Allocations}
+function folded_bytes(allocations::Allocations, own::Sources)::Folded where {Allocations}
     folded = Folded()
-    foreach(allocation -> fold!(folded, allocation.stacktrace, allocation.size), allocations)
+    foreach(allocation -> fold!(folded, allocation.stacktrace, allocation.size, own), allocations)
     return folded
 end
 
 """Write `folded` to `path`, one `stack weight` line each."""
-function write_folded(path::AbstractString, folded::Folded)::Nothing
+function write_folded(path::AbstractString, folded::AbstractDict{<:AbstractString, <:Integer})::Nothing
     open(path, "w") do stream
         foreach(((stack, weight),) -> println(stream, stack, ' ', weight), sort!(collect(folded); by = last, rev = true))
     end
@@ -123,7 +126,7 @@ function start_suite_profile(own::Sources, directory::AbstractString, name::Abst
                 write_folded(joinpath(directory, "$name-time.folded"), folded_time(data, lookup, own))
             end
             allocations = Profile.Allocs.fetch().allocs
-            write_folded(joinpath(directory, "$name-allocations.folded"), folded_bytes(allocations))
+            write_folded(joinpath(directory, "$name-allocations.folded"), folded_bytes(allocations, own))
             return [lines; allocation_line(allocations, own, ALLOCATION_RATE); "flamegraphs: $(joinpath(directory, name))-{time,allocations}.folded"]
         catch problem
             problem isa InterruptException && rethrow()

@@ -131,11 +131,18 @@ end
 end
 
 @testset "a stack starts at the item's body, and a frame's name holds no separator" begin
-    frame(name) = Base.StackTraces.StackFrame(Symbol(name), Symbol("/tree/a;b.jl"), 1)
+    """Make a frame at a named function in a fixture file."""
+    frame(name::AbstractString, file::AbstractString = "/tree/a;b.jl")::Base.StackTraces.StackFrame =
+        Base.StackTraces.StackFrame(Symbol(name), Symbol(file), 1)
+    own = [Usage.Source("/tree", "")]
     folded = Usage.Folded()
-    Usage.fold!(folded, frame.(["inner", "macro expansion", "", "__body__", "run_item"]), 3)
-    Usage.fold!(folded, frame.(["inner", "__body__", "run_item"]), 4)
+    Usage.fold!(folded, frame.(["inner", "macro expansion", "", "__body__", "run_item"]), 3, own)
+    Usage.fold!(folded, frame.(["inner", "__body__", "run_item"]), 4, own)
     @test folded == Dict("__body__ (a,b.jl);inner (a,b.jl)" => 7)
+    Usage.fold!(folded, [frame("run", "/tree/cpu/helpers.jl")], 3, own)
+    Usage.fold!(folded, [frame("run", "/tree/gpu/helpers.jl")], 4, own)
+    @test folded["run (cpu/helpers.jl)"] == 3
+    @test folded["run (gpu/helpers.jl)"] == 4
 end
 
 @testset "the error of an estimate grows with the size of single samples" begin
