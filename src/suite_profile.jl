@@ -44,32 +44,27 @@ function folded_time(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, own
     return folded
 end
 
-"""The estimated bytes of a function's allocations, with the standard error of the estimate and the number of samples behind it."""
-struct AllocationShare
-    bytes::Float64
-    error::Float64
-    samples::Int
-end
-
-"""
-The share of allocations whose sizes in the sample are `sizes`.
-The sampler keeps each allocation with one chance, whatever its size, so a few large ones can decide the bytes. The error shows it.
-"""
-function AllocationShare(sizes::AbstractVector{<:Integer}, rate::Real)::AllocationShare
+"""Estimate total bytes and standard error from sampled bytes and their sum of squares."""
+function allocation_share(sample::NamedTuple, rate::Real)::NamedTuple
     0 < rate <= 1 || throw(ArgumentError("the allocation sample rate must be in (0, 1]"))
-    squares = sum(abs2 ∘ float, sizes; init = 0.0)
-    return AllocationShare(sum(sizes; init = 0) / rate, sqrt((1 - rate) * squares) / rate, length(sizes))
+    return (; bytes = sample.bytes / rate, error = sqrt((1 - rate) * sample.squares) / rate)
 end
 
 """Rank sampled allocation bytes by their innermost project function."""
 function allocation_line(allocations::Allocations, own::Sources, rate::Real)::String where {Allocations}
-    sizes = Dict{FunctionKey, Vector{Int}}()
+    zero_bytes = zero(float(rate))
+    empty_sample = (; bytes = zero_bytes, squares = zero_bytes)
+    sizes = Dict{FunctionKey, typeof(empty_sample)}()
     for allocation in allocations
         stack = own_functions(allocation.stacktrace, own)
-        isempty(stack) || push!(get!(Vector{Int}, sizes, first(stack)), allocation.size)
+        isempty(stack) && continue
+        key = first(stack)
+        sample = get(sizes, key, empty_sample)
+        bytes = oftype(zero_bytes, allocation.size)
+        sizes[key] = (; bytes = sample.bytes + bytes, squares = sample.squares + abs2(bytes))
     end
     isempty(sizes) && return "allocations: no sample in the project's code"
-    shares = sort!([key => AllocationShare(kept, rate) for (key, kept) in sizes]; by = entry -> last(entry).bytes, rev = true)
+    shares = sort!([key => allocation_share(sample, rate) for (key, sample) in sizes]; by = entry -> last(entry).bytes, rev = true)
     gib(bytes::Real)::String = tenths(bytes / 2^30)
     parts = ["$(key.name) ($(key.file)) $(gib(share.bytes)) ± $(gib(share.error)) GiB" for (key, share) in Iterators.take(shares, TOP_FUNCTIONS)]
     return "allocated under project functions ($(length(allocations)) samples): " * join(parts, ", ")

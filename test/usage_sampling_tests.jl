@@ -156,21 +156,21 @@ end
 end
 
 @testset "the error of an estimate grows with the size of single samples" begin
-    many = Usage.AllocationShare(fill(10, 100), 0.5)
-    one = Usage.AllocationShare([1000], 0.5)
+    many = Usage.allocation_share((; bytes = 1000, squares = 100 * 10^2), 0.5)
+    one = Usage.allocation_share((; bytes = 1000, squares = 1000^2), 0.5)
     @test many.bytes == one.bytes == 2000
     @test many.error ≈ sqrt(20_000)
     @test one.error ≈ sqrt(2_000_000)
-    @test Usage.AllocationShare([1000], 1).error == 0
-    @test_throws ArgumentError Usage.AllocationShare([1000], 0)
+    @test Usage.allocation_share((; bytes = 1000, squares = 1000^2), 1).error == 0
+    @test_throws ArgumentError Usage.allocation_share((; bytes = 1000, squares = 1000^2), 0)
 end
 
 @testset "the allocation report credits project callers of library code" begin
     library = Base.StackTraces.StackFrame(:allocate, Symbol("/dependency/memory.jl"), 1)
     project = Base.StackTraces.StackFrame(:parse, Symbol("/tree/input.jl"), 1)
     allocation = (; stacktrace = [library, project], size = 2^30)
-    report = Usage.allocation_line([allocation], [Usage.Source("/tree", "")], 1)
-    @test report == "allocated under project functions (1 samples): parse (input.jl) 1.0 ± 0.0 GiB"
+    report = Usage.allocation_line([allocation, allocation], [Usage.Source("/tree", "")], 1)
+    @test report == "allocated under project functions (2 samples): parse (input.jl) 2.0 ± 0.0 GiB"
 end
 
 @testset "profiles go to a job's `out` folder, else to the state directory" begin
