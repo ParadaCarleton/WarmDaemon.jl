@@ -394,13 +394,22 @@ def copy_changed(source: Path, copy: Path, staged: Path) -> None:
         copy.mkdir(parents=True, exist_ok=True)
         return
     elif copy.is_file() and filecmp.cmp(source, copy, shallow=False):
-        if copy.stat().st_mode != source.stat().st_mode:
-            shutil.copymode(source, copy)
+        match_executable(source, copy)
         return
     copy.parent.mkdir(parents=True, exist_ok=True)
     staged.unlink(missing_ok=True)  # an interrupted sync leaves one
-    shutil.copy(source, staged, follow_symlinks=False)
+    shutil.copyfile(source, staged, follow_symlinks=False)
+    if not staged.is_symlink():
+        match_executable(source, staged)
     staged.replace(copy)
+
+
+def match_executable(source: Path, copy: Path) -> None:
+    """Let `copy` run if `source` does. Its other permissions stay: a private folder can hold a `source` that any user could write."""
+    mode = copy.stat().st_mode
+    wanted = mode | (mode & 0o444) >> 2 if source.stat().st_mode & 0o100 else mode & ~0o111
+    if mode != wanted:
+        copy.chmod(wanted)
 
 
 def require_matching_threads(threads: int) -> None:

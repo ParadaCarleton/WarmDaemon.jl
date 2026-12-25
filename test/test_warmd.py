@@ -497,6 +497,25 @@ def test_sync_tree_writes_only_the_files_that_changed(tmp_path: Path) -> None:
     assert {path.relative_to(tree).as_posix() for path in tree.rglob("*") if path.is_file()} == set(names)
 
 
+def test_sync_tree_takes_only_the_executable_bit_of_a_mode(tmp_path: Path) -> None:
+    root, tree = tmp_path / "job", tmp_path / "tree"
+    root.mkdir()
+    tree.mkdir()
+    modes = {"open": 0o666, "open_script": 0o777, "script": 0o700, "was_script": 0o600}
+    for name, mode in modes.items():
+        (root / name).write_text("one")
+        (root / name).chmod(mode)
+    (tree / "was_script").write_text("one")
+    (tree / "was_script").chmod(0o755)
+    previous = os.umask(0o027)
+    try:
+        warmd.sync_tree(tree, "\n".join(modes) + "\n", root)
+    finally:
+        os.umask(previous)
+    assert {name: oct((tree / name).stat().st_mode & 0o777) for name in modes} == {
+        "open": "0o640", "open_script": "0o750", "script": "0o750", "was_script": "0o644"}
+
+
 def test_sync_tree_makes_an_empty_folder_for_a_submodule(tmp_path: Path) -> None:
     root, tree = tmp_path / "job", tmp_path / "tree"
     (root / "vendor").mkdir(parents=True)
