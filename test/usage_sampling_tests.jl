@@ -130,6 +130,20 @@ end
     end
 end
 
+@testset "a time sampler startup failure stops allocation sampling" begin
+    """Fail startup after setting a deterministic allocation sampling rate."""
+    function unavailable(own::Usage.Sources)::Union{}
+        Usage.Profile.Allocs.start(; sample_rate = 1)
+        error("the time sampler could not start")
+    end
+    mktempdir() do directory
+        finish = Usage.start_suite_profile(Usage.Source[], directory, "items"; start_time = unavailable)
+        @test finish() == ["profile: the report failed; read the daemon log"]
+        Base.donotdelete(zeros(1000))
+        @test isempty(Usage.Profile.Allocs.fetch().allocs)
+    end
+end
+
 @testset "a stack starts at the item's body, and a frame's name holds no separator" begin
     """Make a frame at a named function in a fixture file."""
     frame(name::AbstractString, file::AbstractString = "/tree/a;b.jl")::Base.StackTraces.StackFrame =

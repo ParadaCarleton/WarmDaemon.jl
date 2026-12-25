@@ -312,8 +312,13 @@ function start_samples(own::Sources)::Function
     previous_words, previous_delay = Profile.init()
     Profile.init(; n = BUFFER_WORDS, delay = DELAY)
     sample_words, sample_delay = Profile.init()
-    Profile.clear()
-    Profile.start_timer()
+    try
+        Profile.clear()
+        Profile.start_timer()
+    catch
+        Profile.is_running() || Profile.init(; n = previous_words, delay = previous_delay)
+        rethrow()
+    end
     function finish(read_samples::Read)::Vector{String} where {Read}
         full = Profile.is_buffer_full()  # Julia stops the timer when the buffer fills
         current_words, current_delay = Profile.init()

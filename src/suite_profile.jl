@@ -110,15 +110,29 @@ function profile_directory(state::AbstractString)::String
     end
 end
 
+"""Log a profiler failure and return its advisory report line."""
+function suite_profile_failed(problem::Exception, trace::AbstractVector)::Vector{String}
+    problem isa InterruptException && rethrow()
+    journal_or_drop("warmd: the suite's profile failed: ", Base.invokelatest(sprint, showerror, problem, trace))
+    return ["profile: the report failed; read the daemon log"]
+end
+
 """
 Start both samplers. Return a function that stops them, writes `directory/NAME-time.folded` and `directory/NAME-allocations.folded`,
 and returns the report's lines. A failure of the report goes to the journal and never fails the suite.
 """
-function start_suite_profile(own::Sources, directory::AbstractString, name::AbstractString)::Function
+function start_suite_profile(own::Sources, directory::AbstractString, name::AbstractString;
+                             start_time::StartTime = start_samples)::Function where {StartTime}
     Profile.is_running() && return Returns(["profile: skipped while the time profiler is in use"])
-    finish_time = start_samples(own)
-    Profile.Allocs.clear()
-    Profile.Allocs.start(; sample_rate = ALLOCATION_RATE)
+    finish_time = try
+        Profile.Allocs.clear()
+        Profile.Allocs.start(; sample_rate = ALLOCATION_RATE)
+        start_time(own)
+    catch problem
+        Profile.Allocs.stop()
+        Profile.Allocs.clear()
+        return Returns(suite_profile_failed(problem, catch_backtrace()))
+    end
     function finish()::Vector{String}
         Profile.Allocs.stop()
         try
@@ -131,9 +145,7 @@ function start_suite_profile(own::Sources, directory::AbstractString, name::Abst
             write_folded(joinpath(directory, "$name-allocations.folded"), folded_bytes(allocations, own))
             return [lines; allocation_line(allocations, own, ALLOCATION_RATE); "flamegraphs: $(joinpath(directory, name))-{time,allocations}.folded"]
         catch problem
-            problem isa InterruptException && rethrow()
-            journal_or_drop("warmd: the suite's profile failed: ", Base.invokelatest(sprint, showerror, problem, catch_backtrace()))
-            return ["profile: the report failed; read the daemon log"]
+            return suite_profile_failed(problem, catch_backtrace())
         finally
             Profile.Allocs.clear()
         end
