@@ -56,6 +56,7 @@ tick(stacks::AbstractVector{U.Stack}; weight::Real = 1.0, idle::Integer = 0, fil
     # A return to the first clock's epoch can create a large forward jump too.
     @test U.tick_weights(UInt64[100, 110, 1, 2, 120]) ≈ ones(5)
     thread = first(Threads.threadpooltids(:default))
+    """Encode a sample at `address` with the given cycle `clock`."""
     block(address::Integer, clock::Integer)::Vector{UInt} = UInt[address, thread, 1, clock, 1, 0, 0]
     lookup = Dict(UInt(11) => [frame(:solve, "$TREE/src/solve.jl")], UInt(12) => [frame(:ijl_safepoint_wait_gc, "safepoint.c"; from_c = true)])
     # Two working sweeps of 30 cycles, then four stopped ones of 10.

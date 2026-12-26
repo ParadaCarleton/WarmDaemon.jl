@@ -9,14 +9,14 @@ end
 """The project's functions on one stack, innermost first, each once."""
 const Stack = Vector{FunctionKey}
 
-"""One default thread at one tick: its state, the source file of its work, and its project functions. An idle thread has none."""
+"""State, work file, and project stack of a default thread. An idle thread has no stack."""
 struct ThreadSample
     state::Symbol
     file::Union{Nothing, String}
     stack::Union{Nothing, Stack}
 end
 
-"""One sweep of the sampler over all threads, with the time that it stands for (`tick_weights`)."""
+"""Default-thread samples from one sweep, with its time weight from `tick_weights`."""
 struct ThreadTick{Weight <: Real}
     weight::Weight
     samples::Vector{ThreadSample}
@@ -61,7 +61,10 @@ end
 """Weights of the stacks on which the first function was outside the second."""
 const Calls{Weight} = Dict{Tuple{FunctionKey, FunctionKey}, Weight}
 
-"""The samples in which each function was on a stack, and which function was outside which. `samples` pairs a sample's number with a stack."""
+"""
+Map each function to the stacks that contain it.
+Sum the weights for each pair of outer and inner functions.
+"""
 function incidence(samples::Samples, weights::AbstractVector{Weight})::Tuple{Dict{FunctionKey, BitSet}, Calls{Weight}} where {Samples, Weight <: Real}
     sets, calls = Dict{FunctionKey, BitSet}(), Calls{Weight}()
     for (number, stack) in samples
@@ -120,7 +123,10 @@ function label(group::Group)::String
     return "$(join(names, " > ")) ($(last(named).file))"
 end
 
-"""The lines that give the mean threads inside each function, and in the functions' own code: the innermost function of each stack."""
+"""
+Report the mean thread count inside each function.
+Credit each stack to its innermost function for the own-code line.
+"""
 function function_lines(ticks::AbstractVector{<:ThreadTick})::Vector{String}
     samples = [(; tick.weight, stack = sample.stack::Stack) for tick in ticks for sample in tick.samples
                if !iszero(tick.weight) && is_busy(sample) && !isempty(sample.stack)]

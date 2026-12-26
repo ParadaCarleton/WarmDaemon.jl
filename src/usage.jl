@@ -214,9 +214,10 @@ function each_profile_sample(visit::Visit, data::AbstractVector{<:Unsigned}, loo
 end
 
 """
-The time that each tick stands for, from the `clocks` at which the ticks began: half of the gap on each side.
-The mean is 1, so weighted counts stay counts of ticks. A tick lasts as long as its stacks take to unwind: equal weights
-gave the collector 41% of a fit's thread time where Julia's own counter gave 23%, since a stopped thread unwinds faster.
+Use half of each neighboring clock gap as the sweep's time weight.
+Normalize the weights to a mean of one.
+Use equal weights if the clock runs backward or all gaps are zero.
+A sweep can take longer when working threads have deeper stacks.
 """
 function tick_weights(clocks::AbstractVector{Clock})::Vector{typeof(float(zero(Clock)))} where {Clock <: Unsigned}
     zero_weight = float(zero(Clock))
@@ -234,7 +235,8 @@ function tick_weights(clocks::AbstractVector{Clock})::Vector{typeof(float(zero(C
 end
 
 """
-The ticks of the sampler. `data` and `lookup` come from `Profile.retrieve`. A tick ends when a thread comes a second time.
+Collect weighted sweeps from `data` and `lookup` returned by `Profile.retrieve`.
+Keep the samples from default threads.
 """
 function thread_ticks(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, own::Sources)::Vector{<:ThreadTick}
     pool = Threads.threadpooltids(:default)
@@ -337,8 +339,10 @@ function counters()::NamedTuple
 end
 
 """
-Start the sampler with `delay` seconds between samples. Return a function that stops it, restores the profiler settings and returns the report's thread lines.
+Start the sampler with `delay` seconds between samples.
+Return a function that stops the sampler and restores its settings.
 That function passes the raw samples and weighted ticks to its argument.
+Return the report's thread lines from that function.
 A script that reached the profiler anyway keeps its own samples, and the lines say so.
 """
 function start_samples(own::Sources, delay::Real)::Function
