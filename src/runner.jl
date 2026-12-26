@@ -624,11 +624,22 @@ function chosen_items()::Union{Nothing, Skips.Selection}
         println("WARMD-SKIPS none: this box has no map for this Julia build and project environment on its platform")
         return nothing
     end
-    rules = last.(chosen.reasons)
-    counts = sort!([count(==(rule), rules) => rule for rule in unique(rules)]; by = first, rev = true)
-    foreach(((items, rule),) -> println("WARMD-SKIPS keeps $items: $rule"), first(counts, 8))
-    length(counts) > 8 && println("WARMD-SKIPS keeps more by $(length(counts) - 8) other rules")
+    print_selection_rules(chosen)
     return chosen
+end
+
+"""Print the most frequent reasons for keeping items."""
+function print_selection_rules(chosen::Skips.Selection)::Nothing
+    counts = Dict{String, Int}()
+    for (_, rule) in chosen.reasons
+        counts[rule] = get(counts, rule, 0) + 1
+    end
+    rules = sort!(collect(keys(counts)); by = rule -> (-counts[rule], rule))
+    for rule in Iterators.take(rules, 8)
+        println("WARMD-SKIPS keeps $(counts[rule]): $rule")
+    end
+    length(rules) > 8 && println("WARMD-SKIPS keeps more by $(length(rules) - 8) other rules")
+    return nothing
 end
 
 """Skip only covered items with no selection reason."""

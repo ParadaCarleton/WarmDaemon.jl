@@ -857,6 +857,12 @@ end
     @test W.skippable_items(chosen) == Set(["untouched"])
 end
 
+@testset "selection tallies repeated reasons" begin
+    chosen = W.Skips.Selection(["first" => "changed", "second" => "edited", "third" => "changed"], Set{String}())
+    _, printed = captured(() -> W.print_selection_rules(chosen))
+    @test split(chomp(printed), '\n') == ["WARMD-SKIPS keeps 2: changed", "WARMD-SKIPS keeps 1: edited"]
+end
+
 @testset "ordinary suites do not collect map outcomes" begin
     outcome, _ = run_items("@testitem \"no map outcomes\" begin\n    @test true\nend\n")
     @test outcome.passed && isnothing(outcome.outcomes)
