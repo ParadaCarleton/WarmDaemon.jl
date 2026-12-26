@@ -3082,6 +3082,24 @@ end
         assert not (repo / "map/map.toml").exists()
 
 
+@JULIA_TESTS
+def test_a_live_suite_cannot_certify_items_after_a_world_age_failure(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    tests = '''
+@testitem "changes the world" begin
+    eval(:(defined_late() = 1))
+    @test Toy.answer() == 1
+end
+'''
+    files = {name: text for name, text in LIVE_FILES.items() if name.endswith("Project.toml")}
+    files |= {"Toy/src/Toy.jl": "module Toy\nanswer() = 1\nend\n", "Toy/test/world_tests.jl": tests}
+    with own_daemon(repo, files, LIVE_CONFIG + 'skip_sources = ["src"]\n') as state:
+        done = live_client((state, repo), "test", "--write-map", "map")
+        assert done.returncode == 1, done.stdout + done.stderr
+        assert "WARMD-WORLD FAILED" in done.stdout and "WARMD-SKIPS no map written" in done.stdout
+        assert not (repo / "map/map.toml").exists()
+
+
 DEP_UUID = "0c9d6a1e-8b2f-4f57-9f6e-5a4b3c2d1e0f"
 
 

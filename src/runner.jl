@@ -559,7 +559,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     end
     foreach(line -> println("WARMD-USE ", line), profile_lines)
     println("WARMD-MEM daemon peak RSS $(round(Sys.maxrss() / 2^30; digits = 1)) GiB")
-    return (; passed, cpu_use, warm, progress.outcomes)
+    return (; passed, cpu_use, warm, outcomes = world_held ? progress.outcomes : nothing)
 end
 
 """Return sorted, absolute test and setup candidate paths under `suite.dir`."""
@@ -705,7 +705,11 @@ function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::M
         commit = Skips.snapshot!(SKIP_STORE[], suite.skip_paths)
         world = Base.get_world_counter()
         finished = run_once(AllItems)
-        record_map(map_folder, suite.skip_paths, finished, previous, commit, world)
+        if isnothing(finished.outcomes)
+            println("WARMD-SKIPS no map written: a shared item moved the world age")
+        else
+            record_map(map_folder, suite.skip_paths, finished, previous, commit, world)
+        end
         return finished.passed ? 0 : 1
     end
     return run_with_cpu_floor(run_once, isempty(request.names) && isnothing(chosen) ? suite.cpu_use_floor : nothing)
