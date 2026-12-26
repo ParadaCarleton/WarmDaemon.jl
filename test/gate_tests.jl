@@ -584,7 +584,8 @@ end
         mkpath(joinpath(package, "src"))
         mkpath(joinpath(package, ".pkg"))
         write(joinpath(package, "Project.toml"), "name = \"Selecting\"\nuuid = \"0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a11\"\nversion = \"0.1.0\"\n")
-        write(joinpath(package, "src", "Selecting.jl"), "module Selecting end\n")
+        compiled = joinpath(directory, "compiled")
+        write(joinpath(package, "src", "Selecting.jl"), "module Selecting\nwrite($(repr(compiled)), \"compiled\")\nend\n")
         write(joinpath(package, "Artifacts.toml"), "")
         seen = joinpath(directory, "seen")
         write(joinpath(package, ".pkg", "select_artifacts.jl"), "println(open($(repr(seen)); append = true), unsafe_string(Base.JLOptions().image_file))\n")
@@ -594,12 +595,14 @@ end
         function images(flags::Cmd, code::AbstractString)::Vector{String}
             rm(seen; force = true)
             load_path = join(["@", dirname(@__DIR__), "@stdlib"], Sys.iswindows() ? ';' : ':')
-            run(addenv(`$(joinpath(Sys.BINDIR, Base.julia_exename())) $flags --startup-file=no --project=$project -e $code`, "JULIA_LOAD_PATH" => load_path))
+            run(addenv(`$(joinpath(Sys.BINDIR, Base.julia_exename())) $flags --startup-file=no --project=$project -e $code`,
+                       "JULIA_LOAD_PATH" => load_path, "JULIA_PKG_PRECOMPILE_AUTO" => "0"))
             return basename.(readlines(seen))
         end
         images(``, "using Pkg; Pkg.resolve(io = devnull)")
         @test basename(image) in images(`--sysimage=$image`, "using Pkg; Pkg.instantiate(io = devnull)")
         installed = images(`--sysimage=$image`, "using WarmDaemon; WarmDaemon.install_environment!(devnull)")
         @test !isempty(installed) && basename(image) ∉ installed
+        @test !isfile(compiled)
     end
 end
