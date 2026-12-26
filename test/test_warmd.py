@@ -2269,7 +2269,53 @@ def test_install_reports_unexpected_errors_reading_a_holder(tmp_path: Path, monk
 
 
 # The restart loop that install.sh starts on a box without systemd, with a 1 s pause.
-RESTART_LOOP = ["sh", "-c", f'while :; do WARMD_SUPERVISED=1 "{CLIENT}" daemon toy; sleep 1; done']
+# `cat` ends when the last write end of its stdin closes: at the end of the test process, a SIGKILL included.
+GUARDED_LOOP = """exec 3<&0 < /dev/null
+{ cat <&3 > /dev/null; kill -KILL 0; } &
+exec 3<&-
+while :; do %s; sleep 1; done"""
+
+
+@contextmanager
+def restart_loop(state: Path, env: dict[str, str], command: str = f'WARMD_SUPERVISED=1 "{CLIENT}" daemon toy') -> Iterator[int]:
+    """Repeat `command` in a process group of its own, with its output in `state`/loop.log; yield the group's id. The group
+    ends with the block, or with this process when a cut-off run never leaves the block."""
+    with open(state / "loop.log", "w") as log:
+        loop = subprocess.Popen(["sh", "-c", GUARDED_LOOP % command], env=env, stdout=log, stderr=subprocess.STDOUT,
+                                stdin=subprocess.PIPE, start_new_session=True)
+    try:
+        yield loop.pid
+    finally:
+        with suppress(ProcessLookupError):
+            os.killpg(loop.pid, signal.SIGKILL)
+        loop.wait()
+        loop.stdin.close()
+
+
+def test_a_cut_off_test_run_leaves_no_daemon(tmp_path: Path) -> None:
+    """Regression: test runs that a time limit killed left eight daemons, which held 6 GB and slowed the box for two hours."""
+    script = f"""import os, sys, time
+sys.path.insert(0, {str(Path(__file__).parent)!r})
+from pathlib import Path
+import test_warmd
+with test_warmd.restart_loop(Path({str(tmp_path)!r}), dict(os.environ), "sleep 600") as group:
+    print(group, flush=True)
+    time.sleep(600)
+"""
+    run = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, text=True)
+    group = int(run.stdout.readline())
+    os.killpg(group, 0)
+    run.kill()
+    run.wait()
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(group, 0)
+        except ProcessLookupError:
+            return
+        time.sleep(0.05)
+    os.killpg(group, signal.SIGKILL)
+    raise AssertionError("the restart loop outlived its test run")
 JULIA_TESTS = pytest.mark.skipif(os.environ.get("WARMD_JULIA_TESTS") != "1", reason="starts Julia daemons; set WARMD_JULIA_TESTS=1 inside a boxrun job")
 def julia_version() -> tuple[int, int]:
     """The (major, minor) of the `julia` that a live daemon starts."""
@@ -2329,17 +2375,12 @@ def live() -> Iterator[tuple[Path, Path]]:
         (repo / "warmd.toml").write_text(LIVE_CONFIG)
         (repo / ".boxrun-files").write_text("".join(f"{name}\n" for name in ("warmd.toml", *LIVE_FILES)))
         env = {**os.environ, "WARMD_STATE": str(state), "WARMD_THREADS": "2"}
-        with open(state / "loop.log", "w") as log:
-            loop = subprocess.Popen(RESTART_LOOP, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        try:
+        with restart_loop(state, env):
             # The first run loads the tree and prints the load, so each test meets a loaded daemon on any pytest-xdist worker.
             loaded = live_client((state, repo), "run", "args.jl")
             assert loaded.returncode == 0, loaded.stdout + loaded.stderr
             yield state, repo
-        finally:
-            os.killpg(loop.pid, signal.SIGKILL)
-            loop.wait()
-            print((state / "loop.log").read_text()[-4000:])
+        print((state / "loop.log").read_text()[-4000:])
 
 
 def daemon_pid(state: Path) -> int:
@@ -2369,13 +2410,8 @@ def own_daemon(repo: Path, files: dict[str, str], config: str, daemon_env: dict[
                 (root / name).write_text(text)
         (repo / ".boxrun-files").write_text("".join(f"{name}\n" for name in ("warmd.toml", *files)))
         env = {**os.environ, **(daemon_env or {}), "WARMD_STATE": str(state), "WARMD_THREADS": "2"}
-        with open(state / "loop.log", "w") as log:
-            loop = subprocess.Popen(RESTART_LOOP, env=env, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
-        try:
+        with restart_loop(state, env):
             yield state
-        finally:
-            os.killpg(loop.pid, signal.SIGKILL)
-            loop.wait()
 
 
 @JULIA_TESTS
@@ -3040,7 +3076,7 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
              '@testitem "broken" begin\n    @test Toy.broken(1) == 2\nend\n')
     other_test = "Toy/experiments/a_tests.jl"
     files = {name: text for name, text in LIVE_FILES.items() if name.endswith("Project.toml")}
-    files |= {"Toy/src/Toy.jl": source, test_file: tests, other_test: '@testitem "twice" begin\n    @test false\nend\n'}
+    files |= {"Toy/src/Toy.jl": source, test_file: tests, other_test: '@testitem "outside" begin\n    @test false\nend\n'}
     with own_daemon(repo, files, LIVE_CONFIG + 'skip_sources = ["src"]\n') as state:
         def ran(*args: str, **env: str) -> tuple[set[str], subprocess.CompletedProcess[str]]:
             done = live_client((state, repo), "test", *args, **env)
@@ -3051,9 +3087,9 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
         assert names == everything and "WARMD-SKIPS none: this box has no map" in without_map.stdout, without_map.stdout + without_map.stderr
         names, mapped = ran("--write-map", "out/map", TOY_CHANGE_CWD="1")
         assert names == everything and mapped.returncode == 1 and "wrote the map of 2 passed items" in mapped.stdout, mapped.stdout + mapped.stderr
-        (repo / "build.jl").write_text("println(Base.GIT_VERSION_INFO.commit_short)\n")
+        (repo / "build.jl").write_text("println(\"BUILD \", Base.GIT_VERSION_INFO.commit_short)\n")
         build = live_client((state, repo), "run", "build.jl")
-        installed = state / "toy/skips" / build.stdout.split()[0]
+        installed = state / "toy/skips" / build.stdout.split("BUILD ")[1].split()[0]
         shutil.copytree(repo / "out/map", installed)
         # A different box has no reference or object from the producer's private Git repository.
         shutil.rmtree(state / "toy/tree.git")
@@ -3062,7 +3098,7 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
         names, unchanged = ran(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="init.defaultBranch", GIT_CONFIG_VALUE_0="map")
         assert names == {"broken"} and unchanged.returncode == 1 and "2 of 3 items skipped" in unchanged.stdout, unchanged.stdout + unchanged.stderr
         names, extra = ran(other_test)
-        assert names == {"twice"} and extra.returncode == 1, extra.stdout + extra.stderr
+        assert names == {"outside"} and extra.returncode == 1 and "WARMD-SKIPS" not in extra.stdout, extra.stdout + extra.stderr
         (repo / "Toy/src/Toy.jl").write_text(source.replace("2x", "x + x"))
         names, edited = ran()
         # A failed item has no coverage in the map, so each change of Julia code selects it.
@@ -3138,12 +3174,12 @@ end
 '''
     files = {name: text for name, text in LIVE_FILES.items() if name.endswith("Project.toml")}
     files |= {"Toy/src/Toy.jl": "module Toy\nend\n", "Toy/test/fixture_tests.jl": tests, fixture: "good",
-              "build.jl": "println(Base.GIT_VERSION_INFO.commit_short)\n"}
+              "build.jl": "println(\"BUILD \", Base.GIT_VERSION_INFO.commit_short)\n"}
     config = LIVE_CONFIG.replace("cpu_use_floor = 0.0", "cpu_use_floor = 0.01") + 'skip_sources = ["src"]\n'
     with own_daemon(repo, files, config) as state:
         build = live_client((state, repo), "run", "build.jl")
         assert build.returncode == 0, build.stdout + build.stderr
-        installed = state / "toy/skips" / build.stdout.split()[0]
+        installed = state / "toy/skips" / build.stdout.split("BUILD ")[1].split()[0]
         mapped = live_client((state, repo), "test", "--write-map", str(installed))
         assert mapped.returncode == 0, mapped.stdout + mapped.stderr
         unchanged = live_client((state, repo), "test")

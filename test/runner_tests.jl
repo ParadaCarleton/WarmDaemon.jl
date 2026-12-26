@@ -995,22 +995,31 @@ end
     @test isnothing(W.Skips.select(other_runner))
 end
 
-@testset "coverage maps match Julia's effective preferences" begin
+@testset "coverage maps match every preferences file that Julia reads" begin
     state = mktempdir()
     tree = mkpath(joinpath(state, "tree"))
-    preload = mkpath(joinpath(state, "preload"))
-    write(joinpath(preload, "Project.toml"), "[deps]\n")
+    root = mkpath(joinpath(state, "workspace"))
+    stale, member = mkpath(joinpath(state, "stale")), mkpath(joinpath(root, "member"))
+    write(joinpath(root, "Project.toml"), "[workspace]\nprojects = [\"member\"]\n")
+    write(joinpath(member, "Project.toml"), "[deps]\n")
+    write(joinpath(stale, "Project.toml"), "[deps]\n")
+    # Julia reads this entry for no package. In a merged lookup by name it hides the workspace's entry.
+    write(joinpath(stale, "LocalPreferences.toml"), "[Fixture]\nbackend = \"stale\"\n")
     listing = joinpath(state, "tree.files")
     write(listing, "")
     store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "tree.index"), "runner")
     paths = W.Skips.Paths("test", String[], "warmd.toml", ".")
-    push!(LOAD_PATH, preload)
+    append!(LOAD_PATH, [stale, member])
     try
-        before = W.Skips.snapshot!(store, paths)
-        write(joinpath(preload, "LocalPreferences.toml"), "[WarmDaemonMapFixture]\nbackend = \"other\"\n")
-        @test W.Skips.snapshot!(store, paths) != before
+        commits = [W.Skips.snapshot!(store, paths)]
+        for (folder, name) in ((member, "LocalPreferences.toml"), (root, "LocalPreferences.toml"), (root, "JuliaLocalPreferences.toml"))
+            write(joinpath(folder, name), "[Fixture]\nbackend = \"other\"\n")
+            push!(commits, W.Skips.snapshot!(store, paths))
+        end
+        @test allunique(commits)
+        @test W.Skips.snapshot!(store, paths) == last(commits)
     finally
-        pop!(LOAD_PATH)
+        resize!(LOAD_PATH, length(LOAD_PATH) - 2)
     end
 end
 

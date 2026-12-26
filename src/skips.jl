@@ -7,7 +7,6 @@ A private Git repository beside the map holds the map's tree, since a job direct
 module Skips
 
 using Fallout: Fallout
-using TOML: TOML
 
 public Store, Paths, select, snapshot!, write_map
 
@@ -53,21 +52,30 @@ bundle_path(folder::AbstractString, commit::AbstractString)::String = joinpath(f
 map_folder(store::Store)::String = joinpath(store.folder, Base.GIT_VERSION_INFO.commit_short)
 
 """
+The files that decide what Julia loads and which preferences packages read: each project on the load path and above it in
+its workspace, with its manifest and the local preferences beside it.
+"""
+function environment_inputs()::Vector{String}
+    inputs = String[]
+    for environment in Base.load_path()
+        project = isfile(environment) ? environment : nothing
+        while !isnothing(project)
+            manifest = Base.project_file_manifest_path(project)
+            append!(inputs, filter(isfile, [project; something(manifest, String[]); joinpath.(dirname(project), collect(Base.preferences_names))]))
+            project = Base.base_project(project)
+        end
+    end
+    return unique!(inputs)
+end
+
+"""
 Identify the platform, installed runner and project environment of the compiled bodies.
 The map covers calls across thread counts.
 """
 function map_environment(store::Store, sources::AbstractVector{<:AbstractString}, project::AbstractString)::String
-    preferences = sprint(io -> TOML.print(io, Base.get_preferences(); sorted = true))
-    preference_hash = chomp(git(store, "hash-object", "--stdin"; input = preferences))
-    loaded_projects = String[]
-    for project_file in Base.load_path()
-        isfile(project_file) || continue
-        push!(loaded_projects, project_file)
-        manifest = Base.project_file_manifest_path(project_file)
-        isnothing(manifest) || push!(loaded_projects, manifest)
-    end
-    loaded_hashes = isempty(loaded_projects) ? "" : replace(chomp(git(store, "hash-object", "--no-filters", "--", loaded_projects...)), '\n' => ' ')
-    return join((Sys.MACHINE, store.code_hash, Fallout.environment_digest(store.tree, sources, project), preference_hash, loaded_hashes), ' ')
+    inputs = environment_inputs()
+    hashes = isempty(inputs) ? "" : replace(chomp(git(store, "hash-object", "--no-filters", "--", inputs...)), '\n' => ' ')
+    return join((Sys.MACHINE, store.code_hash, Fallout.environment_digest(store.tree, sources, project), hashes), ' ')
 end
 
 """Keep the Git repository beside the lane's index."""
