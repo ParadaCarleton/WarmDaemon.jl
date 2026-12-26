@@ -10,9 +10,13 @@ from pathlib import Path
 from typing import IO
 
 
-def freed(lock: IO[str]) -> bool:
-    """Try to acquire the lock for ten seconds."""
-    for _ in range(100):
+# Seconds that an old daemon gets to exit. launchd sends SIGKILL 20 s after its SIGTERM, and freeing a large heap takes seconds more.
+EXIT_SECONDS = {"Linux": 10, "Darwin": 60}
+
+
+def freed(lock: IO[str], seconds: int) -> bool:
+    """Try to acquire the lock for `seconds`."""
+    for _ in range(10 * seconds):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return True
@@ -73,14 +77,14 @@ def wait_lock(path: Path, system: str) -> int:
     recover = system == "Linux" and path.name == "daemon.lock"
     path = path.expanduser().resolve()
     with path.open("a") as lock:
-        if freed(lock):
+        if freed(lock, EXIT_SECONDS[system]):
             return 0
         if not recover:
             return 1
         for process in Path("/proc").iterdir():
             if process.name.isdecimal():
                 kill_holder(process, path)
-        return int(not freed(lock))
+        return int(not freed(lock, EXIT_SECONDS[system]))
 
 
 if __name__ == "__main__":

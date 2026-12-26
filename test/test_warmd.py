@@ -2178,7 +2178,7 @@ def test_install_kills_a_daemon_that_hangs_in_its_shutdown(tmp_path: Path, syste
 def test_install_leaves_lock_recovery_to_the_supervisor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                        system: str, lock_name: str) -> None:
     """Only a daemon lock on Linux can trigger forced recovery."""
-    def timed_out(lock: object) -> bool:
+    def timed_out(lock: object, seconds: int) -> bool:
         return False
 
     def unexpected_recovery(process: Path, path: Path) -> None:
@@ -2187,6 +2187,24 @@ def test_install_leaves_lock_recovery_to_the_supervisor(tmp_path: Path, monkeypa
     monkeypatch.setattr(wait_lock, "freed", timed_out)
     monkeypatch.setattr(wait_lock, "kill_holder", unexpected_recovery)
     assert wait_lock.wait_lock(tmp_path / lock_name, system) == 1
+
+
+def test_a_mac_daemon_may_exit_after_launchd_kills_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """launchd sends SIGKILL after 20 s, so install still waits for the lock at 30 s."""
+    lock = tmp_path / "daemon.lock"
+    with lock.open("w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        waited = 0.0
+
+        def pass_time(seconds: float) -> None:
+            nonlocal waited
+            waited += seconds
+            if waited >= 30:
+                fcntl.flock(held, fcntl.LOCK_UN)
+
+        monkeypatch.setattr(wait_lock.time, "sleep", pass_time)
+        assert wait_lock.wait_lock(lock, "Darwin") == 0
+        assert 30 <= waited < 31
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="recovery runs on Linux only")
