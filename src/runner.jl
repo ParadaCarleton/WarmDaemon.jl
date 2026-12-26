@@ -399,6 +399,13 @@ function run_shared_item!(progress::Progress, each::Prepared, stopping::Threads.
     return timing
 end
 
+"""Start a task for a runnable item. Record skipped items and preparation failures on the worker."""
+function start_shared_item!(progress::Progress, each::Prepared, stopping::Threads.Atomic{Bool},
+                            left::Threads.Atomic{Int}, ended::Ref{SharedEnd})::Union{Task, Nothing, ItemTiming}
+    isnothing(each.body) && return run_shared_item!(progress, each, stopping, left, ended)
+    return Threads.@spawn run_shared_item!(progress, each, stopping, left, ended)
+end
+
 """
 Start one worker per available thread and take shared items in priority order.
 Use one worker for a nonempty GPU lane, then let it take shared CPU items.
@@ -429,8 +436,8 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
         while !stopping[]
             index = Threads.atomic_add!(next_shared, 1)
             (index > last_shared || stopping[]) && break
-            item_task = Threads.@spawn run_shared_item!(progress, shared[index], stopping, left, ended)
-            timing = fetch(item_task)::Union{Nothing, ItemTiming}
+            started = start_shared_item!(progress, shared[index], stopping, left, ended)
+            timing = started isa Task ? fetch(started)::Union{Nothing, ItemTiming} : started
             isnothing(timing) && break
             seconds += timing.stopped - timing.started
         end

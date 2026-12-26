@@ -873,6 +873,18 @@ end
     end
 end
 
+@testset "items without a body are recorded without starting a task" begin
+    item = W.Item("no body", "skipped_tests.jl", Symbol[], Symbol[], true, :(begin nothing end))
+    prepared = convert(W.Prepared, (; item, testset = Test.DefaultTestSet(item.name), body = nothing, skipped = true))
+    progress = W.Progress(Test.DefaultTestSet("suite"), Ref(0), 1, Ref(0.0), ReentrantLock())
+    ended = Ref((; wall = 0.0, cpu = 0.0, compile_ns = UInt64(0)))
+    left = Threads.Atomic{Int}(1)
+    timing = W.start_shared_item!(progress, prepared, Threads.Atomic{Bool}(false), left, ended)
+    @test timing isa W.ItemTiming
+    @test progress.finished[] == 1 && progress.seconds[] == 0
+    @test ended[].wall > 0 && iszero(left[])
+end
+
 @testset "a CPU item that calls @async pins no later item to its thread" begin
     # Regression: workers ran items in their own tasks, so pinned workers piled up on some threads and left others idle.
     items = join("""
