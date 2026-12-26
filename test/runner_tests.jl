@@ -399,6 +399,21 @@ end
     @test events[(end - 1):end] == ["alone on the CPU", "alone on the GPU"]
 end
 
+@testset "invalid GPU worker counts fail before scheduling" begin
+    tree = mktempdir()
+    write(joinpath(tree, "Project.toml"), "name = \"Test\"\n")
+    config = joinpath(tree, "warmd.toml")
+    settings = "package = \".\"\n[test]\nmode = \"testitems\"\ndir = \"test\"\n"
+    for invalid in (0, -1, false, true, 2.0)
+        write(config, settings * "gpu_workers = $invalid\n")
+        @test_throws ArgumentError W.read_settings(tree)
+    end
+    for invalid in (0, -1, false, true)
+        @test_throws ArgumentError W.run_suite(String[]; setup_files = String[], gpu_packages = String[],
+                                               selection = W.GpuItems, start_profile = W.no_profile, gpu_workers = invalid)
+    end
+end
+
 @testset "`gpu_workers` items of the GPU lane run at once" begin
     # Three items on two workers: the first two meet, and the third runs after one of them ends.
     item(name::String) = "@testitem \"$name\" setup = [Together] begin\n    using LinearAlgebra: LinearAlgebra\n    @test Together.enter() <= 2\nend\n"

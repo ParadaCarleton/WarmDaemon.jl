@@ -23,6 +23,13 @@ struct Settings
     suite::Union{ItemSuite, ScriptSuite}
 end
 
+"""Require a positive integer count of GPU workers."""
+function check_gpu_workers(workers::Any)::Nothing
+    workers isa Integer && !(workers isa Bool) && workers >= 1 ||
+        throw(ArgumentError("test.gpu_workers must be a positive integer"))
+    return nothing
+end
+
 """Settings of the tree at `tree`. The `warmd` client checks every key and type before a daemon starts."""
 function read_settings(tree::AbstractString)::Settings
     table = TOML.parsefile(joinpath(tree, "warmd.toml"))
@@ -30,9 +37,11 @@ function read_settings(tree::AbstractString)::Settings
     test = table["test"]::Dict{String, Any}
     suite = if test["mode"] == "testitems"
         floor = get(test, "cpu_use_floor", nothing)
+        gpu_workers = get(test, "gpu_workers", 1)
+        check_gpu_workers(gpu_workers)
         ItemSuite(joinpath(package, test["dir"]), get(test, "test_suffixes", ["_test.jl", "_tests.jl"]),
                   get(test, "setup_suffixes", ["_testsetup.jl", "_testsetups.jl"]), isnothing(floor) ? nothing : Float64(floor),
-                  get(test, "gpu_workers", 1))
+                  gpu_workers)
     else
         test["mode"] == "script" || error("warmd.toml: test mode $(repr(test["mode"])) is neither \"testitems\" nor \"script\"")
         ScriptSuite(joinpath(package, test["entry"]))

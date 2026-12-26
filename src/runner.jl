@@ -466,6 +466,7 @@ Mark a measured run cold when compile time exceeds both `COLD_COMPILE_SECONDS` a
 function run_suite(files::AbstractVector{<:AbstractString}; setup_files::AbstractVector{<:AbstractString},
                    gpu_packages::AbstractVector{<:AbstractString}, selection::ItemSelection, start_profile::StartProfile,
                    gpu_workers::Integer = 1)::NamedTuple where {StartProfile}
+    check_gpu_workers(gpu_workers)
     # Measure from discovery on: the serial build counts against the CPU-use gate.
     Base.cumulative_compile_timing(true)
     compile_start, wall_start, cpu_start = Base.cumulative_compile_time_ns()[1], time(), process_cpu_seconds()
