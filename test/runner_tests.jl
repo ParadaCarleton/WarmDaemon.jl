@@ -399,6 +399,39 @@ end
     @test events[(end - 1):end] == ["alone on the CPU", "alone on the GPU"]
 end
 
+@testset "in a job without a GPU, items that load a GPU package run beside each other" begin
+    path = joinpath(TREE, "no_device_tests.jl")
+    marks = joinpath.(TREE, ["no_device_1", "no_device_2"])
+    write(path, join("""
+    @testitem "loads a GPU package $n" begin
+        using LinearAlgebra: LinearAlgebra
+        write($(repr(marks[n])), "")
+        met = timedwait(() -> isfile($(repr(marks[3 - n]))), 2; pollint = 0.01) === :ok
+        met && write($(repr(marks[n] * "_met")), "")
+        @test true
+    end
+    """ for n in 1:2))
+    """Run both items as a job with these variables; return the outcome, the output and whether each item met the other."""
+    function run_as_job(selection::W.ItemSelection, job::Union{Nothing, String}, gpus::Union{Nothing, String})::Tuple{NamedTuple, String, Bool}
+        foreach(mark -> rm(mark; force = true), [marks; marks .* "_met"])
+        outcome, printed = withenv("HQ_JOB_ID" => job, "HQ_RESOURCE_REQUEST_gpus" => gpus) do
+            captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages = ["LinearAlgebra"], selection, start_profile = W.no_profile))
+        end
+        return outcome, printed, all(isfile, marks .* "_met")
+    end
+    for selection in (W.AllItems, W.CpuItems)
+        outcome, printed, together = run_as_job(selection, "1", nothing)
+        @test outcome.passed && !isnothing(outcome.cpu_use) && together
+        @test occursin("0 on the GPU", printed)
+    end
+    for (selection, job, gpus) in ((W.AllItems, "1", "1"), (W.AllItems, nothing, nothing), (W.GpuItems, "1", nothing))
+        outcome, printed, together = run_as_job(selection, job, gpus)
+        @test outcome.passed && !together
+        @test occursin("2 on the GPU", printed)
+    end
+    foreach(file -> rm(file; force = true), [path; marks; marks .* "_met"])
+end
+
 @testset "the GPU worker claims shared work after its lane ends" begin
     cpu_workers = Threads.nthreads() - 1
     setup = """

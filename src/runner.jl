@@ -439,6 +439,9 @@ end
 """A suite's `start_profile` that profiles nothing."""
 no_profile()::Returns = Returns(())
 
+"""Whether this run is a HyperQueue job that reserved no GPU. Its items leave the devices alone, whatever packages they load."""
+job_without_gpu()::Bool = haskey(ENV, "HQ_JOB_ID") && !haskey(ENV, "HQ_RESOURCE_REQUEST_gpus")
+
 """Select all test items, only CPU items, or only GPU items."""
 @enum ItemSelection AllItems CpuItems GpuItems
 
@@ -446,6 +449,7 @@ no_profile()::Returns = Returns(())
 Build all items in `files` before they run to hold the world age steady during concurrent execution.
 Run shared CPU items in order of longest previous duration first.
 Run shared GPU items in a serial lane on one thread.
+In a job without a GPU, treat each item as a CPU item, except when `selection` asks for the GPU items.
 Run alone items in series after the shared items, with CPU items first.
 Use `selection` to run all items, CPU items, or GPU items.
 Fail when all selected items skip and report their skip reasons.
@@ -467,7 +471,8 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     _, setups = discover(union(setup_files, files))
     gpu_names = Set(Symbol.(gpu_packages))
     gpu_required = IdDict(item => needs_gpu(item, setups, gpu_names) for item in found)
-    on_gpu(item::Item)::Bool = gpu_required[item]
+    no_device = selection !== GpuItems && job_without_gpu()
+    on_gpu(item::Item)::Bool = !no_device && gpu_required[item]
     items = selection === AllItems ? found : filter(item -> on_gpu(item) == (selection === GpuItems), found)
     if isempty(items)
         selection === GpuItems || error("every @testitem in $(join(files, ", ")) loads a GPU package, and this run leaves GPU items out")

@@ -58,7 +58,7 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 | `hashed` | Project and Manifest files to check for environment changes |
 | `image_ignores` | Optional packages whose Project and Manifest entries a system image's stamp ignores, as `image_digest` in `bin/warmd` states |
 | `preload` | Optional environments, from `package`, whose packages load at the first run; a load that fails fails that run |
-| `gpu_packages` | Optional packages that load only in GPU items; those items run one at a time beside the CPU items |
+| `gpu_packages` | Optional packages that load only in GPU items; those items run one at a time beside the CPU items. In a HyperQueue job without a GPU they run together with the CPU items |
 | `startup` | Optional Julia code that runs in `Main` after the packages load |
 | `test.mode` | `testitems` (needs `dir`) or `script` (needs `entry`) |
 | `test.dir` | Directory of `@testitem` files, from `package` |
