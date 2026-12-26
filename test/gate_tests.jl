@@ -418,7 +418,7 @@ end
         @test W.apply_edits(tree) === nothing
         @test seen == [2]  # the hook sees the new code
     finally
-        filter!(!==(see_answer), W.CODE_CHANGE_HOOKS)
+        filter!(Base.Fix2(!==, see_answer), W.CODE_CHANGE_HOOKS)
     end
     # Without Mooncake loaded, the core registers no hook.
     @test isempty(W.CODE_CHANGE_HOOKS)

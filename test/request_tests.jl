@@ -284,6 +284,7 @@ end
     # Regression: a rule compiled against a run's method outlived the method.
     seen = String[]
     see_caller() = push!(seen, package.caller(1))
+    previous_hooks = copy(W.CODE_CHANGE_HOOKS)
     push!(W.CODE_CHANGE_HOOKS, see_caller)
     try
         @test Base.invokelatest(W.delete_lent_methods!, script_run) === nothing
@@ -291,8 +292,9 @@ end
         @test Base.invokelatest(W.delete_lent_methods!, W.ScriptRun(Module(:Idle))) === nothing
         @test length(seen) == 1  # a run that gave no method changes no code
     finally
-        filter!(!==(see_caller), W.CODE_CHANGE_HOOKS)
+        filter!(Base.Fix2(!==, see_caller), W.CODE_CHANGE_HOOKS)
     end
+    @test W.CODE_CHANGE_HOOKS == previous_hooks
     @test all(called(name, 1) == "package" for name in (:caller, :evaluated, :patched, :twice, :deleted))
     @test called(:keyword, 1) == 1 && called(:keyword, 1; scale = 2) == 2
     @test_throws MethodError called(:Point, "abc")
