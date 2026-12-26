@@ -52,7 +52,8 @@ end
         checked_stamp = W.file_stamp(source)
         @test isempty(W.syntax_problems(snapshot, edited))
         replace_file(source, "module GateOrder\nanswer() = 3\nend\n")
-        @test W.stamp_and_queue!(snapshot, edited) == 1
+        @test length(edited) == 1
+        W.stamp_and_queue!(snapshot, edited)
         @test W.READ_STAMPS[source] == checked_stamp
         @test length(W.changed_sources(W.source_stamps(tree))) == 1
     end
@@ -71,6 +72,27 @@ end
     end
     @test restart === nothing
     @test Base.invokelatest(late_module.answer) == 3
+end
+
+# Regression: the first suite of a daemon loads package extensions, and the next request dropped every compiled test item.
+@testset "compiled test items outlive a gate that changes no code" begin
+    tree = mktempdir()
+    source, gate_module = load_gate_package(tree, "GateKept")
+    W.record_stamps!(tree)
+    compile_item() = @test first(run_items("@testitem \"kept\" begin\n    @test true\nend\n")).passed
+    compile_item()
+    kept = copy(W.MODULES)
+    @test !isempty(kept)
+    load_gate_package(tree, "GateLoadedLate")
+    @test W.apply_edits(tree) === nothing
+    @test W.MODULES == kept
+    replace_file(source, "# a new comment\n" * read(source, String))
+    @test W.apply_edits(tree) === nothing
+    @test W.MODULES == kept
+    replace_file(source, "module GateKept\nanswer() = 2\nend\n")
+    @test W.apply_edits(tree) === nothing
+    @test isempty(W.MODULES)
+    @test Base.invokelatest(gate_module.answer) == 2
 end
 
 @testset "an edit to a struct and a constant applies in the running session" begin

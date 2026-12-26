@@ -39,14 +39,14 @@ function changed_sources(sources::AbstractVector{StampedSource})::Vector{Stamped
 end
 
 """
-Store the snapshot and queue its changed files. Return the number of queued files.
+Store the snapshot and queue its changed files.
 A replacement after the snapshot can queue again at the next gate.
 """
-function stamp_and_queue!(sources::AbstractVector{StampedSource}, changed::AbstractVector{StampedSource})::Int
+function stamp_and_queue!(sources::AbstractVector{StampedSource}, changed::AbstractVector{StampedSource})::Nothing
     empty!(READ_STAMPS)
     foreach(source -> READ_STAMPS[source.full] = source.stamp, sources)
     @lock Revise.revise_lock union!(Revise.revision_queue, ((source.data, source.file) for source in changed))
-    return length(changed)
+    return nothing
 end
 
 """Find the literal file in a call to `include` or `Base.include(@__MODULE__, ...)`."""
@@ -283,7 +283,8 @@ end
 Check changed sources before applying revisions.
 Install a changed environment and apply the edits in `tree`.
 Return the reason to fail the run, or `nothing` on success.
-Discard cached setups after a revision. Send Revise's log records to the journal.
+Discard cached setups and test modules once any code changed: the world age tells. A new comment changes none, and neither
+does the first stamp of a package that the last run loaded. Send Revise's log records to the journal.
 """
 function apply_edits(tree::AbstractString)::Union{Nothing, String}
     Revise.active[] || return "Revise is inactive. Enable it before running warmd."
@@ -293,10 +294,11 @@ function apply_edits(tree::AbstractString)::Union{Nothing, String}
             edited = changed_sources(sources)
             broken = syntax_problems(sources, edited)
             isempty(broken) || return "Syntax errors, so no edit was applied:\n" * join(broken, "\n")
-            changed = stamp_and_queue!(sources, edited) > 0
-            changed |= follow_environment!(tree)
+            stamp_and_queue!(sources, edited)
+            world = Base.get_world_counter()
+            changed = follow_environment!(tree)
             problem = revise_pending!()
-            (changed || !isnothing(problem)) && forget_setups!()
+            (changed || !isnothing(problem) || Base.get_world_counter() != world) && forget_setups!()
             isnothing(problem) || return problem
             deferred = @lock Revise.revise_lock [joinpath(Revise.basedir(data), file)
                 for (data, file) in Revise.revision_queue if haskey(Revise.missing_file_times, (data, file))]
