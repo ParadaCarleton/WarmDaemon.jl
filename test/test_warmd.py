@@ -687,6 +687,28 @@ def test_sync_tree_keeps_resolved_manifests_but_no_old_manifest_in_the_way(tmp_p
     assert not list(outside.iterdir())
 
 
+@pytest.mark.parametrize("changed", ["warmd.toml", "lib/Toy/Project.toml", "lib/Toy/test/JuliaProject.toml"])
+def test_sync_tree_drops_resolved_manifests_when_a_file_they_were_resolved_for_changes(tmp_path: Path, changed: str) -> None:
+    """Regression: a package gained a dependency, and the daemon kept the manifest that lacked it, so the package failed to load."""
+    root, tree = tmp_path / "job", tmp_path / "tree"
+    listed = ["warmd.toml", "lib/Toy/Project.toml", "lib/Toy/test/JuliaProject.toml", "lib/Toy/src/Toy.jl", "docs/Manifest.toml"]
+    for name in listed:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text("old")
+    warmd.sync_tree(tree, "\n".join(listed) + "\n", root)
+    resolved = tree / "lib/Toy/test/Manifest.toml"
+    resolved.write_text("resolved")
+
+    (root / "lib/Toy/src/Toy.jl").write_text("new")
+    warmd.sync_tree(tree, "\n".join(listed) + "\n", root)
+    assert resolved.read_text() == "resolved"
+
+    (root / changed).write_text("new")
+    warmd.sync_tree(tree, "\n".join(listed) + "\n", root)
+    assert not resolved.exists()
+    assert (tree / "docs/Manifest.toml").read_text() == "old", "the sync dropped a manifest that the repository tracks"
+
+
 def test_a_floor_may_be_an_integer(tmp_path: Path) -> None:
     assert warmd.read_config(make_repo(tmp_path, CONFIG + "cpu_use_floor = 1\n")).name == "toy"
 
@@ -1453,8 +1475,7 @@ def test_the_client_syncs_only_the_files_boxrun_copied(state: Path, tmp_path: Pa
 def test_the_client_keeps_the_manifests_the_daemon_resolved_and_deletes_other_unlisted_files(state: Path, tmp_path: Path) -> None:
     """Regression: the sync deleted an untracked manifest that the start resolved, so a OtherPackage test file
     could not load JLArrays."""
-    repo = make_repo(tmp_path)
-    tree = state / "toy" / "tree"
+    repo, tree = make_repo(tmp_path), make_repo(state / "toy" / "tree")
     manifests = ["Toy/test/Manifest.toml", "Toy/JuliaManifest-v1.13.toml", "Manifest-v1.12.toml"]
     for name in [*manifests, "test/old_tests.jl", "Toy/test/Manifest.toml.bak"]:
         (tree / name).parent.mkdir(parents=True, exist_ok=True)

@@ -345,6 +345,8 @@ def take_lock(path: Path, holder: str) -> IO:
 
 # Julia's manifest names: Pkg writes one beside each environment's project file.
 MANIFEST = re.compile(r"(Julia)?Manifest(-v[0-9]+\.[0-9]+)?\.toml")
+# The files that a manifest is resolved for: the dependencies, and the Julia channel in warmd.toml.
+RESOLVED_FOR = frozenset({"Project.toml", "JuliaProject.toml", "warmd.toml"})
 
 
 def job_root() -> Path:
@@ -373,8 +375,11 @@ def script_request(script: str, files: str, root: Path) -> tuple[str, str]:
 
 def sync_tree(tree: Path, files: str, root: Path) -> None:
     """Make the daemon's tree hold exactly `files` from the job directory `root`, and keep the Julia manifests its start resolved: a
-    repository that tracks no manifest loads every package its start did not load through them."""
+    repository that tracks no manifest loads every package its start did not load through them. Remove these manifests when a file they were
+    resolved for changes: Julia then resolves them again, where it would load an outdated one with only a warning."""
     listed = set(files.splitlines())
+    outdated = any(Path(name).name in RESOLVED_FOR and not ((tree / name).is_file() and filecmp.cmp(root / name, tree / name, shallow=False))
+                   for name in listed)
     links = {name for name in listed if (root / name).is_symlink()}
     folders = {parent.as_posix() for name in listed for parent in Path(name).parents}
     for path in list(tree.rglob("*")):  # remove each path that the job lacks or holds as another kind
@@ -383,7 +388,7 @@ def sync_tree(tree: Path, files: str, root: Path) -> None:
         if name in listed:
             fits = link == (name in links) and folder == (not link and (root / name).is_dir())
         else:
-            fits = folder or (name not in folders and not link and MANIFEST.fullmatch(path.name) is not None)
+            fits = folder or (not outdated and name not in folders and not link and MANIFEST.fullmatch(path.name) is not None)
         if not fits:
             shutil.rmtree(path) if folder else path.unlink(missing_ok=True)  # a removed folder took its files along
     for name in listed:
