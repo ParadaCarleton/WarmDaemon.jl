@@ -36,6 +36,30 @@ end
     end
 end
 
+@testset "an extension of an outside package can depend on a revised tree package" begin
+    tree, outside = mktempdir(), mktempdir()
+    _, trigger = load_gate_package(tree, "GateTreeTrigger")
+    _, parent = load_gate_package(outside, "GateOutsideParent")
+    trigger_id, parent_id = Base.PkgId(trigger), Base.PkgId(parent)
+    unloaded = Base.PkgId(Base.UUID(rand(UInt128)), "GateUnloadedTrigger")
+    extension_id = Base.PkgId(Base.UUID(rand(UInt128)), "GateOutsideExtension")
+    pending = Base.ExtensionId(extension_id, parent_id, 3, 1)
+    @lock Base.require_lock begin
+        Base.EXT_PRIMED[extension_id] = [parent_id, trigger_id, unloaded]
+        Base.EXT_DORMITORY[unloaded] = [pending]
+        try
+            W.hold_extensions!(tree)
+            @test pending in W.HELD_EXTENSIONS
+            @test isempty(Base.EXT_DORMITORY[unloaded])
+        finally
+            delete!(Base.EXT_PRIMED, pending.id)
+            delete!(Base.EXT_DORMITORY, unloaded)
+            filter!(!=(pending), W.HELD_EXTENSIONS)
+            filter!(path -> path != tree && path != outside, LOAD_PATH)
+        end
+    end
+end
+
 @testset "a file stamp changes when a sync replaces the file" begin
     path = joinpath(mktempdir(), "file.jl")
     write(path, "answer() = 1\n")

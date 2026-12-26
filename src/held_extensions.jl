@@ -1,5 +1,5 @@
 """
-Extensions of the tree's packages that wait for a trigger, or failed to load, since the daemon applied its first edit.
+Extensions that depend on the tree's packages and wait for a trigger or a retry after an edit.
 Julia compiles an extension in a worker against the package's cache file, which holds the code from before the edits.
 So warmd takes these extensions from Julia and loads them from source, against the package as it is now.
 """
@@ -19,7 +19,8 @@ Keep registered failures in Julia's list for warmd's initializer check.
 function hold_extensions!(tree::AbstractString)::Nothing
     @lock Base.require_lock for waiting in [collect(values(Base.EXT_DORMITORY)); [Base.EXT_DORMITORY_FAILED]]
         union!(HELD_EXTENSIONS, filter(waiting) do extension
-            !Base.root_module_exists(extension.id) && in_tree(extension.parentid, tree)
+            !Base.root_module_exists(extension.id) && any(
+                dependency -> in_tree(dependency, tree), Base.EXT_PRIMED[extension.id])
         end)
         filter!(!in(HELD_EXTENSIONS), waiting)
     end
