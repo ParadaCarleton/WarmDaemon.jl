@@ -376,6 +376,7 @@ end
 const LANE_SETUP = """
 @testsetup module Lane
 const events, guard = String[], ReentrantLock()
+const gpu_tasks = Channel{Task}(2)
 note(event::String)::Nothing = (Base.@lock guard push!(events, event); nothing)
 end
 """
@@ -386,7 +387,7 @@ end
     names = ["lane long", "lane short", "shared", "alone on the CPU", "alone on the GPU"]
     merge!(W.TestOrder.DURATIONS, Dict(zip(names, [9.0, 1.0, 5.0, 3.0, 2.0])))
     lane_item(name::String, body::String) = "@testitem \"$name\" setup = [Lane, Meeting] begin\n    using LinearAlgebra: LinearAlgebra\n" *
-        "    @test getpid() == $(getpid())\n    Lane.note(\"start $name\")\n$(body)    Lane.note(\"end $name\")\nend\n"
+        "    @test getpid() == $(getpid())\n    put!(Lane.gpu_tasks, current_task())\n    Lane.note(\"start $name\")\n$(body)    Lane.note(\"end $name\")\nend\n"
     source = LANE_SETUP * meeting("lane") * lane_item("lane long", "    @test Meeting.meet(2)\n") * lane_item("lane short", "") *
              "@testitem \"shared\" setup = [Lane, Meeting] begin\n    Lane.note(\"start shared\")\n    @test Meeting.meet(2)\n    Lane.note(\"end shared\")\nend\n" *
              "@testitem \"alone on the CPU\" setup = [Lane] tags = [:alone] begin\n    Lane.note(\"alone on the CPU\")\nend\n" *
@@ -399,6 +400,12 @@ end
     # `meet` passed, so the long lane item and the shared item ran at once; the lane ran its items in turn.
     @test filter(contains("lane"), events) == ["start lane long", "end lane long", "start lane short", "end lane short"]
     @test events[(end - 1):end] == ["alone on the CPU", "alone on the GPU"]
+    gpu_tasks = Base.invokelatest(() -> Main.Lane.gpu_tasks)
+    @test isready(gpu_tasks)
+    if isready(gpu_tasks)
+        first_gpu_task = take!(gpu_tasks)
+        @test isready(gpu_tasks) && take!(gpu_tasks) === first_gpu_task
+    end
 end
 
 @testset "in a job without a GPU, items that load a GPU package run beside each other" begin
@@ -412,8 +419,8 @@ end
             setup = """
             @testsetup module ReservationLane
                 const CASE = $(repr(scenario.name))
-                const workers = Channel{Task}(2)
                 const arrivals = Threads.Atomic{Int}(0)
+                const workers = Channel{Task}(2)
             end
             """
             items = join("""
@@ -424,7 +431,6 @@ end
                 if $(scenario.parallel)
                     @test timedwait(() -> ReservationLane.arrivals[] == 2, 30) === :ok
                 end
-                @test true
             end
             """ for index in 1:2)
             isolated = """
@@ -441,12 +447,12 @@ end
                     captured(() -> W.run_tests(W.SETTINGS[].suite, args, Main))
                 end
             end
+            @test code == 0
             workers = Base.invokelatest(() -> Main.ReservationLane.workers)
             ran = Task[]
             while isready(workers)
                 push!(ran, take!(workers))
             end
-            @test code == 0
             @test length(ran) == 2
             @test length(unique(ran)) == (scenario.parallel ? 2 : 1)
             @test occursin(scenario.parallel ? "1 of 3 items alone, 0 on the GPU" : "1 of 3 items alone, 3 on the GPU", printed)
@@ -460,12 +466,12 @@ end
     @testsetup module LaneHandoff
     const waiting = Threads.Atomic{Int}(0)
     const complete = Threads.Atomic{Bool}(false)
-    const gpu_worker = Channel{Task}(1)
+    const lane_ended = Threads.Atomic{Bool}(false)
     end
     @testitem "GPU worker hands off" setup = [LaneHandoff] begin
         using LinearAlgebra: LinearAlgebra
         @test timedwait(() -> LaneHandoff.waiting[] == $cpu_workers, 30) === :ok
-        put!(LaneHandoff.gpu_worker, current_task())
+        LaneHandoff.lane_ended[] = true
     end
     """
     holders = join("""
@@ -476,7 +482,8 @@ end
         """ for index in 1:cpu_workers)
     follower = """
     @testitem "last CPU item uses the GPU worker" setup = [LaneHandoff] begin
-        @test isready(LaneHandoff.gpu_worker) && fetch(LaneHandoff.gpu_worker) === current_task()
+        # Every CPU worker still holds an item, so the lane's worker alone can have claimed this one.
+        @test LaneHandoff.lane_ended[] && !LaneHandoff.complete[]
         LaneHandoff.complete[] = true
     end
     """
@@ -825,6 +832,70 @@ end
     @test_throws TaskFailedException run_items(setup * interrupt * gpu_hold * cpu_hold * pending; gpu_packages = ["LinearAlgebra"])
     @test Base.invokelatest(() -> Main.Interrupted.saw_failure[])
     @test !Base.invokelatest(() -> Main.Interrupted.pending_started[])
+end
+
+@testset "an item queued before stop checks admissions when its task runs" begin
+    ran = Ref(false)
+    item = W.Item("queued item", "queued_tests.jl", Symbol[], Symbol[], false, :(begin nothing end))
+    prepared = convert(W.Prepared, (; item, testset = Test.DefaultTestSet(item.name), body = () -> (ran[] = true), skipped = false))
+    progress = W.Progress(Test.DefaultTestSet("suite"), Ref(0), 1, Ref(0.0), ReentrantLock())
+    stopping = Threads.Atomic{Bool}(false)
+    start = Channel{Nothing}(1)
+    task = Threads.@spawn begin
+        take!(start)
+        W.run_claimed!(progress, prepared, stopping)
+    end
+    stopping[] = true
+    put!(start, nothing)
+    @test isnothing(fetch(task))
+    @test !ran[] && iszero(progress.finished[])
+end
+
+@testset "the last shared item closes the CPU-use window before its worker can resume" begin
+    item = W.Item("last item", "last_tests.jl", Symbol[], Symbol[], false, :(begin nothing end))
+    prepared = convert(W.Prepared, (; item, testset = Test.DefaultTestSet(item.name), body = Returns(nothing), skipped = false))
+    progress = W.Progress(Test.DefaultTestSet("suite"), Ref(0), 1, Ref(0.0), ReentrantLock())
+    ended = Ref((; wall = 0.0, cpu = 0.0, compile_ns = UInt64(0)))
+    left = Threads.Atomic{Int}(1)
+    recorded, finish = Channel{Nothing}(1), Channel{Nothing}(1)
+    task = Threads.@spawn begin
+        W.run_shared_item!(progress, prepared, Threads.Atomic{Bool}(false), left, ended)
+        put!(recorded, nothing)
+        take!(finish)
+    end
+    try
+        @test timedwait(() -> isready(recorded) || istaskfailed(task), 30) === :ok
+        @test isready(recorded) && !istaskdone(task)
+        @test ended[].wall > 0 && iszero(left[])
+    finally
+        put!(finish, nothing)
+        wait(task)
+    end
+end
+
+@testset "items without a body are recorded without starting a task" begin
+    item = W.Item("no body", "skipped_tests.jl", Symbol[], Symbol[], true, :(begin nothing end))
+    prepared = convert(W.Prepared, (; item, testset = Test.DefaultTestSet(item.name), body = nothing, skipped = true))
+    progress = W.Progress(Test.DefaultTestSet("suite"), Ref(0), 1, Ref(0.0), ReentrantLock())
+    ended = Ref((; wall = 0.0, cpu = 0.0, compile_ns = UInt64(0)))
+    left = Threads.Atomic{Int}(1)
+    timing = W.start_shared_item!(progress, prepared, Threads.Atomic{Bool}(false), left, ended)
+    @test timing isa W.ItemTiming
+    @test progress.finished[] == 1 && progress.seconds[] == 0
+    @test ended[].wall > 0 && iszero(left[])
+end
+
+@testset "a CPU item that calls @async pins no later item to its thread" begin
+    # Regression: workers ran items in their own tasks, so pinned workers piled up on some threads and left others idle.
+    items = join("""
+        @testitem "CPU item $index starts unpinned" begin
+            pinned = current_task().sticky
+            wait(@async nothing)
+            @test !pinned && current_task().sticky
+        end
+        """ for index in 1:(3 * Threads.nthreads()))
+    outcome, _ = run_items(items)
+    @test outcome.passed
 end
 
 @testset "the runner refuses two items that share a name" begin
