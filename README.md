@@ -133,6 +133,8 @@ A step that only waits, with no running thread, gets no line.
 
 Julia threads without a task spin, so the box's CPU use counts them as busy. The report counts them as idle.
 On Linux, the report samples threads every 0.1 s by default.
+On Linux, the daemon enlarges the cache of the library that reads stacks (`src/unwind_cache.jl`).
+Without that, a sample of a stack deeper than 128 calls takes milliseconds.
 On macOS, set `WARMD_SAMPLE=yes` to sample threads once per second.
 On macOS, samples cost more as the daemon compiles more code.
 At that rate, the sampler used about one third of a core in one macdev run.
