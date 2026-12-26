@@ -48,8 +48,8 @@ bundle, so an old map and a new one can stand in one folder while it is refreshe
 """
 bundle_path(folder::AbstractString, commit::AbstractString)::String = joinpath(folder, string(commit, ".bundle"))
 
-"""The folder of the maps for the running Julia: another build can compile other code."""
-map_folder(store::Store)::String = joinpath(store.folder, Base.GIT_VERSION_INFO.commit_short)
+"""The folder in `folder` that holds the map of the running Julia: another build can compile other code."""
+map_folder(folder::AbstractString)::String = joinpath(folder, Base.GIT_VERSION_INFO.commit_short)
 
 """
 The files that decide what Julia loads and which preferences packages read: each project on the load path and above it in
@@ -138,7 +138,7 @@ function installed_map(store::Store, path::AbstractString)::Fallout.CoverageMap
     map = Fallout.read_map(path)
     known = success(pipeline(addenv(`git cat-file -e $(map.commit)`, git_variables(store)...); stderr = devnull))
     if !known
-        bundle = bundle_path(map_folder(store), map.commit)
+        bundle = bundle_path(map_folder(store.folder), map.commit)
         git(store, "fetch", "--quiet", bundle, "+refs/heads/map:refs/warmd/imported-map")
         imported = chomp(git(store, "rev-parse", "refs/warmd/imported-map"))
         imported == map.commit || error("warmd: $path and $bundle name different trees")
@@ -148,7 +148,7 @@ end
 
 """Select the items that the tree's changes since the map can reach; `nothing` when this box has no map."""
 function select(store::Store)::Union{Nothing, Selection}
-    path = joinpath(map_folder(store), MAP)
+    path = joinpath(map_folder(store.folder), MAP)
     isfile(path) || return nothing
     external = index_tree!(store)
     if !isnothing(external)
@@ -191,7 +191,7 @@ function publish_map(build::Build, folder::AbstractString, commit::AbstractStrin
 end
 
 """
-Write the map of a whole run into `folder`. The run started from `commit` at world age `world`.
+Write the map of a whole run into the running Julia's folder in `folder`. The run started from `commit` at world age `world`.
 Include a bundle with the map's tree.
 Keep items without passing coverage eligible for later runs.
 """
@@ -199,7 +199,7 @@ function write_map(store::Store, folder::AbstractString, paths::Paths, package::
     snapshot!(store, paths) == commit || error("warmd: the test run changed the listed tree or project environment; no map written")
     git(store, "update-ref", "refs/heads/map", commit)
     passed = filter(outcome -> outcome.passed && !isnothing(outcome.body), outcomes)
-    publish_map(folder, commit) do staging
+    publish_map(map_folder(folder), commit) do staging
         git(store, "bundle", "create", "--quiet", bundle_path(staging, commit), "refs/heads/map")
         withenv(git_variables(store)...) do
             Fallout.CompiledMap.build(

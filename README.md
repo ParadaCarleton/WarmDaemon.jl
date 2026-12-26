@@ -100,9 +100,9 @@ Use it also after a change that no file shows, such as an environment variable t
 
 A map holds the functions that each item's compiled code reaches.
 Install Git before using a map or generating one.
-`warmd test --write-map DIR` runs the whole suite and writes its map into `DIR`.
-Copy `DIR` to `STATE/NAME/skips/JULIA` on each matching box. Use the Julia build's short commit for `JULIA`.
-Copy the `.bundle` file first. Then copy `map.toml` under another name and rename it, so that no run reads half a map.
+`warmd test --write-map DIR` runs the whole suite and writes its map into a folder in `DIR` that carries the Julia build's short commit.
+Copy the contents of `DIR` to `STATE/NAME/skips` on each matching box.
+Copy the `.bundle` file first. Then copy `map.toml` under another name and rename it, so that no run reads half a map. `rsync` renames each file that way.
 A box runs every item if its Julia build, platform, installed runner or project environment differs from the map's.
 
 Write a map at regular times, for instance each night.

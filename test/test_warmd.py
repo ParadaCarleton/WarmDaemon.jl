@@ -2988,7 +2988,7 @@ def test_a_live_run_fails_until_its_failed_extension_loads(tmp_path: Path, write
     assert "restart the daemon by hand" in second.stdout + second.stderr, every
     if write_map:
         assert "no map written: a package extension failed to load" in first.stdout, every
-        assert not (repo / "map/map.toml").exists()
+        assert not list((repo / "map").rglob("map.toml"))
 
 
 @JULIA_TESTS
@@ -3160,9 +3160,7 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
         assert names == everything and "WARMD-SKIPS none: this box has no map" in without_map.stdout, without_map.stdout + without_map.stderr
         names, mapped = ran("--write-map", "out/map", TOY_CHANGE_CWD="1")
         assert names == everything and mapped.returncode == 1 and "wrote the map of 2 passed items" in mapped.stdout, mapped.stdout + mapped.stderr
-        (repo / "build.jl").write_text("println(\"BUILD \", Base.GIT_VERSION_INFO.commit_short)\n")
-        build = live_client((state, repo), "run", "build.jl")
-        installed = state / "toy/skips" / build.stdout.split("BUILD ")[1].split()[0]
+        installed = state / "toy/skips"
         shutil.copytree(repo / "out/map", installed)
         # A different box has no reference or object from the producer's private Git repository.
         shutil.rmtree(state / "toy/tree.git")
@@ -3191,7 +3189,7 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
         generated.write_text('manifest_format = "2.0"\n')
         names, resolved = ran()
         assert names == everything and "no map for this Julia build and project environment" in resolved.stdout, resolved.stdout + resolved.stderr
-        replaced = installed / "map.toml"
+        (replaced,) = installed.glob("*/map.toml")
         replaced.write_text("[incomplete")
         names, rebuilt = ran("--all", "--write-map", str(installed))
         assert names == everything and "wrote the map" in rebuilt.stdout, rebuilt.stdout + rebuilt.stderr
@@ -3207,8 +3205,7 @@ def test_a_live_map_after_a_preference_change_comes_from_the_new_constants(tmp_p
              "Toy/Manifest.toml": f'manifest_format = "2.0"\n\n[[deps.Dep]]\npath = "../Dep"\nuuid = "{DEP_UUID}"\nversion = "1.0.0"\n',
              "Dep/Project.toml": f'name = "Dep"\nuuid = "{DEP_UUID}"\nversion = "1.0.0"\n',
              "Dep/src/Dep.jl": f"__precompile__(false)\nmodule Dep\n{constant}\nend\n",
-             "Toy/test/kind_tests.jl": '@testitem "default kind" begin\n    using Dep\n    @test Dep.KIND == "default"\nend\n',
-             "build.jl": 'println("BUILD ", Base.GIT_VERSION_INFO.commit_short)\n'}
+             "Toy/test/kind_tests.jl": '@testitem "default kind" begin\n    using Dep\n    @test Dep.KIND == "default"\nend\n'}
     config = LIVE_CONFIG.replace('project = "test"', 'project = "."').replace('"Toy/Project.toml"', '"Toy/Project.toml", "Toy/Manifest.toml"')
     with own_daemon(repo, files, config + 'skip_sources = ["src"]\n') as state:
         before = live_client((state, repo), "test")
@@ -3218,8 +3215,7 @@ def test_a_live_map_after_a_preference_change_comes_from_the_new_constants(tmp_p
         mapped = live_client((state, repo), "test", "--write-map", "out/map")
         assert mapped.returncode == 1 and daemon_pid(state) != pid, mapped.stdout + mapped.stderr
         assert "wrote the map of 0 passed items" in mapped.stdout, mapped.stdout + mapped.stderr
-        build = live_client((state, repo), "run", "build.jl").stdout.split("BUILD ")[1].split()[0]
-        shutil.copytree(repo / "out/map", state / "toy/skips" / build)
+        shutil.copytree(repo / "out/map", state / "toy/skips")
         after = live_client((state, repo), "test")
         assert after.returncode == 1 and "secs default kind" in after.stdout, after.stdout + after.stderr
 
@@ -3240,7 +3236,7 @@ end
         done = live_client((state, repo), "test", "--write-map", "map")
         assert done.returncode == 1, done.stdout + done.stderr
         assert "the test run changed the listed tree" in done.stdout + done.stderr
-        assert not (repo / "map/map.toml").exists()
+        assert not list((repo / "map").rglob("map.toml"))
 
 
 @JULIA_TESTS
@@ -3258,7 +3254,7 @@ end
         done = live_client((state, repo), "test", "--write-map", "map")
         assert done.returncode == 1, done.stdout + done.stderr
         assert "WARMD-WORLD FAILED" in done.stdout and "WARMD-SKIPS no map written" in done.stdout
-        assert not (repo / "map/map.toml").exists()
+        assert not list((repo / "map").rglob("map.toml"))
 
 
 @JULIA_TESTS
@@ -3272,14 +3268,10 @@ def test_a_live_suite_runs_after_a_change_to_a_fixture_found_by_readdir(tmp_path
 end
 '''
     files = {name: text for name, text in LIVE_FILES.items() if name.endswith("Project.toml")}
-    files |= {"Toy/src/Toy.jl": "module Toy\nend\n", "Toy/test/fixture_tests.jl": tests, fixture: "good",
-              "build.jl": "println(\"BUILD \", Base.GIT_VERSION_INFO.commit_short)\n"}
+    files |= {"Toy/src/Toy.jl": "module Toy\nend\n", "Toy/test/fixture_tests.jl": tests, fixture: "good"}
     config = LIVE_CONFIG.replace("cpu_use_floor = 0.0", "cpu_use_floor = 0.01") + 'skip_sources = ["src"]\n'
     with own_daemon(repo, files, config) as state:
-        build = live_client((state, repo), "run", "build.jl")
-        assert build.returncode == 0, build.stdout + build.stderr
-        installed = state / "toy/skips" / build.stdout.split("BUILD ")[1].split()[0]
-        mapped = live_client((state, repo), "test", "--write-map", str(installed))
+        mapped = live_client((state, repo), "test", "--write-map", str(state / "toy/skips"))
         assert mapped.returncode == 0, mapped.stdout + mapped.stderr
         unchanged = live_client((state, repo), "test")
         assert unchanged.returncode == 0 and "1 of 1 items skipped" in unchanged.stdout
