@@ -211,7 +211,8 @@ The mean is 1, so weighted counts stay counts of ticks. A tick lasts as long as 
 gave the collector 41% of a fit's thread time where Julia's own counter gave 23%, since a stopped thread unwinds faster.
 """
 function tick_weights(clocks::AbstractVector{<:Unsigned})::Vector{Float64}
-    gaps = Float64[later > earlier ? later - earlier : 0 for (earlier, later) in zip(clocks, Iterators.drop(clocks, 1))]
+    issorted(clocks) || return ones(length(clocks))
+    gaps = Float64[later - earlier for (earlier, later) in zip(clocks, Iterators.drop(clocks, 1))]
     weights = ([0.0; gaps] .+ [gaps; 0.0]) ./ 2
     total = sum(weights)
     return iszero(total) ? ones(length(clocks)) : weights .* (length(clocks) / total)

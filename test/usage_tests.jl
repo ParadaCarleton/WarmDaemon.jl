@@ -53,8 +53,8 @@ tick(stacks::AbstractVector{U.Stack}; weight::Real = 1.0, idle::Integer = 0, fil
     @test U.tick_weights(UInt64[10, 20, 60]) == [5, 25, 20] .* (3 / 50)
     @test U.tick_weights(UInt64[7]) == [1.0]
     @test isempty(U.tick_weights(UInt64[]))
-    # A clock that steps back, as after a move to a CPU with another counter, adds no time.
-    @test U.tick_weights(UInt64[10, 5, 15]) == [0, 5, 5] .* (3 / 10)
+    # A return to the first clock's epoch can create a large forward jump too.
+    @test U.tick_weights(UInt64[100, 110, 1, 2, 120]) ≈ ones(5)
     thread = first(Threads.threadpooltids(:default))
     block(address::Integer, clock::Integer)::Vector{UInt} = UInt[address, thread, 1, clock, 1, 0, 0]
     lookup = Dict(UInt(11) => [frame(:solve, "$TREE/src/solve.jl")], UInt(12) => [frame(:ijl_safepoint_wait_gc, "safepoint.c"; from_c = true)])
