@@ -466,7 +466,7 @@ Run the `:alone` items after profiling stops.
 Mark a measured run cold when compile time exceeds both `COLD_COMPILE_SECONDS` and `COLD_COMPILE_SHARE` of measured item time.
 """
 function run_suite(files::AbstractVector{<:AbstractString}; setup_files::AbstractVector{<:AbstractString},
-                   gpu_packages::AbstractVector{<:AbstractString}, selection::ItemSelection, chosen::Union{Nothing, AbstractSet{String}},
+                   gpu_packages::AbstractVector{<:AbstractString}, selection::ItemSelection, chosen::Union{Nothing, Skips.Selection},
                    start_profile::StartProfile)::NamedTuple where {StartProfile}
     # Measure from discovery on: the serial build counts against the CPU-use gate.
     Base.cumulative_compile_timing(true)
@@ -485,7 +485,8 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     end
     if !isnothing(chosen)
         total = length(items)
-        items = filter(item -> item.name in chosen, items)
+        skipped = skippable_items(chosen)
+        items = filter(item -> item.name ∉ skipped, items)
         println("WARMD-SKIPS $(total - length(items)) of $total items skipped: no change since the box's map reaches them; `warmd test --all` runs them")
         isempty(items) && return (; passed = true, cpu_use = nothing, warm = false, outcomes = Skips.Outcome[])
     end
@@ -610,8 +611,8 @@ end
 """The files that `Skips` works on in this daemon; `serve` sets them, and a run outside a daemon skips no item."""
 const SKIP_STORE = Ref{Union{Nothing, Skips.Store}}(nothing)
 
-"""The names of the items that the change since the box's map can reach, with the rules printed; `nothing` when every item runs."""
-function chosen_items()::Union{Nothing, Set{String}}
+"""Select items against the box's map and print the rules."""
+function chosen_items()::Union{Nothing, Skips.Selection}
     chosen = Skips.select(SKIP_STORE[])
     if isnothing(chosen)
         println("WARMD-SKIPS none: this box has no map for this Julia build")
@@ -621,8 +622,11 @@ function chosen_items()::Union{Nothing, Set{String}}
     counts = sort!([count(==(rule), rules) => rule for rule in unique(rules)]; by = first, rev = true)
     foreach(((items, rule),) -> println("WARMD-SKIPS keeps $items: $rule"), first(counts, 8))
     length(counts) > 8 && println("WARMD-SKIPS keeps more by $(length(counts) - 8) other rules")
-    return Set{String}(first.(chosen.reasons))
+    return chosen
 end
+
+"""Skip only covered items with no selection reason."""
+skippable_items(chosen::Skips.Selection)::Set{String} = setdiff(chosen.covered, first.(chosen.reasons))
 
 """
 Write the map of the whole run `finished` into `folder`.
@@ -635,9 +639,10 @@ function record_map(folder::AbstractString, paths::Skips.Paths, finished::NamedT
     println("WARMD-SKIPS wrote the map of $(count(outcome -> outcome.passed, finished.outcomes)) passed items in $(round(seconds; digits = 1)) s")
     chosen = chosen_items()
     isnothing(chosen) && return nothing
-    missed = [outcome.name for outcome in finished.outcomes if !outcome.passed && !(outcome.name in chosen)]
+    skipped = skippable_items(chosen)
+    missed = [outcome.name for outcome in finished.outcomes if !outcome.passed && outcome.name in skipped]
     foreach(name -> println("WARMD-SKIPS MISSED: $name failed, and a run without $EVERY_ITEM would have skipped it"), missed)
-    println("WARMD-SKIPS a run without $EVERY_ITEM would have skipped $(count(outcome -> !(outcome.name in chosen), finished.outcomes)) of $(length(finished.outcomes)) items, $(length(missed)) of them failed")
+    println("WARMD-SKIPS a run without $EVERY_ITEM would have skipped $(count(outcome -> outcome.name in skipped, finished.outcomes)) of $(length(finished.outcomes)) items, $(length(missed)) of them failed")
     return nothing
 end
 

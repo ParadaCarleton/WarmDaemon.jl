@@ -32,6 +32,12 @@ end
 """An item that ran: its name, its compiled body, its seconds and whether it passed."""
 const Outcome = @NamedTuple{name::String, body::Function, seconds::Float64, passed::Bool}
 
+"""The selector's reasons and the names with coverage that permits skipping."""
+struct Selection
+    reasons::Vector{Pair{String, String}}
+    covered::Set{String}
+end
+
 """The name of the map file."""
 const MAP = "map.toml"
 
@@ -88,11 +94,13 @@ function installed_map(store::Store)::Union{Nothing, Fallout.CoverageMap}
 end
 
 """Select the items that the tree's changes since the map can reach; `nothing` when this box has no map."""
-function select(store::Store)::Union{Nothing, Fallout.Selection}
+function select(store::Store)::Union{Nothing, Selection}
     index_tree!(store)
     map = installed_map(store)
     isnothing(map) && return nothing
-    return withenv(() -> Fallout.select_testsets(store.tree, map, map.commit, ""), git_variables(store)...)
+    chosen = withenv(() -> Fallout.select_testsets(store.tree, map, map.commit, ""), git_variables(store)...)
+    covered = Set{String}(name for (name, entry) in map.testsets if entry.status == "ok")
+    return Selection(chosen.reasons, covered)
 end
 
 """

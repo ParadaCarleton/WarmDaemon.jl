@@ -3037,7 +3037,7 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
         shutil.copytree(repo / "out/map", state / "toy/skips" / build.stdout.split()[0])
 
         names, unchanged = ran()
-        assert names == set() and unchanged.returncode == 0 and "3 of 3 items skipped" in unchanged.stdout, unchanged.stdout + unchanged.stderr
+        assert names == {"broken"} and unchanged.returncode == 1 and "2 of 3 items skipped" in unchanged.stdout, unchanged.stdout + unchanged.stderr
         (repo / "Toy/src/Toy.jl").write_text(source.replace("2x", "x + x"))
         names, edited = ran()
         # A failed item has no coverage in the map, so each change of Julia code selects it.

@@ -851,3 +851,8 @@ end
     @test W.run_tests(W.SETTINGS[].suite, ["--write-map", "out"], Main) == 64
     @test W.run_tests(W.SETTINGS[].suite, ["--fast"], Main) == 64
 end
+
+@testset "selection keeps items without proven coverage" begin
+    chosen = W.Skips.Selection(["edited" => "changed source"], Set(["untouched", "edited"]))
+    @test W.skippable_items(chosen) == Set(["untouched"])
+end
