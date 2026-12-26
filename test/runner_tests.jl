@@ -829,6 +829,23 @@ end
     @test !Base.invokelatest(() -> Main.Interrupted.pending_started[])
 end
 
+@testset "an item queued before stop checks admissions when its task runs" begin
+    ran = Ref(false)
+    item = W.Item("queued item", "queued_tests.jl", Symbol[], Symbol[], false, :(begin nothing end))
+    prepared = convert(W.Prepared, (; item, testset = Test.DefaultTestSet(item.name), body = () -> (ran[] = true), skipped = false))
+    progress = W.Progress(Test.DefaultTestSet("suite"), Ref(0), 1, Ref(0.0), ReentrantLock())
+    stopping = Threads.Atomic{Bool}(false)
+    start = Channel{Nothing}(1)
+    task = Threads.@spawn begin
+        take!(start)
+        W.run_claimed!(progress, prepared, stopping)
+    end
+    stopping[] = true
+    put!(start, nothing)
+    @test isnothing(fetch(task))
+    @test !ran[] && iszero(progress.finished[])
+end
+
 @testset "a CPU item that calls @async pins no later item to its thread" begin
     # Regression: workers ran items in their own tasks, so pinned workers piled up on some threads and left others idle.
     items = join("""
