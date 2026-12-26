@@ -183,6 +183,14 @@ function exit_abandoned_request(reason::AbstractString)::Union{}
     end
 end
 
+"""Wait for leftover Julia tasks to become quiet before serving another client."""
+function await_abandoned_quiet!()::Nothing
+    if CLIENT_LEFT[] && !await_quiet(LEFT_AT[])
+        exit_abandoned_request("the job left work running that did not end in $INTERRUPT_SECONDS s; exiting")
+    end
+    return nothing
+end
+
 """
 Wait for the client to disconnect.
 Exit the daemon if the request still loads the tree.
@@ -360,6 +368,7 @@ function serve_request(request::Request, script_module::Module)::Int
     end
     if CLIENT_LEFT[]
         end_leftover_children!(children_before)
+        await_abandoned_quiet!()
         isnothing(problem) || journal_or_drop("warmd: the abandoned request failed before the job: ", problem)
         busy[] = false
         return INTERRUPTED_CODE
@@ -404,10 +413,7 @@ function serve_request(request::Request, script_module::Module)::Int
             bindings = Base.invokelatest(clear_globals!, script_module)
             release_memory()
             kept = Base.invokelatest(large_globals, bindings, KEPT_GLOBAL_BYTES)
-            # Tasks the job started may still run: the daemon serves the next request only once it is quiet.
-            if CLIENT_LEFT[] && !await_quiet(LEFT_AT[])
-                exit_abandoned_request("the job left work running that did not end in $INTERRUPT_SECONDS s; exiting")
-            end
+            await_abandoned_quiet!()
         catch problem
             CLIENT_LEFT[] || rethrow()
             exit_abandoned_request("cleanup after the client left failed; exiting: $(Base.invokelatest(sprint, showerror, problem))")

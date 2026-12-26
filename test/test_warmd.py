@@ -2659,11 +2659,22 @@ const ABANDONED_REQUEST = let
     println("WAITING")
     flush(stdout)
     timedwait(() -> Main.WarmDaemon.CLIENT_LEFT[], 30) === :ok || error("the client stayed")
+    started = Threads.Atomic{Bool}(false)
+    Threads.@spawn :default begin
+        deadline = time_ns() + 4_000_000_000
+        started[] = true
+        while time_ns() < deadline
+            GC.safepoint()
+        end
+        write("revision-task-finished", "done")
+    end
+    timedwait(() -> started[], 30) === :ok || error("the revision task did not start")
 end
 """, 1))
         pid, log = leave_a_running_job(live, "write_marker.jl")
         assert "the job ended; the daemon stays" in log, log
         assert not running(int((repo / "revision-child.pid").read_text())), log
+        assert (repo / "revision-task-finished").is_file(), log
         after = live_client(live, "run", "args.jl")
         assert after.returncode == 0 and daemon_pid(state) == pid, after.stdout + after.stderr + log
         assert not (repo / "abandoned-script-ran").exists()
