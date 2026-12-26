@@ -65,13 +65,32 @@ function included_file(statement::Expr, path::AbstractString)::Union{Nothing, St
     return normpath(joinpath(dirname(path), filename))
 end
 
-"""Detect macro calls anywhere in a statement before lowering can expand them."""
-has_macro_call(statement::Any)::Bool = false
-has_macro_call(statement::Expr)::Bool = statement.head === :macrocall || any(has_macro_call, statement.args)
+"""The object that `name` refers to in `mod`: a symbol, a global reference or a dotted path. `nothing` if none exists yet."""
+named_object(name::Any, mod::Module)::Any = nothing
+named_object(name::Symbol, mod::Module)::Any = isdefined(mod, name) ? getglobal(mod, name) : nothing
+named_object(name::GlobalRef, mod::Module)::Any = named_object(name.name, name.mod)
+function named_object(name::Expr, mod::Module)::Any
+    Meta.isexpr(name, :., 2) && name.args[2] isa QuoteNode || return nothing
+    owner = named_object(name.args[1], mod)
+    return owner isa Module ? named_object(name.args[2].value, owner) : nothing
+end
+
+"""
+Detect a call to a macro that Julia itself does not define. Expansion runs a macro, and a package's macro can keep state
+or be about to change. Julia's own macros, such as `@inbounds`, are safe to expand.
+"""
+has_package_macro(statement::Any, mod::Module)::Bool = false
+function has_package_macro(statement::Expr, mod::Module)::Bool
+    if statement.head === :macrocall
+        called = named_object(first(statement.args), mod)
+        called isa Function && Base.moduleroot(parentmodule(called)) in (Base, Core) || return true
+    end
+    return any(part -> has_package_macro(part, mod), statement.args)
+end
 
 """
 Add syntax errors in `path` to `problems`. Its code belongs to `mod` in package `root`.
-Follow literal includes to unvisited files. Leave macro expansion to Revise.
+Follow literal includes to unvisited files. Leave the expansion of package macros to Revise.
 """
 function check_file!(problems::AbstractVector{String}, checked::AbstractSet{String},
                      path::AbstractString, mod::Module, root::Module)::Nothing
@@ -99,8 +118,12 @@ function check_file!(problems::AbstractVector{String}, checked::AbstractSet{Stri
         else
             file = included_file(statement, path)
             isnothing(file) || return check_file!(problems, checked, file, mod, root)
-            has_macro_call(statement) && return nothing
-            lowered = Meta.lower(mod, statement)
+            has_package_macro(statement, mod) && return nothing
+            lowered = try
+                Meta.lower(mod, statement)
+            catch  # `@enum` and others evaluate their arguments, which may name a constant that this edit adds
+                nothing
+            end
             Meta.isexpr(lowered, :error) && push!(problems, "$path:$line: $(first(lowered.args))")
         end
         return nothing
@@ -110,7 +133,7 @@ function check_file!(problems::AbstractVector{String}, checked::AbstractSet{Stri
 end
 
 """
-Find parse errors and errors lowering statements free of macro calls.
+Find parse errors, and errors lowering the statements that call no package macro.
 Check only changed sources and their new includes.
 """
 function syntax_problems(sources::AbstractVector{StampedSource}, changed::AbstractVector{StampedSource})::Vector{String}

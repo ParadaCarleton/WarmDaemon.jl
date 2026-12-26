@@ -204,6 +204,7 @@ end
 # Regression: Revise deleted the old method before the new one failed to lower, and the daemon restarted cold.
 @testset "a syntax error applies no edit of any file, and the daemon stays: $kind" for (kind, bad) in (
         "parsing" => "answer( = 2", "lowering" => "answer() = (1 = 2)", "statement" => "true = 1",
+        "macro" => "answer() = (@inbounds [1][1]; Threads.@spawn(1); Base.@inline sin(1.0); 1 = 2)",
         "keywords" => "answer() = ((; a, b=c) = (; a = 1); a)")
     tree = mktempdir()
     name = "GateSyntax" * uppercasefirst(kind)
@@ -287,6 +288,15 @@ end
     @test W.RESTART_REASON[] === nothing
     replace_file(source, original)
     @test W.apply_edits(tree) === nothing
+end
+
+@testset "a macro of Julia that needs a constant from the same edit passes the syntax check" begin
+    tree = mktempdir()
+    source, gate_module = load_gate_package(tree, "GateEnum")
+    W.record_stamps!(tree)
+    replace_file(source, "module GateEnum\nconst FIRST = 7\n@enum Kind first_kind = FIRST\nanswer() = Int(first_kind)\nend\n")
+    @test W.apply_edits(tree) === nothing
+    @test Base.invokelatest(gate_module.answer) == 7
 end
 
 @testset "a revision that throws while it evaluates code marks the daemon half-revised" begin
