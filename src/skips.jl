@@ -78,12 +78,12 @@ function index_tree!(store::Store)::Nothing
     return nothing
 end
 
-"""Commit the indexed tree. Equal trees give equal commits on every box, since the author and the date are fixed."""
-function commit_tree!(store::Store)::String
+"""Commit the indexed tree with fixed author data and the environment as its subject."""
+function commit_tree!(store::Store, environment::AbstractString)::String
     tree = chomp(git(store, "write-tree"))
     identity = [string("GIT_", role, "_", field) => text for role in ("AUTHOR", "COMMITTER")
                 for (field, text) in ("NAME" => "warmd", "EMAIL" => "warmd@localhost", "DATE" => "2000-01-01T00:00:00Z")]
-    return withenv(() -> String(chomp(git(store, "commit-tree", tree, "-m", "tree of a test map"))), identity...)
+    return withenv(() -> String(chomp(git(store, "commit-tree", tree, "-m", environment))), identity...)
 end
 
 """Read the map at `path` and import its tree into the private repository."""
@@ -100,6 +100,8 @@ function select(store::Store)::Union{Nothing, Selection}
     isfile(path) || return nothing
     index_tree!(store)
     map = installed_map(store, path)
+    environment = Fallout.environment_digest(store.tree, map.sources, map.project)
+    chomp(git(store, "show", "-s", "--format=%s", map.commit)) == environment || return nothing
     chosen = withenv(() -> Fallout.select_testsets(store.tree, map, map.commit, ""), git_variables(store)...)
     covered = Set{String}(name for (name, entry) in map.testsets if entry.status == "ok")
     return Selection(chosen.reasons, covered)
@@ -112,7 +114,8 @@ An item that failed gets no coverage, so a later selection takes it after every 
 function write_map(store::Store, folder::AbstractString, paths::Paths, package::Module, setups::AbstractVector{Module}, outcomes::AbstractVector{Outcome})::Nothing
     mkpath(folder)
     index_tree!(store)
-    commit = commit_tree!(store)
+    environment = Fallout.environment_digest(store.tree, paths.sources, paths.project)
+    commit = commit_tree!(store, environment)
     git(store, "update-ref", "refs/heads/map", commit)
     git(store, "bundle", "create", "--quiet", abspath(folder, BUNDLE), "refs/heads/map")
     passed = filter(outcome -> outcome.passed && !isnothing(outcome.body), outcomes)

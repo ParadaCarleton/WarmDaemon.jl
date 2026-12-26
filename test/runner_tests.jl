@@ -886,8 +886,8 @@ end
     main, side = lanes
     W.Skips.index_tree!(main)
     W.Skips.index_tree!(side)
-    main_commit = W.Skips.commit_tree!(main)
-    side_commit = W.Skips.commit_tree!(side)
+    main_commit = W.Skips.commit_tree!(main, "main environment")
+    side_commit = W.Skips.commit_tree!(side, "side environment")
     W.Skips.git(main, "update-ref", "refs/heads/map", main_commit)
     W.Skips.git(side, "update-ref", "refs/heads/map", side_commit)
     @test chomp(W.Skips.git(main, "rev-parse", "refs/heads/map")) == main_commit != side_commit

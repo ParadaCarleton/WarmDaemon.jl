@@ -3053,6 +3053,11 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
         # A map run compares its failures with the selection of the box's present map.
         names, second = ran("--write-map", str(installed))
         assert names == everything and "would have skipped 1 of 3 items, 0 of them failed" in second.stdout, second.stdout + second.stderr
+        # Julia can resolve an untracked manifest. It changes the map context without changing the listed tree.
+        generated = state / "toy/tree/Toy/test/Manifest-v9.9.toml"
+        generated.write_text('manifest_format = "2.0"\n')
+        names, resolved = ran()
+        assert names == everything and "no map for this Julia build and project environment" in resolved.stdout, resolved.stdout + resolved.stderr
 
 
 DEP_UUID = "0c9d6a1e-8b2f-4f57-9f6e-5a4b3c2d1e0f"
