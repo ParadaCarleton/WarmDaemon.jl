@@ -426,6 +426,9 @@ end
     manifest = joinpath(tree, "Manifest.toml")
     write(manifest, "manifest_format = \"2.0\"\n")
     installed = Dict(id => "GateDropped")
+    trigger = Base.PkgId(W.TOML)
+    W.Revise.add_require(source, package, string(trigger.uuid), trigger.name, :(begin end))
+    @test @lock W.Revise.revise_lock any(W.Revise.is_requires_file, W.Revise.srcfiles(W.Revise.pkgdatas[id]))
     @test W.dependency_problem(installed, manifest) === nothing
     @lock W.Revise.revise_lock begin
         @test haskey(W.Revise.pkgdatas, id)

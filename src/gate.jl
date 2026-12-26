@@ -196,12 +196,12 @@ function keep_loaded_sources!(installed::AbstractDict{Base.PkgId, <:AbstractStri
     return nothing
 end
 
-"""Check whether Revise still tracks a missing file of a dropped package."""
+"""Check whether Revise still tracks a missing file on disk for a dropped package."""
 function missing_dropped_source(id::Base.PkgId)::Bool
     paths = @lock Revise.revise_lock begin
         data = get(Revise.pkgdatas, id, nothing)
         isnothing(data) && return false
-        [joinpath(Revise.basedir(data), file) for file in Revise.srcfiles(data)]
+        [joinpath(Revise.basedir(data), file) for file in Revise.srcfiles(data) if !Revise.is_requires_file(file)]
     end
     return any(path -> !isfile(path), paths)
 end
