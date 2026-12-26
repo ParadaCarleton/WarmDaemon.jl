@@ -3,8 +3,11 @@ const ACK_MARK = "\x1eWARMD-ACK"
 """The first reply line when the daemon exits for a cold restart; the reason follows."""
 const REVISE_MARK = "\x1eWARMD-REVISE"
 
-"""Seconds a client's departure may take to end its job and leave the daemon quiet, before the daemon exits."""
-const INTERRUPT_SECONDS = 120.0
+"""
+Seconds a client's departure may take to end its job and leave the daemon quiet, before the daemon exits. The tasks that a job
+started get no interrupt, so a compile runs to its end. The limit is about what the next job pays for a cold daemon.
+"""
+const INTERRUPT_SECONDS = 600.0
 """
 Seconds after a client exits that its supervisor kills a daemon still in the client's request: the daemon's own limit plus a
 minute, for a daemon too slow to reach it, as when its job swaps the box.
@@ -156,11 +159,26 @@ function client_disconnected(client::IO)::Bool
 end
 
 """
-Wait for the client to disconnect.
-If the request is busy, try to interrupt its job and wait up to `INTERRUPT_SECONDS` for cleanup.
-Exit the daemon if the interrupt fails or cleanup takes too long.
+Interrupt the job that `current_job` returns once it waits: a task that computes takes no interrupt. Return whether that
+happened, or the request ended, within `seconds`.
 """
-function watch_client(client::IO, busy::Threads.Atomic{Bool})::Task
+function interrupt_when_waiting!(current_job::Function, busy::Threads.Atomic{Bool}; seconds::Real = INTERRUPT_SECONDS)::Bool
+    since = time_ns()
+    while busy[]
+        interrupt_job!(current_job()) && return true
+        (time_ns() - since) / 1e9 < seconds || return false
+        sleep(0.01)
+    end
+    return true
+end
+
+"""
+Wait for the client to disconnect.
+Exit the daemon if the request still loads the tree.
+If the request is busy, interrupt its job when it waits, and give it `INTERRUPT_SECONDS` in all to end and clean up.
+Exit the daemon if that takes too long.
+"""
+function watch_client(client::IO, busy::Threads.Atomic{Bool}, loading::Threads.Atomic{Bool})::Task
     return @async begin
         disconnected = try
             client_disconnected(client)
@@ -172,18 +190,19 @@ function watch_client(client::IO, busy::Threads.Atomic{Bool})::Task
         disconnected && busy[] || return
         LEFT_AT[] = time_ns()
         CLIENT_LEFT[] = true
+        if loading[]
+            journal("warmd: the client left during the load; exiting")
+            hard_exit(4)
+        end
+        journal("warmd: the client left a running job; interrupting it")
         interrupted = try
-            interrupt_job!(JOB[])
+            interrupt_when_waiting!(() -> JOB[], busy)
         catch problem
             journal("warmd: could not interrupt the job; exiting: ", sprint(showerror, problem))
             hard_exit(4)
         end
-        if !interrupted
-            journal("warmd: the client left a running job; exiting")
-            hard_exit(4)
-        end
-        journal("warmd: the client left a running job; interrupting it")
-        if timedwait(() -> !busy[], INTERRUPT_SECONDS) !== :ok
+        remaining = INTERRUPT_SECONDS - (time_ns() - LEFT_AT[]) / 1e9
+        if !interrupted || timedwait(() -> !busy[], max(remaining, 0.1)) !== :ok
             journal("warmd: the job did not end and leave the daemon quiet in ", INTERRUPT_SECONDS, " s; exiting")
             hard_exit(4)
         end
@@ -316,11 +335,12 @@ function serve_request(request::Request, script_module::Module)::Int
     # DaemonMode points stdout at the client's socket for the run.
     client = stdout
     client isa Base.LibuvStream || error("warmd: stdout is a $(typeof(client)), not the client's socket")
-    busy = Threads.Atomic{Bool}(true)
+    busy, loading = Threads.Atomic{Bool}(true), Threads.Atomic{Bool}(!loaded)
     CLIENT_LEFT[] = false
-    watch_client(client, busy)
+    watch_client(client, busy, loading)
     # The load reads the daemon's environment: a client's would set what every later run's packages saw at their start.
     loaded || load_for_first_run()
+    loading[] = false
     problem = if loaded
         open(ENV["WARMD_SYNC_LOCK"], "a") do sync_lock
             flock_exclusive(sync_lock)

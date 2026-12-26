@@ -210,11 +210,12 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - The load fails when the tree's package, a preload package, an extension or the startup code fails. That run exits 79 and names the problem, then the daemon exits.
 - A start that fails before it serves fails the waiting client with exit 79.
 - A client that leaves during a load ends the daemon and its child processes.
-- When a client leaves during a run, the daemon tries to send an `InterruptException` to the job's waiting task.
+- When a client leaves during a run, the daemon sends an `InterruptException` to the job's main task as soon as that task waits.
+- Tasks that the job started get no interrupt. A compile runs to its end.
 - When the job ends, the daemon ends its child processes and releases memory.
 - The daemon accepts the next request after a one-second sample below 0.25 cores of CPU use.
-- The daemon exits if it cannot interrupt the job or complete cleanup and obtain that sample within 120 s.
-- Its supervisor kills a daemon still in a request 180 s after the client exits, with every process below it. A job that swaps the box can keep the daemon from its own exit.
+- The daemon exits if the job, its cleanup and that sample take more than 600 s.
+- Its supervisor kills a daemon still in a request 660 s after the client exits, with every process below it. A job that swaps the box can keep the daemon from its own exit.
 - The supervisor first stops that tree. A process that does not stop within 10 s, or that no listing of the tree finds in that time, can escape the kill.
 - A task that the job started can sleep through that sample and wake during the next request.
 - A lost race between the wait check and the interrupt can end the daemon, as every stop did before.

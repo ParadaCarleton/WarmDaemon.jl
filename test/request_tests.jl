@@ -83,6 +83,22 @@ end
     end
 end
 
+@testset "a job that computes takes the interrupt when it next waits" begin
+    if Threads.nthreads() > 1
+        stop, busy = Threads.Atomic{Bool}(false), Threads.Atomic{Bool}(true)
+        job = Threads.@spawn (spin_for_interrupt_test(stop); wait(Condition()))
+        @test timedwait(() -> istaskstarted(job), 5) === :ok
+        @test !W.interrupt_when_waiting!(() -> job, busy; seconds = 0.2)
+        interrupt = Threads.@spawn W.interrupt_when_waiting!(() -> job, busy; seconds = 10)
+        stop[] = true
+        @test fetch(interrupt)
+        @test timedwait(() -> istaskdone(job), 10) === :ok && job.result isa InterruptException
+    end
+    # A request without a job yet, and one that ends by itself.
+    @test !W.interrupt_when_waiting!(() -> nothing, Threads.Atomic{Bool}(true); seconds = 0.05)
+    @test W.interrupt_when_waiting!(() -> nothing, Threads.Atomic{Bool}(false); seconds = 0.05)
+end
+
 @testset "interrupts that land as a job wakes leave the scheduler intact" begin
     # The check of the wait queue and the `schedule` are two steps; a timer that fires between them is the race.
     for _ in 1:300
@@ -382,14 +398,19 @@ end
         end
         # A text can come from the script or from a package, also under the name of a package's file and in a new module.
         for (code, name) in (("Base.include_string(Late, \"baked() = :text\")", "baked"),
-                             ("Base.include_string(Raw, \"raw() = :text\", joinpath(dirname(dirname(pathof(Raw))), \"raw.jl\"))", "raw"),
-                             ("Base.include_string(Module(:Scratch), \"scratch() = :text\")", "scratch"))
+                             ("Base.include_string(Raw, \"raw() = :text\", joinpath(dirname(dirname(pathof(Raw))), \"raw.jl\"))", "raw"))
             script_run = finished_run(code)
             unknown = only(W.given_methods(script_run).unknown)
             @test unknown.name === Symbol(name)
             @test occursin("the script or a package defined $name()", Base.invokelatest(W.delete_lent_methods!, script_run))
             @test Base.invokelatest(Base.invokelatest(getglobal, unknown.module, unknown.name)) === :text
         end
+        # The functions of a module in `Main`, such as a test item's, are no package's.
+        script_run = finished_run("const Scratch = Module(:Scratch)\nBase.include_string(Scratch, \"scratch(; level = 1) = level\")")
+        @test all(isempty, W.given_methods(script_run))
+        @test Base.invokelatest(W.delete_lent_methods!, script_run) === nothing
+        scratch = Base.invokelatest(getglobal, script_module, :Scratch)
+        @test Base.invokelatest(Base.invokelatest(getglobal, scratch, :scratch); level = 2) == 2
         # A run loads a package from its image and gives a method to the closure in it.
         script_run = finished_run("using Fresh\nBase.include_string(Fresh, \"(::typeof(callback))() = :text\")")
         fresh = Base.invokelatest(getglobal, script_module, :Fresh)

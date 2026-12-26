@@ -431,7 +431,7 @@ def test_a_restart_waits_for_a_daemon_that_still_ends_its_last_job(state: Path, 
 @pytest.mark.parametrize("command", ["run", "stop"])
 def test_a_silent_daemon_holds_a_client_no_longer_than_its_wait(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str) -> None:
     """The daemon accepts the stop and never replies. Each client gives up at its own limit."""
-    assert warmd.STOP_REPLY_SECONDS > 240  # an interrupted job's end and its leftover work take up to 120 s each
+    assert warmd.STOP_REPLY_SECONDS > 600  # an interrupted job and its leftover work can take 600 s to end
     monkeypatch.chdir(make_repo(tmp_path))
     monkeypatch.setattr(warmd, "STATE", state)
     monkeypatch.setattr(warmd, "WAIT_SECONDS" if command == "run" else "STOP_REPLY_SECONDS", 2)
@@ -2287,6 +2287,8 @@ LIVE_FILES = {
     "wait.jl": 'run(`sleep 60`; wait = false)\n@async (println("WAITING"); flush(stdout))\nwait(Condition())\n',
     "orphan.jl": ('task = Threads.@spawn (stop = time() + 5; while time() < stop; GC.safepoint(); end)\n'
                   '@async (println("WAITING"); flush(stdout))\nwait(task)\n'),
+    # The main task computes when its client leaves, so it takes the interrupt only at its next wait.
+    "compute.jl": 'println("WAITING"); flush(stdout)\nstop = time() + 5; while time() < stop; GC.safepoint(); end\nwait(Condition())\n',
     "check.jl": 'println("ENV-CHECK ", get(ENV, "WARMD_LEAK", "absent"), " ", haskey(ENV, "WARMD_TREE"), " ", get(ENV, "WARMD_FIRST", "absent"))\n',
     "peek.jl": ('run(`kill -s $(Sys.isapple() ? "INFO" : "USR1") $(getpid())`)\n'
                 'timedwait(() -> Main.WarmDaemon.compile_trace_on() === true, 60) === :ok || error("signal did not enable tracing")\n'
@@ -2627,7 +2629,7 @@ def leave_a_running_job(live: tuple[Path, Path], script: str) -> tuple[int, str]
 
 
 @JULIA_TESTS
-@pytest.mark.parametrize("script", ["wait.jl", "orphan.jl"])
+@pytest.mark.parametrize("script", ["wait.jl", "orphan.jl", "compute.jl"])
 def test_a_client_that_leaves_a_waiting_job_interrupts_it_and_the_daemon_stays(live: tuple[Path, Path], script: str) -> None:
     """`boxrun stop` ends the client; the job ends with an interrupt and the warm daemon serves the next run."""
     pid, log = leave_a_running_job(live, script)
@@ -2684,7 +2686,7 @@ def test_a_live_client_that_leaves_during_the_load_ends_it_and_its_precompile(tm
         depot = Path(os.environ.get("JULIA_DEPOT_PATH", "").split(":")[0] or Path.home() / ".julia")
         for compiled in depot.glob(f"compiled/*/{name}"):
             shutil.rmtree(compiled)
-    assert not left and "the client left a running job; exiting" in log, f"still running: {left}\n{log}"
+    assert not left and "the client left during the load; exiting" in log, f"still running: {left}\n{log}"
 
 
 @JULIA_TESTS
