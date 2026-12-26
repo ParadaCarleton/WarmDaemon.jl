@@ -1014,6 +1014,27 @@ end
     end
 end
 
+@testset "coverage maps match the manifests of preloaded environments" begin
+    state = mktempdir()
+    tree = mkpath(joinpath(state, "tree"))
+    preload = mkpath(joinpath(tree, "benchmark"))
+    write(joinpath(preload, "JuliaProject.toml"), "manifest = \"Pinned.toml\"\n[deps]\n")
+    manifest = joinpath(preload, "Pinned.toml")
+    write(manifest, "manifest_format = \"2.0\"\nproject_hash = \"before\"\n")
+    listing = joinpath(state, "tree.files")
+    write(listing, "benchmark/JuliaProject.toml\nbenchmark/Pinned.toml\n")
+    store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "tree.index"), "runner")
+    push!(LOAD_PATH, preload)
+    try
+        W.Skips.index_tree!(store)
+        before = W.Skips.map_environment(store, String[], ".")
+        write(manifest, "manifest_format = \"2.0\"\nproject_hash = \"after\"\n")
+        @test W.Skips.map_environment(store, String[], ".") != before
+    finally
+        pop!(LOAD_PATH)
+    end
+end
+
 @testset "skip sources must be existing directories inside the tree" begin
     tree = mktempdir()
     source = mkpath(joinpath(tree, "Toy", "src"))

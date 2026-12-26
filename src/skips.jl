@@ -59,7 +59,15 @@ The map covers calls across thread counts.
 function map_environment(store::Store, sources::AbstractVector{<:AbstractString}, project::AbstractString)::String
     preferences = sprint(io -> TOML.print(io, Base.get_preferences(); sorted = true))
     preference_hash = chomp(git(store, "hash-object", "--stdin"; input = preferences))
-    return string(Sys.MACHINE, ' ', store.code_hash, ' ', Fallout.environment_digest(store.tree, sources, project), ' ', preference_hash)
+    loaded_projects = String[]
+    for project_file in Base.load_path()
+        isfile(project_file) || continue
+        push!(loaded_projects, project_file)
+        manifest = Base.project_file_manifest_path(project_file)
+        isnothing(manifest) || push!(loaded_projects, manifest)
+    end
+    loaded_hashes = isempty(loaded_projects) ? "" : replace(chomp(git(store, "hash-object", "--no-filters", "--", loaded_projects...)), '\n' => ' ')
+    return join((Sys.MACHINE, store.code_hash, Fallout.environment_digest(store.tree, sources, project), preference_hash, loaded_hashes), ' ')
 end
 
 """Keep the Git repository beside the lane's index."""
