@@ -3199,6 +3199,32 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
 
 
 @JULIA_TESTS
+def test_a_live_map_after_a_preference_change_comes_from_the_new_constants(tmp_path: Path) -> None:
+    """A map that a warm daemon made on a package's old constants would skip, under the new preferences, a test that fails."""
+    repo, project = tmp_path / "repo", LIVE_FILES["Toy/Project.toml"] + f'\n[deps]\nDep = "{DEP_UUID}"\n'
+    constant = f'const KIND = get(Base.get_preferences(Base.UUID("{DEP_UUID}")), "kind", "default")'
+    files = {"Toy/Project.toml": project, "Toy/src/Toy.jl": "module Toy\nend\n", "Toy/test/Project.toml": LIVE_FILES["Toy/test/Project.toml"],
+             "Toy/Manifest.toml": f'manifest_format = "2.0"\n\n[[deps.Dep]]\npath = "../Dep"\nuuid = "{DEP_UUID}"\nversion = "1.0.0"\n',
+             "Dep/Project.toml": f'name = "Dep"\nuuid = "{DEP_UUID}"\nversion = "1.0.0"\n',
+             "Dep/src/Dep.jl": f"__precompile__(false)\nmodule Dep\n{constant}\nend\n",
+             "Toy/test/kind_tests.jl": '@testitem "default kind" begin\n    using Dep\n    @test Dep.KIND == "default"\nend\n',
+             "build.jl": 'println("BUILD ", Base.GIT_VERSION_INFO.commit_short)\n'}
+    config = LIVE_CONFIG.replace('project = "test"', 'project = "."').replace('"Toy/Project.toml"', '"Toy/Project.toml", "Toy/Manifest.toml"')
+    with own_daemon(repo, files, config + 'skip_sources = ["src"]\n') as state:
+        before = live_client((state, repo), "test")
+        assert before.returncode == 0, before.stdout + before.stderr
+        pid = daemon_pid(state)
+        (repo / "Toy/Project.toml").write_text(project + '\n[preferences.Dep]\nkind = "fast"\n')
+        mapped = live_client((state, repo), "test", "--write-map", "out/map")
+        assert mapped.returncode == 1 and daemon_pid(state) != pid, mapped.stdout + mapped.stderr
+        assert "wrote the map of 0 passed items" in mapped.stdout, mapped.stdout + mapped.stderr
+        build = live_client((state, repo), "run", "build.jl").stdout.split("BUILD ")[1].split()[0]
+        shutil.copytree(repo / "out/map", state / "toy/skips" / build)
+        after = live_client((state, repo), "test")
+        assert after.returncode == 1 and "secs default kind" in after.stdout, after.stdout + after.stderr
+
+
+@JULIA_TESTS
 def test_a_live_suite_cannot_write_a_map_for_a_tree_it_changes(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     tests = '''
