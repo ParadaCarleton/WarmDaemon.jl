@@ -291,12 +291,14 @@ end
     @test W.apply_edits(tree) === nothing
 end
 
-@testset "a new module whose own macro has the name of Julia's passes the syntax check" begin
+@testset "a new module whose own macro has the name of Julia's passes the syntax check: $kind" for (kind, opening, path, closing) in (
+        ("Plain", "", "Inner", ""), ("Nested", "module Outer\n", "Outer.GateBareNested", "end\n"))
     tree = mktempdir()
-    source, gate_module = load_gate_package(tree, "GateBare")
+    name = "GateBare" * kind
+    source, gate_module = load_gate_package(tree, name)
     W.record_stamps!(tree)
-    inner = "baremodule Inner\nmacro inbounds(ex)\n    7\nend\nseven() = @inbounds (1 = 2)\nend\n"
-    replace_file(source, "module GateBare\nanswer() = Inner.seven()\n$(inner)end\n")
+    inner = "baremodule $(last(split(path, '.')))\nmacro inbounds(ex)\n    7\nend\nseven() = @inbounds (1 = 2)\nend\n"
+    replace_file(source, "module $name\nanswer() = $path.seven()\n$opening$inner$(closing)end\n")
     @test W.apply_edits(tree) === nothing
     @test Base.invokelatest(gate_module.answer) == 7
 end

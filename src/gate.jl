@@ -95,10 +95,14 @@ function has_other_macro(statement::Expr, mod::Module)::Bool
     return any(part -> has_other_macro(part, mod), statement.args)
 end
 
-"""The loaded module that `module name` inside `mod` defines again, or `nothing` for a new one."""
+"""
+The loaded module that `module name` inside `mod` defines again, or `nothing` for a new one.
+The package's own declaration stands outside `root`, in a module that need not hold its name.
+"""
 function loaded_module(name::Symbol, mod::Union{Module, Nothing}, root::Module)::Union{Module, Nothing}
-    name === nameof(root) && return root
-    child = isnothing(mod) ? nothing : named_object(name, mod)
+    isnothing(mod) && return nothing
+    name === nameof(root) && Base.moduleroot(mod) !== root && return root
+    child = named_object(name, mod)
     return child isa Module ? child : nothing
 end
 
