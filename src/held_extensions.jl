@@ -9,7 +9,7 @@ const HELD_EXTENSIONS = Base.ExtensionId[]
 function in_tree(id::Base.PkgId, tree::AbstractString)::Bool
     root = Base.maybe_root_module(id)
     folder = isnothing(root) ? nothing : pkgdir(root)
-    return !isnothing(folder) && startswith(realpath(folder), joinpath(realpath(tree), ""))
+    return !isnothing(folder) && isdir(folder) && startswith(realpath(folder), joinpath(realpath(tree), ""))
 end
 
 """

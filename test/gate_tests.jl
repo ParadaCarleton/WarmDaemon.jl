@@ -60,6 +60,23 @@ end
     end
 end
 
+@testset "a removed package folder does not break extension discovery" begin
+    tree = mktempdir()
+    _, package = load_gate_package(tree, "GateRemovedExtensionParent")
+    id = Base.PkgId(package)
+    folder = joinpath(tree, "GateRemovedExtensionParent")
+    @test W.in_tree(id, tree)
+    @lock W.Revise.revise_lock begin
+        mv(folder, folder * ".moved")
+        try
+            @test !W.in_tree(id, tree)
+        finally
+            mv(folder * ".moved", folder)
+            filter!(!=(tree), LOAD_PATH)
+        end
+    end
+end
+
 @testset "a file stamp changes when a sync replaces the file" begin
     path = joinpath(mktempdir(), "file.jl")
     write(path, "answer() = 1\n")
