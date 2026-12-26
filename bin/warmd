@@ -697,16 +697,36 @@ def image_manifest_entries(manifest: Path) -> dict[str, list[dict[str, Any]]]:
     return document.get("deps", {})
 
 
-def image_mismatch(tree: Path, manifest: str, sources: dict[str, str]) -> str:
+def image_manifest_paths(stamped: Path, julia: str, projects: dict[Path, dict[str, Any]]) -> list[Path]:
+    """Find the stamped manifest and the manifests selected by the tree's projects for this Julia version."""
+    series = re.match(r"([0-9]+\.[0-9]+)\.", julia)
+    names = ["JuliaManifest.toml", "Manifest.toml"]
+    if series:
+        names[:0] = [f"JuliaManifest-v{series[1]}.toml", f"Manifest-v{series[1]}.toml"]
+
+    def selected(directory: Path) -> Path | None:
+        """Find the first manifest that Julia would select in this directory."""
+        return next((directory / name for name in names if (directory / name).is_file()), None)
+
+    paths = {selected(stamped.parent) or stamped}
+    for project, definition in projects.items():
+        explicit = definition.get("manifest")
+        override = project.parent / explicit if isinstance(explicit, str) else None
+        manifest = override if override is not None and override.is_file() else selected(project.parent)
+        if manifest is not None:
+            paths.add(manifest.resolve())
+    return sorted({path.resolve() for path in paths})
+
+
+def image_mismatch(tree: Path, manifest: str, julia: str, sources: dict[str, str]) -> str:
     """Why an image whose packages have `sources` cannot serve `tree` ("" when it can). An image package that the Manifest lacks does
     no harm unless it can activate an extension: code of the tree cannot name it. Julia ignores the preferences of an image package."""
     try:
-        listed = image_manifest_entries(tree / manifest)
         preferences: set[str] = set()
-        projects = []
+        projects = {}
         for project in image_project_paths(tree, read_config(tree)):
             definition = tomllib.loads(project.read_text())
-            projects.append(definition)
+            projects[project] = definition
             preferences.update(definition.get("preferences", {}))
             for name in ("JuliaLocalPreferences.toml", "LocalPreferences.toml"):
                 try:
@@ -714,15 +734,18 @@ def image_mismatch(tree: Path, manifest: str, sources: dict[str, str]) -> str:
                 except FileNotFoundError:
                     continue
                 break
+        manifests = [image_manifest_entries(path) for path in image_manifest_paths(tree / manifest, julia, projects)]
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ConfigError) as problem:
         return f"the tree's environment cannot be read: {problem}"
-    moved = sorted(name for name, source in sources.items() if any(entry.get("git-tree-sha1", entry.get("path", "")) != source for entry in listed.get(name, [])))
+    moved = sorted({name for listed in manifests for name, source in sources.items()
+                    if any(entry.get("git-tree-sha1", entry.get("path", "")) != source for entry in listed.get(name, []))})
     if moved:
         return f"the image holds other versions of {', '.join(moved)}"
-    packages = [entry for entries in listed.values() for entry in entries]
-    extensions = [triggers for entry in packages + projects for triggers in entry.get("extensions", {}).values()]
+    packages = [entry for listed in manifests for entries in listed.values() for entry in entries]
+    extensions = [triggers for entry in (*packages, *projects.values()) for triggers in entry.get("extensions", {}).values()]
     triggers = {name for names in extensions for name in ([names] if isinstance(names, str) else names)}
-    if extra := sorted(triggers & (sources.keys() - listed.keys())):
+    present = {name for listed in manifests for name in listed}
+    if extra := sorted(triggers & (sources.keys() - present)):
         return f"the tree lacks {', '.join(extra)}, and the image activates extensions with them"
     if chosen := sorted(preferences & sources.keys()):
         return f"the tree sets preferences of {', '.join(chosen)}, which an image ignores"
@@ -750,7 +773,7 @@ def find_image(home: Home, tree: Path) -> Image:
     path = home.image / "sysimage.so"
     if not path.is_file():
         return Image("none", None, julia, f"the system image file is missing: {path}")
-    if mismatch := image_mismatch(tree, manifest, sources):
+    if mismatch := image_mismatch(tree, manifest, julia, sources):
         return Image("none", None, julia, mismatch)
     return Image(hashlib.sha1(text).hexdigest(), path, julia, "")
 

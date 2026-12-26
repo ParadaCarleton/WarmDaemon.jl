@@ -892,6 +892,22 @@ def test_only_another_source_of_an_image_package_rejects_the_image(state: Path, 
     assert found.problem == ("" if moved is None else f"the image holds other versions of {moved}")
 
 
+@pytest.mark.parametrize(("name", "project"), [
+    ("Toy/Manifest-v1.13.toml", None),
+    ("Toy/test/JuliaManifest-v1.13.toml", None),
+    ("Toy/test/Custom.toml", 'manifest = "Custom.toml"\n'),
+])
+def test_an_image_checks_the_manifests_selected_by_the_project(
+    state: Path, tmp_path: Path, name: str, project: str | None
+) -> None:
+    tree, home = make_repo(tmp_path / "tree"), warmd.Home(state / "toy")
+    install(state, stamp_for(tree))
+    if project is not None:
+        (tree / HASHED[1]).write_text(project)
+    (tree / name).write_text(IMAGE_MANIFEST.replace("aaaa", "bbbb"))
+    assert warmd.find_image(home, tree).problem == "the image holds other versions of Dep"
+
+
 def test_an_image_from_another_os_is_ineligible_even_with_the_same_julia_build(state: Path, tmp_path: Path) -> None:
     tree, home = make_repo(tmp_path / "tree"), warmd.Home(state / "toy")
     host_os = os.uname().sysname
