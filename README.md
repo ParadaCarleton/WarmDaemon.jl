@@ -42,7 +42,7 @@ The agent runs the daemon at nice 20 without a QoS clamp. On an idle 8-core Mac,
 The plist sets launchd's `ProcessType` to `Interactive` to remove the default CPU and I/O throttling.
 With the default type, a busy thread got 0.60 to 0.68 of a CPU (17 runs of 2 s on a mostly idle Mac), and 0.90 to 1.00 with `Interactive` (19 runs).
 The plist sets `LowPriorityIO`, so the daemon's disk use yields to the user's.
-The Mac needs `python3` 3.11 or later first in `PATH` and juliaup in `~/.juliaup/bin`. The `fork` channel has no macOS build, so a start with `julia = "fork"` fails at once and says so.
+The Mac needs `python3` 3.11 or later first in `PATH` and juliaup in `~/.juliaup/bin`.
 
 Install on a box before a boxrun job that runs warmd starts there: boxrun binds `~/.local/state/warmd` writable only when it exists at job start.
 

@@ -2963,18 +2963,6 @@ def test_a_live_stop_ends_the_daemon_and_the_loop_starts_another(live: tuple[Pat
     assert daemon_pid(state) != pid
 
 
-def test_a_mac_daemon_refuses_the_fork_channel_and_says_so(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The fork channel is a Linux build: a Mac fails the start at once, and the fault file tells the client."""
-    make_repo(state / "toy" / "tree", CONFIG.replace('name = "toy"', 'name = "toy"\njulia = "fork"'))
-    monkeypatch.setattr(warmd, "STATE", state)
-    monkeypatch.setattr(warmd.sys, "platform", "darwin")
-    monkeypatch.setenv("WARMD_SUPERVISED", "1")
-    monkeypatch.setenv("WARMD_THREADS", "2")
-    with pytest.raises(SystemExit) as stopped:
-        warmd.daemon("toy")
-    assert stopped.value.code == 2 and "Julia channel fork, which has no macOS build" in (state / "toy" / "fault").read_text()
-
-
 def test_a_mac_daemon_reports_an_unknown_cpu_count_to_waiting_clients(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     make_repo(state / "toy" / "tree")
     monkeypatch.setattr(warmd, "STATE", state)

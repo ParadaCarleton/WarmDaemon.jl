@@ -1030,8 +1030,6 @@ def daemon(name: str) -> int:
             fail(f"malformed tree: {problem}")
         if missing := [name for name in hashed_files(config) if not (home.tree / name).is_file()]:
             fail(f"malformed tree: {', '.join(missing)} missing under {home.tree}; run warmd from the repository root")
-        if sys.platform == "darwin" and config.julia == "fork":
-            fail("warmd.toml asks for the Julia channel fork, which has no macOS build; run this repository on a Linux box")
         project = home.tree / config.package / config.project
         load_path = ["@", *(str(home.tree / config.package / env) for env in config.preload), str(CODE), "@stdlib"]
         image = find_image(home, home.tree, ignored=config.image_ignores)
