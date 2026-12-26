@@ -37,7 +37,11 @@ end
 """Load each held extension whose triggers are loaded. One that fails joins Julia's failed extensions."""
 function load_held_extensions!()::Nothing
     @lock Base.require_lock begin
-        ready = filter(extension -> all(Base.root_module_exists, Base.EXT_PRIMED[extension.id]), HELD_EXTENSIONS)
+        ready = filter(HELD_EXTENSIONS) do extension
+            all(Base.EXT_PRIMED[extension.id]) do trigger
+                Base.root_module_exists(trigger) && !haskey(Base.package_locks, trigger)
+            end
+        end
         filter!(!in(ready), HELD_EXTENSIONS)
         for extension in sort!(ready; by = extension -> extension.n_total_triggers)
             loaded = from_source(() -> Base.run_extension_callbacks(extension))
@@ -51,4 +55,4 @@ function load_held_extensions!()::Nothing
 end
 
 """Julia calls this after each package that it loads: the package can be the last trigger of a held extension."""
-note_loaded_package(::Base.PkgId)::Nothing = isempty(HELD_EXTENSIONS) ? nothing : load_held_extensions!()
+note_loaded_package(::Base.PkgId)::Nothing = load_held_extensions!()

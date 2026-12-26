@@ -2955,19 +2955,26 @@ def test_a_live_extension_of_a_revised_package_loads_against_the_revised_code(tm
 
 @JULIA_TESTS
 def test_a_live_first_load_of_a_trigger_after_an_edit_extends_the_new_function(tmp_path: Path) -> None:
-    """The case of the test above without a failure before it: the first job with the trigger already passes."""
+    """Load the revised extension after its trigger finishes initialization."""
     repo, trigger = tmp_path / "repo", 'Trigger = "3c9e7a5d-1b2f-4d6e-8a0c-5e7f9b1d3a2c"\n'
+    nested = 'Nested = "6a2d8f4b-9c1e-4b3a-a5d7-2e4f6a8c0b1d"\n'
     files = {"Toy/Project.toml": LIVE_FILES["Toy/Project.toml"] + "\n[weakdeps]\n" + trigger + '\n[extensions]\nToyTriggerExt = "Trigger"\n',
              "Toy/src/Toy.jl": "module Toy\nend\n", "Toy/ext/ToyTriggerExt.jl": "module ToyTriggerExt\nusing Toy, Trigger\nend\n",
-             "Toy/test/Project.toml": LIVE_FILES["Toy/test/Project.toml"].replace("[deps]\n", "[deps]\n" + trigger) + 'Trigger = {path = "../../Trigger"}\n',
-             "Trigger/Project.toml": 'name = "Trigger"\nuuid = "3c9e7a5d-1b2f-4d6e-8a0c-5e7f9b1d3a2c"\nversion = "0.1.0"\n',
-             "Trigger/src/Trigger.jl": "module Trigger\nend\n",
+             "Toy/test/Project.toml": (LIVE_FILES["Toy/test/Project.toml"].replace("[deps]\n", "[deps]\n" + trigger + nested)
+                                       + 'Trigger = {path = "../../Trigger"}\nNested = {path = "../../Nested"}\n'),
+             "Trigger/Project.toml": ('name = "Trigger"\nuuid = "3c9e7a5d-1b2f-4d6e-8a0c-5e7f9b1d3a2c"\nversion = "0.1.0"\n'
+                                      + "\n[deps]\n" + nested),
+             "Trigger/src/Trigger.jl": ('__precompile__(false)\nmodule Trigger\nconst READY = Ref(false)\n'
+                                        'function __init__()\n    Base.require(@__MODULE__, :Nested)\n    READY[] = true\nend\nend\n'),
+             "Nested/Project.toml": 'name = "Nested"\nuuid = "6a2d8f4b-9c1e-4b3a-a5d7-2e4f6a8c0b1d"\nversion = "0.1.0"\n',
+             "Nested/src/Nested.jl": "module Nested\nend\n",
              "args.jl": LIVE_FILES["args.jl"], "trigger.jl": 'using Toy, Trigger\nprintln("EXTENDED ", Base.invokelatest(Toy.extended))\n'}
     with own_daemon(repo, files, LIVE_CONFIG) as state:
         assert live_client((state, repo), "run", "args.jl").returncode == 0
         pid = daemon_pid(state)
         (repo / "Toy/src/Toy.jl").write_text("module Toy\nfunction extended end\nend\n")
-        (repo / "Toy/ext/ToyTriggerExt.jl").write_text("module ToyTriggerExt\nusing Toy, Trigger\nToy.extended() = 7\nend\n")
+        (repo / "Toy/ext/ToyTriggerExt.jl").write_text(
+            "module ToyTriggerExt\nusing Toy, Trigger\n@assert Trigger.READY[]\nToy.extended() = 7\nend\n")
         done = live_client((state, repo), "run", "trigger.jl")
         assert done.returncode == 0 and "EXTENDED 7" in done.stdout and daemon_pid(state) == pid, done.stdout + done.stderr
 
