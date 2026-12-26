@@ -628,7 +628,7 @@ def run(kind: str, script: str, args: list[str]) -> int:
     with take_lock(home.lock, "another warmd client"):
         require_side_owner(home, lane, config.name)
         home.tree.mkdir(exist_ok=True)
-        with take_lock(home.sync_lock, "the daemon's start"):
+        with take_lock(home.sync_lock, "the daemon, which starts or ends a stopped job,"):
             sync_tree(home.tree, files, root)
             want_hash = config_hash(home.tree)
         found = wait_for_daemon(home, want_hash, ignored=config.image_ignores)

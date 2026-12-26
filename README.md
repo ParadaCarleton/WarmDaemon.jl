@@ -212,6 +212,7 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - A client that leaves during a load ends the daemon and its child processes.
 - When a client leaves during a run, the daemon polls the job's main task for a wait at which to send an `InterruptException`.
 - Only the job's main task receives an interrupt.
+- The next client syncs its files after the stopped job ends, so that job reads no newer file.
 - When the job ends, the daemon ends its child processes and releases memory.
 - The daemon accepts the next request after a one-second sample below 0.25 cores of CPU use.
 - The daemon gives the job, its cleanup and the sample 600 s in total after the client disconnects.

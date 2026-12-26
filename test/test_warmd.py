@@ -2681,6 +2681,34 @@ end
 
 
 @JULIA_TESTS
+def test_a_stopped_job_reads_no_file_of_the_next_client(tmp_path: Path) -> None:
+    """A stopped job that still computes includes a helper later, while the next client waits with a newer one."""
+    repo = tmp_path / "repo"
+    late = """println("WAITING"); flush(stdout)
+stop = time() + 6; while time() < stop; GC.safepoint(); end
+write(joinpath(ARGS[1], "seen"), read(joinpath(@__DIR__, "helper.txt")))
+wait(Condition())
+"""
+    with own_daemon(repo, {**LIVE_FILES, "late.jl": late.replace("ARGS[1]", repr(str(tmp_path)).replace("'", '"')), "helper.txt": "old"}, LIVE_CONFIG) as state:
+        live = (state, repo)
+        first = live_client(live, "run", "args.jl")
+        assert first.returncode == 0, first.stdout + first.stderr
+        environment = {**os.environ, "WARMD_STATE": str(state), "WARMD_WAIT_SECONDS": "900", "OMP_NUM_THREADS": "2"}
+        with (tmp_path / "leaving.log").open("w") as stream:
+            leaving = subprocess.Popen([str(CLIENT), "run", "late.jl"], cwd=repo, stdout=stream, stderr=subprocess.STDOUT, env=environment)
+            deadline = time.monotonic() + 60
+            while "WAITING" not in (reply := (tmp_path / "leaving.log").read_text()):
+                assert leaving.poll() is None and time.monotonic() < deadline, reply
+                time.sleep(0.05)
+            leaving.kill()
+            leaving.wait(timeout=10)
+        (repo / "helper.txt").write_text("new")
+        after = live_client(live, "run", "args.jl")
+        assert after.returncode == 0, after.stdout + after.stderr
+        assert (tmp_path / "seen").read_text() == "old"
+
+
+@JULIA_TESTS
 def test_a_failed_revision_cleans_up_its_subprocess(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     with own_daemon(repo, LIVE_FILES, LIVE_CONFIG) as state:

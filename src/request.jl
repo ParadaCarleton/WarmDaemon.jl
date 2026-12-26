@@ -357,15 +357,20 @@ function serve_request(request::Request, script_module::Module)::Int
     # The load reads the daemon's environment: a client's would set what every later run's packages saw at their start.
     loaded || load_for_first_run()
     loading[] = false
-    children_before = child_pids()  # before the edits, whose code can start a process too
-    problem = if loaded
-        open(ENV["WARMD_SYNC_LOCK"], "a") do sync_lock
-            flock_exclusive(sync_lock)
-            apply_edits(SETTINGS[].tree)
-        end
-    else
-        nothing
+    # Until the request ends: a job that outlives its client can still include files, so the next client must not sync yet.
+    return open(ENV["WARMD_SYNC_LOCK"], "a") do sync_lock
+        flock_exclusive(sync_lock)
+        run_on_tree(request, script_module, busy; apply = loaded)
     end
+end
+
+"""
+Run `request`, after the tree's edits if `apply`, and clean up after it.
+Clear `busy` when the daemon is ready for the next request. The caller holds the tree's sync lock.
+"""
+function run_on_tree(request::Request, script_module::Module, busy::Threads.Atomic{Bool}; apply::Bool)::Int
+    children_before = child_pids()  # before the edits, whose code can start a process too
+    problem = apply ? apply_edits(SETTINGS[].tree) : nothing
     if CLIENT_LEFT[] || !isnothing(problem)
         try
             end_leftover_children!(children_before)
