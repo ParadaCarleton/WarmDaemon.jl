@@ -2920,6 +2920,59 @@ def test_a_live_extension_fixed_after_a_failed_load_initializes_once(tmp_path: P
 
 
 @JULIA_TESTS
+def test_a_live_extension_of_a_revised_package_loads_against_the_revised_code(tmp_path: Path) -> None:
+    """Regression: a daemon applied an edit before the first job loaded the trigger. Julia compiled the extension against the
+    package's first cache file, which lacked the new function, and every later job failed."""
+    repo, trigger = tmp_path / "repo", 'Trigger = "3c9e7a5d-1b2f-4d6e-8a0c-5e7f9b1d3a2c"\n'
+    source = "module Toy\nconst SCALE = 1\nnorm1(x) = SCALE * abs(x)\nend\n"
+    extension = "module ToyTriggerExt\nusing Toy, Trigger\nToy.extended(::Trigger.Thing) = Toy.norm1(-ANSWER)\nconst ANSWER = 2\nend\n"
+    files = {"Toy/Project.toml": LIVE_FILES["Toy/Project.toml"] + "\n[weakdeps]\n" + trigger + '\n[extensions]\nToyTriggerExt = "Trigger"\n',
+             "Toy/src/Toy.jl": source, "Toy/ext/ToyTriggerExt.jl": "module ToyTriggerExt\nusing Toy, Trigger\nend\n",
+             "Toy/test/Project.toml": LIVE_FILES["Toy/test/Project.toml"].replace("[deps]\n", "[deps]\n" + trigger) + 'Trigger = {path = "../../Trigger"}\n',
+             "Trigger/Project.toml": 'name = "Trigger"\nuuid = "3c9e7a5d-1b2f-4d6e-8a0c-5e7f9b1d3a2c"\nversion = "0.1.0"\n',
+             "Trigger/src/Trigger.jl": "module Trigger\nstruct Thing end\nend\n",
+             "args.jl": LIVE_FILES["args.jl"], "trigger.jl": 'using Toy, Trigger\nprintln("EXTENDED ", Base.invokelatest(Toy.extended, Trigger.Thing()))\n'}
+    with own_daemon(repo, files, LIVE_CONFIG) as state:
+        def ran(script: str, code: int = 0) -> str:
+            done = live_client((state, repo), "run", script)
+            output = done.stdout + done.stderr
+            assert done.returncode == code, output + (state / "loop.log").read_text()[-4000:]
+            return output
+
+        ran("args.jl")
+        pid = daemon_pid(state)
+        # The extension needs a function that the package still lacks: the run fails, and the next edit mends it.
+        (repo / "Toy/ext/ToyTriggerExt.jl").write_text(extension)
+        (repo / "Toy/src/Toy.jl").write_text(source.replace("SCALE = 1", "SCALE = 3"))
+        assert "`extended` not defined" in ran("trigger.jl", code=1)
+        (repo / "Toy/src/Toy.jl").write_text(source.replace("SCALE = 1", "SCALE = 3").replace("norm1(x)", "function extended end\nnorm1(x)"))
+        assert "EXTENDED 6" in ran("trigger.jl")
+        # Revise tracks an extension that came from source.
+        (repo / "Toy/ext/ToyTriggerExt.jl").write_text(extension.replace("Toy.norm1(-ANSWER)", "10 * Toy.norm1(-ANSWER)"))
+        assert "EXTENDED 60" in ran("trigger.jl")
+        assert daemon_pid(state) == pid
+
+
+@JULIA_TESTS
+def test_a_live_first_load_of_a_trigger_after_an_edit_extends_the_new_function(tmp_path: Path) -> None:
+    """The case of the test above without a failure before it: the first job with the trigger already passes."""
+    repo, trigger = tmp_path / "repo", 'Trigger = "3c9e7a5d-1b2f-4d6e-8a0c-5e7f9b1d3a2c"\n'
+    files = {"Toy/Project.toml": LIVE_FILES["Toy/Project.toml"] + "\n[weakdeps]\n" + trigger + '\n[extensions]\nToyTriggerExt = "Trigger"\n',
+             "Toy/src/Toy.jl": "module Toy\nend\n", "Toy/ext/ToyTriggerExt.jl": "module ToyTriggerExt\nusing Toy, Trigger\nend\n",
+             "Toy/test/Project.toml": LIVE_FILES["Toy/test/Project.toml"].replace("[deps]\n", "[deps]\n" + trigger) + 'Trigger = {path = "../../Trigger"}\n',
+             "Trigger/Project.toml": 'name = "Trigger"\nuuid = "3c9e7a5d-1b2f-4d6e-8a0c-5e7f9b1d3a2c"\nversion = "0.1.0"\n',
+             "Trigger/src/Trigger.jl": "module Trigger\nend\n",
+             "args.jl": LIVE_FILES["args.jl"], "trigger.jl": 'using Toy, Trigger\nprintln("EXTENDED ", Base.invokelatest(Toy.extended))\n'}
+    with own_daemon(repo, files, LIVE_CONFIG) as state:
+        assert live_client((state, repo), "run", "args.jl").returncode == 0
+        pid = daemon_pid(state)
+        (repo / "Toy/src/Toy.jl").write_text("module Toy\nfunction extended end\nend\n")
+        (repo / "Toy/ext/ToyTriggerExt.jl").write_text("module ToyTriggerExt\nusing Toy, Trigger\nToy.extended() = 7\nend\n")
+        done = live_client((state, repo), "run", "trigger.jl")
+        assert done.returncode == 0 and "EXTENDED 7" in done.stdout and daemon_pid(state) == pid, done.stdout + done.stderr
+
+
+@JULIA_TESTS
 def test_a_live_run_writes_a_relative_output_into_the_job_directory(live: tuple[Path, Path]) -> None:
     """Regression: the daemon ran scripts in its tree, so a relative output path wrote into home."""
     state, repo = live

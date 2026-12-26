@@ -292,6 +292,9 @@ function retried_extension_problems()::Vector{String}
     return sort!(union((failed.problem for failed in values(UNPROVEN)), extension_problems()))
 end
 
+"""Whether this daemon has applied an edit to the tree's sources."""
+const REVISED = Ref(false)
+
 """Reason to restart before the next request: a failed revision, or a run whose methods cannot be told from a package's."""
 const RESTART_REASON = Ref{Union{Nothing, String}}(nothing)
 
@@ -337,12 +340,15 @@ function apply_edits(tree::AbstractString)::Union{Nothing, String}
             isempty(broken) || return "Syntax errors, so no edit was applied:\n" * join(broken, "\n")
             world = Base.get_world_counter()
             changed = stamp_and_queue!(sources, edited) > 0
+            REVISED[] |= changed
             changed |= follow_environment!(tree)
+            REVISED[] && hold_extensions!(tree)  # first: Revise retries Julia's failed extensions
             problem = revise_pending!()
             if isnothing(problem)
                 deferred = @lock Revise.revise_lock [joinpath(Revise.basedir(data), file)
                     for (data, file) in Revise.revision_queue if haskey(Revise.missing_file_times, (data, file))]
                 if isempty(deferred)
+                    load_held_extensions!()
                     failed = retried_extension_problems()
                     problem = isempty(failed) ? nothing : join(failed, "\n")
                 else
