@@ -95,7 +95,12 @@ end
 function installed_map(store::Store, path::AbstractString)::Fallout.CoverageMap
     map = Fallout.read_map(path)
     known = success(pipeline(addenv(`git cat-file -e $(map.commit)`, git_variables(store)...); stderr = devnull))
-    known || git(store, "fetch", "--quiet", joinpath(map_folder(store), BUNDLE), "+refs/heads/map:refs/heads/map")
+    if !known
+        bundle = joinpath(map_folder(store), BUNDLE)
+        git(store, "fetch", "--quiet", bundle, "+refs/heads/map:refs/warmd/imported-map")
+        imported = chomp(git(store, "rev-parse", "refs/warmd/imported-map"))
+        imported == map.commit || error("warmd: $path and $bundle name different trees")
+    end
     return map
 end
 

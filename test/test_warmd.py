@@ -3023,8 +3023,8 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
              '@testitem "broken" begin\n    @test Toy.broken(1) == 2\nend\n')
     files = {name: text for name, text in LIVE_FILES.items() if name.endswith("Project.toml")} | {"Toy/src/Toy.jl": source, test_file: tests}
     with own_daemon(repo, files, LIVE_CONFIG + 'skip_sources = ["src"]\n') as state:
-        def ran(*args: str) -> tuple[set[str], subprocess.CompletedProcess[str]]:
-            done = live_client((state, repo), "test", *args)
+        def ran(*args: str, **env: str) -> tuple[set[str], subprocess.CompletedProcess[str]]:
+            done = live_client((state, repo), "test", *args, **env)
             return set(re.findall(r"DONE \(\d+/\d+\) \S+ secs (\w+)", done.stdout, re.MULTILINE)), done
 
         everything = {"twice", "thrice", "broken"}
@@ -3036,8 +3036,11 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
         build = live_client((state, repo), "run", "build.jl")
         installed = state / "toy/skips" / build.stdout.split()[0]
         shutil.copytree(repo / "out/map", installed)
+        # A different box has no reference or object from the producer's private Git repository.
+        shutil.rmtree(state / "toy/tree.git")
+        (state / "toy/tree.index").unlink()
 
-        names, unchanged = ran()
+        names, unchanged = ran(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="init.defaultBranch", GIT_CONFIG_VALUE_0="map")
         assert names == {"broken"} and unchanged.returncode == 1 and "2 of 3 items skipped" in unchanged.stdout, unchanged.stdout + unchanged.stderr
         (repo / "Toy/src/Toy.jl").write_text(source.replace("2x", "x + x"))
         names, edited = ran()
