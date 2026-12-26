@@ -205,19 +205,39 @@ function missing_dropped_source(id::Base.PkgId)::Bool
     return any(path -> !isfile(path), paths)
 end
 
+"""Check whether an extension of a package in `entry` could use a dropped trigger."""
+function has_dropped_trigger(entry::Pkg.Types.PackageEntry, dropped::AbstractSet{Base.PkgId})::Bool
+    for names in values(entry.exts), name in (names isa AbstractString ? (names,) : names)
+        uuid = get(entry.weakdeps, name, get(entry.deps, name, nothing))
+        isnothing(uuid) && continue
+        Base.PkgId(uuid, name) in dropped && return true
+    end
+    return false
+end
+
+"""Return true if Julia can use a dropped package for an existing or future extension."""
+function extension_uses_dropped_package(dropped::AbstractSet{Base.PkgId}, manifest::AbstractString)::Bool
+    primed = @lock Base.require_lock any(triggers -> any(in(dropped), triggers), values(Base.EXT_PRIMED))
+    return primed || any(entry -> has_dropped_trigger(entry, dropped), values(Pkg.Types.read_manifest(String(manifest)).deps))
+end
+
 """
 Return the reason this process cannot follow `manifest`.
 Restart for a loaded package with a new source.
 Restart if Revise still tracks a missing file of a dropped package.
+Restart if an extension can use a dropped package.
 """
 function dependency_problem(installed::AbstractDict, manifest::Union{Nothing, AbstractString})::Union{Nothing, String}
     (isnothing(manifest) || !isfile(manifest)) && return "the active manifest is missing and needs to be resolved again"
     current = package_sources(manifest)
     moved = sort!([id.name for (id, source) in current if get(installed, id, nothing) != source && Base.root_module_exists(id)])
     isempty(moved) || return "loaded dependencies changed: " * join(moved, ", ")
-    missing = sort!([id.name for id in keys(installed)
-                     if !haskey(current, id) && Base.root_module_exists(id) && missing_dropped_source(id)])
-    return isempty(missing) ? nothing : "dropped dependencies have missing source files: " * join(missing, ", ")
+    dropped = Set{Base.PkgId}(id for id in keys(installed) if !haskey(current, id) && Base.root_module_exists(id))
+    isempty(dropped) && return nothing
+    missing = sort!([id.name for id in dropped if missing_dropped_source(id)])
+    isempty(missing) || return "dropped dependencies have missing source files: " * join(missing, ", ")
+    extension_uses_dropped_package(dropped, manifest) && return "an extension can use a dropped dependency"
+    return nothing
 end
 
 """

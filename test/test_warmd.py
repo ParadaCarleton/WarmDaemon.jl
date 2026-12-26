@@ -3102,6 +3102,54 @@ def test_a_live_daemon_stays_when_a_tree_drops_a_loaded_package(tmp_path: Path) 
 
 
 @JULIA_TESTS
+@pytest.mark.parametrize("load_parent_before_drop", [True, False])
+def test_a_live_daemon_restarts_when_a_dropped_dependency_can_trigger_an_extension(
+    tmp_path: Path, load_parent_before_drop: bool
+) -> None:
+    repo = tmp_path / "repo"
+    parent_uuid = "1c6c6a21-ffa0-484e-82ff-f5dd9bb326a3"
+    with_parent = LIVE_FILES["Toy/Project.toml"] + f'\n[deps]\nParentPkg = "{parent_uuid}"\n'
+    project_dep = f'Dep = "{DEP_UUID}"\n'
+    manifest_parent = f"""manifest_format = "2.0"
+
+[[deps.ParentPkg]]
+path = "../ParentPkg"
+uuid = "{parent_uuid}"
+version = "1.0.0"
+
+    [deps.ParentPkg.weakdeps]
+    {project_dep}
+    [deps.ParentPkg.extensions]
+    ParentDepExt = "Dep"
+"""
+    manifest_dep = f'\n[[deps.Dep]]\npath = "../Dep"\nuuid = "{DEP_UUID}"\nversion = "1.0.0"\n'
+    files = {**LIVE_FILES, "Toy/Project.toml": with_parent + project_dep,
+             "Toy/Manifest.toml": manifest_parent + manifest_dep,
+             "Dep/Project.toml": f'name = "Dep"\nuuid = "{DEP_UUID}"\nversion = "1.0.0"\n',
+             "Dep/src/Dep.jl": "module Dep\nend\n",
+             "ParentPkg/Project.toml": f'name = "ParentPkg"\nuuid = "{parent_uuid}"\nversion = "1.0.0"\n'
+                                      f'\n[weakdeps]\n{project_dep}\n[extensions]\nParentDepExt = "Dep"\n',
+             "ParentPkg/src/ParentPkg.jl": "module ParentPkg\nanswer(x) = :fallback\nend\n",
+             "ParentPkg/ext/ParentDepExt.jl": "module ParentDepExt\nusing ParentPkg, Dep\nParentPkg.answer(::Int) = :extension\nend\n",
+             "load_dep.jl": "using Dep\n",
+             "load_both.jl": 'using Dep, ParentPkg\nprintln("ANSWER ", ParentPkg.answer(1))\n',
+             "answer.jl": 'using ParentPkg\nprintln("ANSWER ", ParentPkg.answer(1))\n'}
+    config = LIVE_CONFIG.replace('project = "test"', 'project = "."').replace('"Toy/Project.toml"', '"Toy/Project.toml", "Toy/Manifest.toml"')
+    with own_daemon(repo, files, config) as state:
+        live = (state, repo)
+        first = live_client(live, "run", "load_both.jl" if load_parent_before_drop else "load_dep.jl")
+        assert first.returncode == 0, first.stdout + first.stderr
+        if load_parent_before_drop:
+            assert "ANSWER extension" in first.stdout, first.stdout + first.stderr
+        pid = daemon_pid(state)
+        (repo / "Toy" / "Project.toml").write_text(with_parent)
+        (repo / "Toy" / "Manifest.toml").write_text(manifest_parent)
+        dropped = live_client(live, "run", "answer.jl")
+        assert dropped.returncode == 0 and "ANSWER fallback" in dropped.stdout, dropped.stdout + dropped.stderr
+        assert daemon_pid(state) != pid and "an extension can use a dropped dependency" in dropped.stderr, dropped.stderr
+
+
+@JULIA_TESTS
 def test_a_live_daemon_applies_a_changed_constant_and_function(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     source_name = "Toy/src/Toy.jl"
