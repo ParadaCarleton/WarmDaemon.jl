@@ -678,8 +678,9 @@ function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::M
         println(stderr, "warmd: ", request)
         return 64
     end
+    map_folder = isnothing(request.map_folder) ? nothing : abspath(request.map_folder)
     skipping = !isnothing(suite.skip_paths) && !isnothing(SKIP_STORE[])
-    if !isnothing(request.map_folder) && !skipping
+    if !isnothing(map_folder) && !skipping
         println(stderr, "warmd: $WRITE_MAP needs test.skip_sources in warmd.toml, and a daemon")
         return 64
     end
@@ -698,11 +699,11 @@ function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::M
     """Run the selected items with the configured profile hook."""
     run_once(selection::ItemSelection)::NamedTuple =
         run_suite(files; setup_files, SETTINGS[].gpu_packages, selection, chosen, start_profile = profile(selection),
-                  collect_outcomes = !isnothing(request.map_folder))
+                  collect_outcomes = !isnothing(map_folder))
     request.gpu_only && return run_once(GpuItems).passed ? 0 : 1
-    if !isnothing(request.map_folder)
+    if !isnothing(map_folder)
         finished = run_once(AllItems)
-        record_map(request.map_folder, suite.skip_paths, finished)
+        record_map(map_folder, suite.skip_paths, finished)
         return finished.passed ? 0 : 1
     end
     return run_with_cpu_floor(run_once, isempty(request.names) && isnothing(chosen) ? suite.cpu_use_floor : nothing)

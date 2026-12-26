@@ -3018,7 +3018,7 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
     repo, test_file = tmp_path / "repo", "Toy/test/reach_tests.jl"
     source = "module Toy\ntwice(x) = 2x\nthrice(x) = 3x\nbroken(x) = x\nend\n"
     tests = ("@testsetup module Shared\nvalue() = 1\nend\n"
-             '@testitem "twice" begin\n    @test Toy.twice(2) == 4\nend\n'
+             '@testitem "twice" tags = [:alone] begin\n    haskey(ENV, "TOY_CHANGE_CWD") && cd(mktempdir())\n    @test Toy.twice(2) == 4\nend\n'
              '@testitem "thrice" setup = [Shared] begin\n    @test Toy.thrice(Shared.value()) == 3\nend\n'
              '@testitem "broken" begin\n    @test Toy.broken(1) == 2\nend\n')
     files = {name: text for name, text in LIVE_FILES.items() if name.endswith("Project.toml")} | {"Toy/src/Toy.jl": source, test_file: tests}
@@ -3030,7 +3030,7 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
         everything = {"twice", "thrice", "broken"}
         names, without_map = ran()
         assert names == everything and "WARMD-SKIPS none: this box has no map" in without_map.stdout, without_map.stdout + without_map.stderr
-        names, mapped = ran("--write-map", "out/map")
+        names, mapped = ran("--write-map", "out/map", TOY_CHANGE_CWD="1")
         assert names == everything and mapped.returncode == 1 and "wrote the map of 2 passed items" in mapped.stdout, mapped.stdout + mapped.stderr
         (repo / "build.jl").write_text("println(Base.GIT_VERSION_INFO.commit_short)\n")
         build = live_client((state, repo), "run", "build.jl")
