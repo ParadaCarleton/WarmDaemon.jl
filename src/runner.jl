@@ -462,7 +462,7 @@ Use `chosen` to skip covered items with no selection reason.
 Fail when all selected items skip and report their skip reasons.
 Print the suite summary.
 Return its pass status, CPU use and warmth.
-Return each item's outcome when `collect_outcomes` is true.
+Return each item's outcome when `collect_outcomes` is true and the shared items held the world age.
 Measure CPU use and warmth through the end of the shared CPU items.
 Return `nothing` for CPU use when no shared CPU item ran.
 Call `start_profile` before the shared items start.
@@ -710,9 +710,13 @@ function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::M
         finished = run_once(AllItems)
         if isnothing(finished.outcomes)
             println("WARMD-SKIPS no map written: a shared item moved the world age")
-        else
-            record_map(map_folder, suite.skip_paths, finished, previous, commit, world)
+            return 1
         end
+        if !isempty(extension_problems())
+            println("WARMD-SKIPS no map written: a package extension failed to load")
+            return 1
+        end
+        record_map(map_folder, suite.skip_paths, finished, previous, commit, world)
         return finished.passed ? 0 : 1
     end
     return run_with_cpu_floor(run_once, isempty(request.names) ? suite.cpu_use_floor : nothing)

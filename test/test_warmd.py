@@ -2856,7 +2856,8 @@ def test_a_live_daemon_loads_its_mooncake_hook_from_the_stacked_environment(tmp_
 
 
 @JULIA_TESTS
-def test_a_live_run_fails_until_its_failed_extension_loads(tmp_path: Path) -> None:
+@pytest.mark.parametrize("write_map", [False, True])
+def test_a_live_run_fails_until_its_failed_extension_loads(tmp_path: Path, write_map: bool) -> None:
     """Regression: an extension that a run's load triggered failed only into the daemon log, as MooncakeCUDAExt can.
     Its parent lives outside the tree, so the gate must check every package's extensions."""
     repo, outside = tmp_path / "repo", tmp_path / "Outside"
@@ -2872,8 +2873,13 @@ def test_a_live_run_fails_until_its_failed_extension_loads(tmp_path: Path) -> No
     files = {**{name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/") or name == "args.jl"},
              "Toy/test/Project.toml": test_project, "Trigger/Project.toml": 'name = "Trigger"\nuuid = "3c9e7a5d-1b2f-4d6e-8a0c-5e7f9b1d3a2c"\nversion = "0.1.0"\n',
              "Trigger/src/Trigger.jl": "module Trigger\nend\n", "trigger.jl": 'using Outside, Trigger\nprintln("loaded")\n'}
-    with own_daemon(repo, files, LIVE_CONFIG) as state:
-        first = live_client((state, repo), "run", "trigger.jl")
+    config = LIVE_CONFIG
+    if write_map:
+        files["Toy/test/extension_tests.jl"] = '@testitem "loads trigger" begin\n    using Outside, Trigger\n    println("loaded")\n    @test true\nend\n'
+        config += 'skip_sources = ["src"]\n'
+    request = ("test", "--write-map", "map") if write_map else ("run", "trigger.jl")
+    with own_daemon(repo, files, config) as state:
+        first = live_client((state, repo), *request)
         pid = daemon_pid(state)
         second = live_client((state, repo), "run", "args.jl")
         assert daemon_pid(state) == pid, second.stdout + second.stderr
@@ -2884,6 +2890,9 @@ def test_a_live_run_fails_until_its_failed_extension_loads(tmp_path: Path) -> No
     assert "loaded" in first.stdout and problem in first.stdout + first.stderr, every
     assert "ARGS" not in second.stdout and problem in second.stdout + second.stderr, every
     assert "restart the daemon by hand" in second.stdout + second.stderr, every
+    if write_map:
+        assert "no map written: a package extension failed to load" in first.stdout, every
+        assert not (repo / "map/map.toml").exists()
 
 
 @JULIA_TESTS
