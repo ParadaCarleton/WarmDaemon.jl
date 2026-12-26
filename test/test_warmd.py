@@ -2681,6 +2681,31 @@ end
 
 
 @JULIA_TESTS
+def test_a_failed_revision_cleans_up_its_subprocess(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    with own_daemon(repo, LIVE_FILES, LIVE_CONFIG) as state:
+        live = (state, repo)
+        first = live_client(live, "run", "args.jl")
+        assert first.returncode == 0, first.stdout + first.stderr
+        source = repo / "Toy" / "src" / "Toy.jl"
+        source.write_text(source.read_text().replace("module Toy\n", """module Toy
+const BROKEN_REVISION = let
+    child = run(`sleep 60`; wait = false)
+    write("failed-revision-child.pid", string(getpid(child)))
+    error("revision failed after spawning a child")
+end
+""", 1))
+        failed = live_client(live, "run", "args.jl")
+        assert failed.returncode == 1, failed.stdout + failed.stderr
+        assert "revision failed after spawning a child" in failed.stdout + failed.stderr
+        child_pid = int((repo / "failed-revision-child.pid").read_text())
+        deadline = time.monotonic() + 5
+        while running(child_pid) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        assert not running(child_pid)
+
+
+@JULIA_TESTS
 def test_a_cancelled_request_with_failed_cleanup_retires_the_daemon(live: tuple[Path, Path]) -> None:
     state, repo = live
     (repo / "failed_cleanup_after_wait.jl").write_text("ARGS = nothing\n" + LIVE_FILES["wait.jl"])

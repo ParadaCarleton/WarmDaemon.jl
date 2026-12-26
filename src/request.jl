@@ -366,17 +366,22 @@ function serve_request(request::Request, script_module::Module)::Int
     else
         nothing
     end
-    if CLIENT_LEFT[]
-        end_leftover_children!(children_before)
-        await_abandoned_quiet!()
-        isnothing(problem) || journal_or_drop("warmd: the abandoned request failed before the job: ", problem)
-        busy[] = false
-        return INTERRUPTED_CODE
-    end
-    if !isnothing(problem)
+    if CLIENT_LEFT[] || !isnothing(problem)
+        try
+            end_leftover_children!(children_before)
+            await_abandoned_quiet!()
+        catch failure
+            CLIENT_LEFT[] || rethrow()
+            exit_abandoned_request("cleanup after the client left failed; exiting: $(Base.invokelatest(sprint, showerror, failure))")
+        finally
+            busy[] = false
+        end
+        if CLIENT_LEFT[]
+            isnothing(problem) || journal_or_drop("warmd: the abandoned request failed before the job: ", problem)
+            return INTERRUPTED_CODE
+        end
         println(stderr, "warmd: the run fails: ", problem)
         flush(stderr)
-        busy[] = false
         return 1
     end
     saved, program, failed_before = copy(ENV), Base.PROGRAM_FILE, extension_problems()
