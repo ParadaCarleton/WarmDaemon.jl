@@ -76,9 +76,24 @@ function descendant_pids(parent::Integer = getpid())::Vector{Int}
     return reduce(vcat, map(descendant_pids, children); init = children)
 end
 
+"""Whether no thread of process `pid` runs: each is stopped or has ended."""
+function halted(pid::Integer)::Bool
+    # The state is the letter after the name, which stands in parentheses and can hold any character.
+    state(stat::AbstractString)::Char = stat[nextind(stat, findlast(')', stat), 2)]
+    if !Sys.islinux()
+        return startswith(strip(read(ignorestatus(`ps -o state= -p $pid`), String)), r"[TZ]|$")
+    end
+    try
+        return all(thread -> state(read("/proc/$pid/task/$thread/stat", String)) in "TtZXx", readdir("/proc/$pid/task"))
+    catch problem
+        problem isa Union{SystemError, Base.IOError} || rethrow()
+        return !ispath("/proc/$pid")
+    end
+end
+
 """
 Kill every process below this one; `descendants` lists them. Each stops first, so it starts no child of its own. A stop
-can arrive after a fork that no listing showed, so the scan repeats until two in a row show nothing new.
+can arrive during a fork, so the scan repeats until all have halted and two scans in a row show nothing new.
 A failed listing still kills the processes found before it.
 """
 function kill_children(descendants::Function = descendant_pids)::Nothing
@@ -86,8 +101,9 @@ function kill_children(descendants::Function = descendant_pids)::Nothing
     stopped, quiet_scans = Set{Int}(), 0
     try
         for _ in 1:100
+            still = all(halted, stopped)  # before the listing: a halted process starts nothing after it
             fresh = setdiff(descendants(), stopped)
-            quiet_scans = isempty(fresh) ? quiet_scans + 1 : 0
+            quiet_scans = still && isempty(fresh) ? quiet_scans + 1 : 0
             quiet_scans == 2 && break
             foreach(pid -> signal(pid, Sys.isapple() ? 17 : 19), fresh)  # SIGSTOP
             union!(stopped, fresh)

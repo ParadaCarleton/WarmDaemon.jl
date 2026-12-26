@@ -644,9 +644,12 @@ end
 
     parent, below = family()
     @test alive(below) && below in W.descendant_pids()
+    @test !W.halted(below)
+    ccall(:kill, Cint, (Cint, Cint), below, Sys.isapple() ? 17 : 19)  # SIGSTOP
+    @test timedwait(() -> W.halted(below), 30) === :ok
     W.kill_children()
     @test ended(parent, below)
-    @test isempty(W.child_pids(below))
+    @test isempty(W.child_pids(below)) && W.halted(below)
 
     # A scan that misses a process, as after a fork that a stop did not catch, and a later one that shows it.
     parent, below = family()
