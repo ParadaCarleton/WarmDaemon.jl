@@ -165,7 +165,7 @@ end
 """Contents of the tree's Project and Manifest files at the last install."""
 const INSTALLED = String[]
 
-"""The source of each package in the manifest at the last install."""
+"""The source of each package in the manifest at the last install, and of each loaded package that it lacks."""
 const INSTALLED_SOURCES = Dict{Base.PkgId, String}()
 
 environment_files(tree::AbstractString)::Vector{String} =
@@ -181,24 +181,29 @@ function package_sources(manifest::AbstractString)::Dict{Base.PkgId, String}
                                     for (name, entries) in listed for entry in entries)
 end
 
-"""Record the environment of `tree` as the installed one."""
+"""Record the environment of `tree` as the installed one. A loaded package that it lacks keeps the source it came from."""
 function record_environment!(tree::AbstractString)::Nothing
     copy!(INSTALLED, read.(environment_files(tree), String))
-    empty!(INSTALLED_SOURCES)
-    merge!(INSTALLED_SOURCES, package_sources(Revise.manifest_file()))
+    keep_loaded_sources!(INSTALLED_SOURCES, package_sources(Revise.manifest_file()))
+    return nothing
+end
+
+"""Replace the entries of `installed` by `current`, but keep those of loaded packages that `current` lacks."""
+function keep_loaded_sources!(installed::AbstractDict{Base.PkgId, String}, current::AbstractDict{Base.PkgId, String})::Nothing
+    filter!(((id, _),) -> Base.root_module_exists(id), installed)
+    merge!(installed, current)
     return nothing
 end
 
 """
-Why this process cannot follow `manifest`: a loaded package has another source there than in `installed`, or one
-lacks it. Revise cannot
+Why this process cannot follow `manifest`: a loaded package has another source there than in `installed`. Revise cannot
 apply every change between two releases, and a failed one leaves the package half updated.
+A loaded package that `manifest` lacks does no harm: code of that tree cannot name it.
 """
 function dependency_problem(installed::AbstractDict, manifest::Union{Nothing, AbstractString})::Union{Nothing, String}
     (isnothing(manifest) || !isfile(manifest)) && return "the active manifest is missing and needs to be resolved again"
     current = package_sources(manifest)
-    moved = sort!([id.name for id in union(keys(installed), keys(current))
-                   if get(installed, id, nothing) != get(current, id, nothing) && Base.root_module_exists(id)])
+    moved = sort!([id.name for (id, source) in current if get(installed, id, nothing) != source && Base.root_module_exists(id)])
     return isempty(moved) ? nothing : "loaded dependencies changed: " * join(moved, ", ")
 end
 

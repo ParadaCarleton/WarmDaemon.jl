@@ -400,6 +400,13 @@ end
     @test W.dependency_problem(installed, manifest) == "loaded dependencies changed: TOML"
     write_manifest()
     @test isempty(W.package_sources(manifest))
+    # Regression: jobs of a branch with one more package and jobs of the others restarted the daemon in turn.
+    @test W.dependency_problem(installed, manifest) === nothing
+    W.keep_loaded_sources!(installed, W.package_sources(manifest))
+    @test installed == Dict(loaded => "a")
+    write_manifest(loaded => "git-tree-sha1 = \"a\"")
+    @test W.dependency_problem(installed, manifest) === nothing
+    write_manifest(loaded => "git-tree-sha1 = \"b\"")
     @test W.dependency_problem(installed, manifest) == "loaded dependencies changed: TOML"
 end
 

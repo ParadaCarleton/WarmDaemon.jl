@@ -3072,6 +3072,36 @@ def test_a_live_daemon_restarts_for_a_new_version_of_a_loaded_dependency(tmp_pat
 
 
 @JULIA_TESTS
+def test_a_live_daemon_stays_when_a_tree_drops_a_loaded_package(tmp_path: Path) -> None:
+    """Regression: jobs of a branch with one more package and jobs of the others restarted the daemon in turn."""
+    repo = tmp_path / "repo"
+    dependency = {f"Dep{n}/Project.toml": f'name = "Dep"\nuuid = "{DEP_UUID}"\nversion = "{n}.0.0"\n' for n in (1, 2)}
+    dependency |= {f"Dep{n}/src/Dep.jl": f"module Dep\nanswer() = {n}\nend\n" for n in (1, 2)}
+    bare = 'manifest_format = "2.0"\n'
+    manifest = bare + '\n[[deps.Dep]]\npath = "../Dep1"\nuuid = "' + DEP_UUID + '"\nversion = "1.0.0"\n'
+    project = LIVE_FILES["Toy/Project.toml"]
+    with_dep = project + f'\n[deps]\nDep = "{DEP_UUID}"\n'
+    files = {**LIVE_FILES, **dependency, "Toy/Project.toml": with_dep, "Toy/Manifest.toml": manifest, "dep.jl": 'using Dep\nprintln("DEP ", Dep.answer())\n'}
+    config = LIVE_CONFIG.replace('project = "test"', 'project = "."').replace('"Toy/Project.toml"', '"Toy/Project.toml", "Toy/Manifest.toml"')
+    with own_daemon(repo, files, config) as state:
+        def run(script: str, project_text: str, manifest_text: str) -> tuple[subprocess.CompletedProcess[str], int]:
+            (repo / "Toy" / "Project.toml").write_text(project_text)
+            (repo / "Toy" / "Manifest.toml").write_text(manifest_text)
+            return live_client((state, repo), "run", script), daemon_pid(state)
+
+        first, pid = run("dep.jl", with_dep, manifest)
+        assert first.returncode == 0 and "DEP 1" in first.stdout, first.stdout + first.stderr
+        dropped, after_drop = run("args.jl", project, bare)
+        assert dropped.returncode == 0 and after_drop == pid, dropped.stdout + dropped.stderr
+        missing, after_missing = run("dep.jl", project, bare)
+        assert missing.returncode != 0 and after_missing == pid and "Dep not found" in missing.stdout + missing.stderr, missing.stdout + missing.stderr
+        back, after_back = run("dep.jl", with_dep, manifest)
+        assert back.returncode == 0 and "DEP 1" in back.stdout and after_back == pid, back.stdout + back.stderr
+        moved, after_move = run("dep.jl", with_dep, manifest.replace("Dep1", "Dep2").replace('"1.0.0"', '"2.0.0"'))
+        assert "DEP 2" in moved.stdout and after_move != pid and "loaded dependencies changed: Dep" in moved.stderr, moved.stdout + moved.stderr
+
+
+@JULIA_TESTS
 def test_a_live_daemon_applies_a_changed_constant_and_function(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     source_name = "Toy/src/Toy.jl"

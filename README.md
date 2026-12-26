@@ -232,6 +232,7 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - The gate queues each tracked file whose inode, mtime or size changed since the last gate stamped it. It stamps before Revise reads and does not wait for Revise's file watcher.
 - A change to a hashed Project or Manifest file installs in the running daemon.
 - A manifest that moves a loaded dependency to another release or path restarts the daemon before the run.
+- A manifest that lacks a loaded package keeps the daemon. The package restarts it only if it comes back from another source.
 - Edits to your own source files reload in the running daemon.
 - The daemon restarts after a change to `warmd.toml`.
 - A new installed warmd or system image applies when the daemon next starts.
