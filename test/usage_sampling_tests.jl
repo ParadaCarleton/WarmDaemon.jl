@@ -175,7 +175,9 @@ end
                 11, other_thread, 1, 1, 1, 0, 0,
                 11, thread, 1, 1, 2, 0, 0]
     lookup = Dict(UInt(11) => [Base.StackTraces.StackFrame(:solve, Symbol("/tree/src/solve.jl"), 1)])
-    @test [sample.state for tick in Usage.thread_ticks(data, lookup, own) for sample in tick.samples] == [:work, :idle]
+    samples = [sample for tick in Usage.thread_ticks(data, lookup, own) for sample in tick.samples]
+    @test [sample.state for sample in samples] == [:work, :idle]
+    @test last(samples).stack === nothing
     @test Usage.folded_time(data, lookup, own) == Dict("solve (src/solve.jl)" => 1)
 end
 

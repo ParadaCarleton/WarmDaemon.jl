@@ -46,7 +46,7 @@ end
 
 """A tick of `weight` with a thread in `file` for each of the `stacks`, and `idle` idle threads."""
 tick(stacks::AbstractVector{U.Stack}; weight::Real = 1.0, idle::Integer = 0, file::AbstractString = "a.jl")::U.ThreadTick =
-    U.ThreadTick(weight, [[U.ThreadSample(:work, file, stack) for stack in stacks]; fill(U.ThreadSample(:idle, nothing, U.Stack()), idle)])
+    U.ThreadTick(weight, [[U.ThreadSample(:work, file, stack) for stack in stacks]; fill(U.ThreadSample(:idle, nothing, nothing), idle)])
 
 @testset "a tick counts for the time between its neighbors, so slow sweeps do not hide their threads" begin
     # Regression: threads stopped for the collector unwind fast, so their many short ticks read as 41% of a run instead of 23%.

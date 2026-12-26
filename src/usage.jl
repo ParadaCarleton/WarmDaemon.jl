@@ -233,7 +233,7 @@ function thread_ticks(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, ow
         push!(seen, thread)
         thread in pool || return
         (; state, file) = thread_state(frames, asleep, own)
-        push!(last(samples), ThreadSample(state, file, state === :idle ? Stack() : own_functions(frames, own)))
+        push!(last(samples), ThreadSample(state, file, state === :idle ? nothing : own_functions(frames, own)))
     end
     return ThreadTick.(tick_weights(clocks), samples)
 end
