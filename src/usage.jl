@@ -210,20 +210,27 @@ The time that each tick stands for, from the `clocks` at which the ticks began: 
 The mean is 1, so weighted counts stay counts of ticks. A tick lasts as long as its stacks take to unwind: equal weights
 gave the collector 41% of a fit's thread time where Julia's own counter gave 23%, since a stopped thread unwinds faster.
 """
-function tick_weights(clocks::AbstractVector{<:Unsigned})::Vector{Float64}
-    issorted(clocks) || return ones(length(clocks))
-    gaps = Float64[later - earlier for (earlier, later) in zip(clocks, Iterators.drop(clocks, 1))]
-    weights = ([0.0; gaps] .+ [gaps; 0.0]) ./ 2
+function tick_weights(clocks::AbstractVector{Clock})::Vector{typeof(float(zero(Clock)))} where {Clock <: Unsigned}
+    zero_weight = float(zero(Clock))
+    weights = fill(zero_weight, length(clocks))
+    issorted(clocks) || return fill!(weights, one(zero_weight))
+    for (index, (earlier, later)) in enumerate(zip(clocks, Iterators.drop(clocks, 1)))
+        half_gap = float(later - earlier) / 2
+        weights[index] += half_gap
+        weights[index + 1] += half_gap
+    end
     total = sum(weights)
-    return iszero(total) ? ones(length(clocks)) : weights .* (length(clocks) / total)
+    iszero(total) && return fill!(weights, one(zero_weight))
+    weights .*= length(clocks) / total
+    return weights
 end
 
 """
 The ticks of the sampler. `data` and `lookup` come from `Profile.retrieve`. A tick ends when a thread comes a second time.
 """
-function thread_ticks(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, own::Sources)::Vector{ThreadTick}
+function thread_ticks(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, own::Sources)::Vector{<:ThreadTick}
     pool = Threads.threadpooltids(:default)
-    clocks, samples, seen = UInt64[], Vector{ThreadSample}[], Set{Int}()
+    clocks, samples, seen = eltype(data)[], Vector{ThreadSample}[], Set{Int}()
     each_profile_sample(data, lookup) do thread, asleep, frames, clock
         if isempty(seen) || thread in seen
             empty!(seen)
@@ -239,16 +246,18 @@ function thread_ticks(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, ow
 end
 
 """Lines that give the mean number of the `threads` default threads in each state, and the files with the most work."""
-function thread_lines(ticks::AbstractVector{ThreadTick}, threads::Integer)::Vector{String}
-    states, files = Dict{Symbol, Float64}(), Dict{String, Float64}()
+function thread_lines(ticks::AbstractVector{<:ThreadTick}, threads::Integer)::Vector{String}
+    isempty(ticks) && return ["threads: no default-thread samples"]
+    zero_weight = zero(first(ticks).weight)
+    states, files = Dict{Symbol, typeof(zero_weight)}(), Dict{String, typeof(zero_weight)}()
     for tick in ticks, sample in tick.samples
-        states[sample.state] = get(states, sample.state, 0.0) + tick.weight
-        isnothing(sample.file) || (files[sample.file] = get(files, sample.file, 0.0) + tick.weight)
+        states[sample.state] = get(states, sample.state, zero_weight) + tick.weight
+        isnothing(sample.file) || (files[sample.file] = get(files, sample.file, zero_weight) + tick.weight)
     end
-    total = sum(values(states); init = 0.0)
+    total = sum(values(states); init = zero_weight)
     total == 0 && return ["threads: no default-thread samples"]
     mean_threads(weight::Real)::String = tenths(threads * weight / total)
-    part(label::AbstractString, state::Symbol)::String = "$label $(mean_threads(get(states, state, 0.0)))"
+    part(label::AbstractString, state::Symbol)::String = "$label $(mean_threads(get(states, state, zero_weight)))"
     line = "threads (mean of $threads, $(sum(tick -> length(tick.samples), ticks)) samples): " * join([
         part("working", :work), part("in CUDA calls or waits", :cuda), part("stopped for the collector", :collector),
         part("idle", :idle), part("other", :other),

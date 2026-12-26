@@ -17,8 +17,8 @@ struct ThreadSample
 end
 
 """One sweep of the sampler over all threads, with the time that it stands for (`tick_weights`)."""
-struct ThreadTick
-    weight::Float64
+struct ThreadTick{Weight <: Real}
+    weight::Weight
     samples::Vector{ThreadSample}
 end
 
@@ -121,16 +121,16 @@ function label(group::Group)::String
 end
 
 """The lines that give the mean threads inside each function, and in the functions' own code: the innermost function of each stack."""
-function function_lines(ticks::AbstractVector{ThreadTick})::Vector{String}
+function function_lines(ticks::AbstractVector{<:ThreadTick})::Vector{String}
     samples = [(; tick.weight, stack = sample.stack::Stack) for tick in ticks for sample in tick.samples
-               if is_busy(sample) && !isempty(sample.stack)]
+               if !iszero(tick.weight) && is_busy(sample) && !isempty(sample.stack)]
     isempty(samples) && return String[]
     weights, duration = [sample.weight for sample in samples], sum(tick -> tick.weight, ticks)
     mean(weight::Real)::String = tenths(weight / duration)
-    inside(group::Group)::Float64 = weight_of(group.samples, weights)
+    inside(group::Group)::eltype(weights) = weight_of(group.samples, weights)
     groups = sort!(grouped(incidence(enumerate(sample.stack for sample in samples), weights)..., weights); by = inside, rev = true)
-    own = Dict{FunctionKey, Float64}()
-    foreach(sample -> own[first(sample.stack)] = get(own, first(sample.stack), 0.0) + sample.weight, samples)
+    own = Dict{FunctionKey, eltype(weights)}()
+    foreach(sample -> own[first(sample.stack)] = get(own, first(sample.stack), zero(sample.weight)) + sample.weight, samples)
     order = sort!(collect(keys(own)); by = key -> (-own[key], key.name, key.file))
     shown = ["$(label(group)) $(mean(inside(group)))" for group in Iterators.take(groups, TOP_FUNCTIONS)]
     alone = ["$(key.name) ($(key.file)) $(mean(own[key]))" for key in Iterators.take(order, TOP_FUNCTIONS)]
@@ -143,18 +143,20 @@ threads were idle, the most idle thread-time first. Each stack of each tick is o
 callee share samples, and two steps that overlap both count the moments that they share.
 Smaller steps go first, and a step counts only the stacks that no reported step holds.
 """
-function serial_lines(ticks::AbstractVector{ThreadTick}, threads::Integer)::Vector{String}
+function serial_lines(ticks::AbstractVector{<:ThreadTick}, threads::Integer)::Vector{String}
     (threads < 2 || isempty(ticks)) && return String[]
     weights = [tick.weight for tick in ticks]
     active = [count(is_busy, tick.samples) for tick in ticks]
     duration = sum(weights)
+    iszero(duration) && return String[]
     stacks = [(; moment, stack = sample.stack::Stack) for (moment, tick) in enumerate(ticks)
               if length(tick.samples) == threads && active[moment] <= threads ÷ 2 for sample in tick.samples
               if is_busy(sample) && !isempty(sample.stack)]
     stack_weights = [weights[occurrence.moment] for occurrence in stacks]
     sets, calls = incidence(enumerate(occurrence.stack for occurrence in stacks), stack_weights)
-    held(moments::BitSet)::Float64 = weight_of(moments, weights)
-    busy(moments::BitSet)::Float64 = sum(moment -> weights[moment] * active[moment], moments; init = 0.0) / held(moments)
+    held(moments::BitSet)::eltype(weights) = weight_of(moments, weights)
+    busy(moments::BitSet)::Real =
+        sum(moment -> weights[moment] * active[moment], moments; init = zero(duration)) / held(moments)
     claimed, steps = BitSet(), Group[]
     for group in sort!(grouped(sets, calls, stack_weights); by = group -> weight_of(group.samples, stack_weights))
         rest = BitSet(stacks[number].moment for number in group.samples if number ∉ claimed)
@@ -170,5 +172,5 @@ function serial_lines(ticks::AbstractVector{ThreadTick}, threads::Integer)::Vect
 end
 
 """The lines about functions and serial steps."""
-step_lines(ticks::AbstractVector{ThreadTick}, threads::Integer)::Vector{String} =
+step_lines(ticks::AbstractVector{<:ThreadTick}, threads::Integer)::Vector{String} =
     [function_lines(ticks); serial_lines(ticks, threads)]

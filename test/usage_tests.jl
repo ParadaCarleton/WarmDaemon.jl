@@ -50,8 +50,8 @@ tick(stacks::AbstractVector{U.Stack}; weight::Real = 1.0, idle::Integer = 0, fil
 
 @testset "a tick counts for the time between its neighbors, so slow sweeps do not hide their threads" begin
     # Regression: threads stopped for the collector unwind fast, so their many short ticks read as 41% of a run instead of 23%.
-    @test U.tick_weights(UInt64[10, 20, 60]) == [5, 25, 20] .* (3 / 50)
-    @test U.tick_weights(UInt64[7]) == [1.0]
+    @test U.tick_weights(UInt[10, 20, 60]) ≈ [5, 25, 20] .* (3 / 50)
+    @test U.tick_weights(UInt[7]) ≈ [1.0]
     @test isempty(U.tick_weights(UInt64[]))
     # A return to the first clock's epoch can create a large forward jump too.
     @test U.tick_weights(UInt64[100, 110, 1, 2, 120]) ≈ ones(5)
@@ -213,8 +213,10 @@ end
     ticks = [fill(tick([[inner, outer], [outer]]), 3); tick([[inner, outer]])]
     @test U.function_lines(ticks) == ["functions (mean threads inside): outer (a.jl) 1.8, inner (a.jl) 1.0", "own code (mean threads): inner (a.jl) 1.0, outer (a.jl) 0.8"]
     @test isempty(U.function_lines([tick(U.Stack[]; idle = 1)]))
-    slow = [tick([[inner]]; weight = 3.0), tick([[outer]])]
+    slow = [tick([[inner]]; weight = 3.0f0), tick([[outer]]; weight = 1.0f0)]
+    @test first(slow).weight isa Float32
     @test first(U.function_lines(slow)) == "functions (mean threads inside): inner (a.jl) 0.8, outer (a.jl) 0.2"
+    @test isempty(U.function_lines([tick([[inner]]; weight = 0), tick(U.Stack[]; idle = 1)]))
     slow_outer = [fill(tick([[inner, outer]]; idle = 1), 20); tick([[outer]]; weight = 80, idle = 1)]
     @test first(U.function_lines(slow_outer)) == "functions (mean threads inside): outer (a.jl) 1.0, inner (a.jl) 0.2"
     @test Set(U.serial_lines(slow_outer, 2)) ==
