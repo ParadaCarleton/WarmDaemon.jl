@@ -29,8 +29,8 @@ struct Paths
     project::String
 end
 
-"""An item that ran: its name, its compiled body, its seconds and whether it passed."""
-const Outcome = @NamedTuple{name::String, body::Function, seconds::Float64, passed::Bool}
+"""An item that ran or failed to prepare. A preparation failure has no body."""
+const Outcome = @NamedTuple{name::String, body::Union{Nothing, Function}, seconds::Float64, passed::Bool}
 
 """The selector's reasons and the names with coverage that permits skipping."""
 struct Selection
@@ -113,7 +113,7 @@ function write_map(store::Store, folder::AbstractString, paths::Paths, package::
     commit = commit_tree!(store)
     git(store, "update-ref", "refs/heads/map", commit)
     git(store, "bundle", "create", "--quiet", abspath(folder, BUNDLE), "refs/heads/map")
-    passed = filter(outcome -> outcome.passed, outcomes)
+    passed = filter(outcome -> outcome.passed && !isnothing(outcome.body), outcomes)
     withenv(git_variables(store)...) do
         Fallout.CompiledMap.build(
             store.tree, abspath(folder, MAP), Dict{String, Function}(outcome.name => outcome.body for outcome in passed);

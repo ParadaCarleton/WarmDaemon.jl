@@ -861,3 +861,13 @@ end
     outcome, _ = run_items("@testitem \"no map outcomes\" begin\n    @test true\nend\n")
     @test outcome.passed && isnothing(outcome.outcomes)
 end
+
+@testset "map runs record preparation errors" begin
+    path = joinpath(mktempdir(), "map_fail_tests.jl")
+    write(path, "@testitem \"cannot prepare\" skip = error(\"preparation failed\") begin\n    @test true\nend\n")
+    caller = Test.DefaultTestSet("capture preparation failures")
+    outcome, _ = Test.@with_testset caller captured(() -> W.run_suite([path]; setup_files = [path],
+        gpu_packages = String[], selection = W.AllItems, chosen = nothing, start_profile = W.no_profile, collect_outcomes = true))
+    failed = only(outcome.outcomes)
+    @test !outcome.passed && failed.name == "cannot prepare" && !failed.passed && isnothing(failed.body)
+end

@@ -366,9 +366,9 @@ function run_recorded!(progress::Progress, prepared::Prepared)::ItemTiming
         if !isnothing(prepared.body)
             TestOrder.record!(prepared.item.name, seconds)
             progress.seconds[] += seconds
-            if !isnothing(progress.outcomes)
-                push!(progress.outcomes, (; prepared.item.name, prepared.body, seconds, passed = all_passed(testset)))
-            end
+        end
+        if !isnothing(progress.outcomes) && !prepared.skipped
+            push!(progress.outcomes, (; prepared.item.name, prepared.body, seconds, passed = all_passed(testset)))
         end
         Test.record(progress.results, testset)
         progress.finished[] += 1
