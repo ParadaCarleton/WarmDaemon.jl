@@ -386,6 +386,37 @@ shared_end_counters()::SharedEnd = (; wall = time(), cpu = process_cpu_seconds()
 seconds_before(timing::ItemTiming, cutoff::Real)::Float64 = max(0, min(timing.stopped, cutoff) - timing.started)
 
 """
+Run an item only if admissions are still open when its task starts.
+Close admissions when the item throws.
+"""
+function run_claimed!(progress::Progress, each::Prepared, stopping::Threads.Atomic{Bool})::Union{Nothing, ItemTiming}
+    stopping[] && return nothing
+    try
+        return run_recorded!(progress, each)
+    catch
+        stopping[] = true
+        rethrow()
+    end
+end
+
+"""Run a shared item. Read the CPU-use counters before its task wakes the worker if this is the last item."""
+function run_shared_item!(progress::Progress, each::Prepared, stopping::Threads.Atomic{Bool},
+                          left::Threads.Atomic{Int}, ended::Ref{SharedEnd})::Union{Nothing, ItemTiming}
+    timing = run_claimed!(progress, each, stopping)
+    if !isnothing(timing) && Threads.atomic_sub!(left, 1) == 1
+        ended[] = shared_end_counters()
+    end
+    return timing
+end
+
+"""Start a task for a runnable item. Record skipped items and preparation failures on the worker."""
+function start_shared_item!(progress::Progress, each::Prepared, stopping::Threads.Atomic{Bool},
+                            left::Threads.Atomic{Int}, ended::Ref{SharedEnd})::Union{Task, Nothing, ItemTiming}
+    isnothing(each.body) && return run_shared_item!(progress, each, stopping, left, ended)
+    return Threads.@spawn run_shared_item!(progress, each, stopping, left, ended)
+end
+
+"""
 Start one worker per available thread and take shared items in priority order.
 Use one worker for a nonempty GPU lane, then let it take shared CPU items.
 Stop assigning work after an interrupt or worker failure.
@@ -397,40 +428,33 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
     stopping = Threads.Atomic{Bool}(false)
     left, ended = Threads.Atomic{Int}(length(shared)), Ref(shared_end_counters())
     lane_timings = ItemTiming[]
-    """
-    Run an item in a task of its own. Stop every worker from taking another when it throws.
-    An `@async` pins the task that calls it to its thread for good. A pinned worker leaves other threads idle.
-    """
-    function run_claimed!(each::Prepared)::ItemTiming
-        item_task = Threads.@spawn try
-            run_recorded!(progress, each)
-        catch
-            stopping[] = true
-            rethrow()
-        end
-        return fetch(item_task)::ItemTiming
-    end
-    """Run the GPU lane in order."""
+    """Run the GPU lane in one task to preserve the order of work on its task-local GPU stream."""
     function run_lane()::Nothing
         for each in lane
-            stopping[] && return nothing
-            push!(lane_timings, run_claimed!(each))
+            timing = run_claimed!(progress, each, stopping)
+            isnothing(timing) && break
+            push!(lane_timings, timing)
         end
         return nothing
     end
-    """Run shared items until none is left or a worker stops the run."""
+    """
+    Run shared items until none is left or a worker stops the run.
+    Give each CPU item its own task to keep `@async` inside one item from pinning later items.
+    """
     function take_shared()::Float64
         seconds = 0.0
         while !stopping[]
             index = Threads.atomic_add!(next_shared, 1)
             (index > last_shared || stopping[]) && break
-            timing = run_claimed!(shared[index])
+            started = start_shared_item!(progress, shared[index], stopping, left, ended)
+            timing = started isa Task ? fetch(started)::Union{Nothing, ItemTiming} : started
+            isnothing(timing) && break
             seconds += timing.stopped - timing.started
-            Threads.atomic_sub!(left, 1) == 1 && (ended[] = shared_end_counters())
         end
         return seconds
     end
-    lane_worker = isempty(lane) ? Task[] : [Threads.@spawn (run_lane(); take_shared())]
+    # A GPU item can pin the lane's task to its thread, so another task takes the shared items after the lane.
+    lane_worker = isempty(lane) ? Task[] : [Threads.@spawn (wait(Threads.@spawn run_lane()); take_shared())]
     workers = [lane_worker; [Threads.@spawn(take_shared()) for _ in 1:min(Threads.nthreads() - length(lane_worker), length(shared))]]
     try
         foreach(wait, workers)
