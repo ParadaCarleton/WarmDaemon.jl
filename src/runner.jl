@@ -420,8 +420,8 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
     # At least one thread stays with the shared items, whose CPU use the suite measures.
     lane_count = min(gpu_workers, length(lane), isempty(shared) ? Threads.nthreads() : max(1, Threads.nthreads() - 1))
     lane_workers = [Threads.@spawn((; lane = take_lane(), shared = take_shared())) for _ in 1:lane_count]
-    shared_workers = [Threads.@spawn((; lane = ItemTiming[], shared = take_shared())) for _ in 1:min(Threads.nthreads() - lane_count, length(shared))]
-    workers = [lane_workers; shared_workers]
+    shared_workers = [Threads.@spawn(take_shared()) for _ in 1:min(Threads.nthreads() - lane_count, length(shared))]
+    workers = Iterators.flatten((lane_workers, shared_workers))
     try
         foreach(wait, workers)
     catch
@@ -436,9 +436,12 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
         rethrow()
     end
     cutoff = ended[].wall
-    done = fetch.(workers)
-    lane_seconds = sum(worker -> sum(timing -> seconds_before(timing, cutoff), worker.lane; init = 0.0), done; init = 0.0)
-    item_seconds = sum(worker -> worker.shared, done; init = 0.0) + lane_seconds
+    item_seconds = sum(worker -> fetch(worker)::Float64, shared_workers; init = 0.0)
+    for worker in lane_workers
+        result = fetch(worker)::@NamedTuple{lane::Vector{ItemTiming}, shared::Float64}
+        item_seconds += result.shared
+        item_seconds += sum(timing -> seconds_before(timing, cutoff), result.lane; init = 0.0)
+    end
     return (; ended = ended[], item_seconds)
 end
 

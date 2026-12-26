@@ -467,8 +467,10 @@ end
 
 @testset "the CPU-use window ends with the last shared item while the lane runs on" begin
     # The shared item spins for 1 s and the lane item sleeps 8 s; both bound wall time, so load on the box moves neither end.
-    source = "@testitem \"sleeps in the lane\" begin\n    using LinearAlgebra: LinearAlgebra\n    sleep(8)\nend\n" *
-             "@testitem \"spins every thread beside the lane\" begin\n" *
+    source = meeting("shared and lane timing") *
+             "@testitem \"sleeps in the lane\" setup = [Meeting] begin\n    using LinearAlgebra: LinearAlgebra\n    @test Meeting.meet(2)\n    sleep(8)\nend\n" *
+             "@testitem \"spins every thread beside the lane\" setup = [Meeting] begin\n" *
+             "    @test Meeting.meet(2)\n" *
              "    spin() = (deadline = time() + 1; x = 0.0; while time() < deadline; x += sin(x) + 1; end; x)\n" *
              "    @test all(isfinite, fetch.([Threads.@spawn(spin()) for _ in 1:Threads.nthreads()]))\nend\n"
     outcome, printed = run_items(source; gpu_packages = ["LinearAlgebra"])
@@ -477,7 +479,7 @@ end
     window = parse(Float64, only(match(r"cpu-s over ([\d.]+) s on", printed)))
     shared_item_seconds = parse(Float64, only(match(r"of shared item-s \(([\d.]+) s", printed)))
     @test suite_wall - window > 5
-    @test shared_item_seconds <= 2 * window + 0.2
+    @test 1.8 <= shared_item_seconds <= 2 * window + 0.2
 end
 
 @testset "a run that leaves GPU items out refuses a file of GPU items only" begin
