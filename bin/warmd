@@ -40,7 +40,7 @@ import time
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Iterator, NoReturn
+from typing import Any, IO, Iterator, NoReturn
 
 CODE = Path(__file__).resolve().parent.parent
 STATE = Path(os.environ.get("WARMD_STATE", Path.home() / ".local" / "state" / "warmd"))
@@ -689,11 +689,19 @@ def image_project_paths(tree: Path, config: Config) -> list[Path]:
     return sorted(projects)
 
 
+def image_manifest_entries(manifest: Path) -> dict[str, list[dict[str, Any]]]:
+    """Read dependency entries from either Julia manifest layout."""
+    document = tomllib.loads(manifest.read_text())
+    if not isinstance(document.get("manifest_format"), str):
+        return document
+    return document.get("deps", {})
+
+
 def image_mismatch(tree: Path, manifest: str, sources: dict[str, str]) -> str:
     """Why an image whose packages have `sources` cannot serve `tree` ("" when it can). An image package that the Manifest lacks does
     no harm unless it can activate an extension: code of the tree cannot name it. Julia ignores the preferences of an image package."""
     try:
-        listed = tomllib.loads((tree / manifest).read_text()).get("deps", {})
+        listed = image_manifest_entries(tree / manifest)
         preferences: set[str] = set()
         projects = []
         for project in image_project_paths(tree, read_config(tree)):

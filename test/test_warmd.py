@@ -875,6 +875,8 @@ def test_an_image_serves_a_tree_whose_manifest_lists_its_packages(state: Path, t
     (lambda text: text + '\n[[deps.Extra]]\ngit-tree-sha1 = "cccc"\n', None),
     (lambda text: text.replace("[[deps.Dep]]", "[[deps.Other]]"), None),
     (lambda text: text.replace('"2.0"', '"2.1"'), None),
+    (lambda text: text.split("\n\n", 1)[1].replace("[[deps.", "[["), None),
+    (lambda text: text.split("\n\n", 1)[1].replace("[[deps.", "[[").replace("aaaa", "bbbb"), "Dep"),
     (lambda text: text.replace("aaaa", "bbbb"), "Dep"),
     (lambda text: text.replace('git-tree-sha1 = "aaaa"', 'path = "../Dep"'), "Dep"),
     (lambda text: text + 'git-tree-sha1 = "dddd"\n', "Printf"),
