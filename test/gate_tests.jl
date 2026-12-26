@@ -596,6 +596,7 @@ end
         open($(repr(context)), "w") do io
             println(io, first(DEPOT_PATH))
             println(io, ENV["JULIA_PKG_OFFLINE"])
+            println(io, ENV["JULIA_NUM_THREADS"])
         end
         """)
         project = joinpath(directory, "Project.toml")
@@ -604,8 +605,9 @@ end
         function images(flags::Cmd, code::AbstractString)::Vector{String}
             rm(seen; force = true)
             load_path = join(["@", dirname(@__DIR__), "@stdlib"], Sys.iswindows() ? ';' : ':')
-            run(addenv(`$(joinpath(Sys.BINDIR, Base.julia_exename())) $flags --startup-file=no --project=$project -e $code`,
-                       "JULIA_LOAD_PATH" => load_path, "JULIA_PKG_PRECOMPILE_AUTO" => "0", "JULIA_PKG_OFFLINE" => "false"))
+            run(addenv(`$(joinpath(Sys.BINDIR, Base.julia_exename())) $flags --threads=2 --startup-file=no --project=$project -e $code`,
+                       "JULIA_LOAD_PATH" => load_path, "JULIA_PKG_PRECOMPILE_AUTO" => "0",
+                       "JULIA_PKG_OFFLINE" => "false", "JULIA_NUM_THREADS" => "8"))
             return basename.(readlines(seen))
         end
         images(``, "using Pkg; Pkg.resolve(io = devnull)")
@@ -621,7 +623,7 @@ end
             WarmDaemon.install_environment!(devnull)
             """)
         @test !isempty(installed) && basename(image) ∉ installed
-        @test readlines(context) == [depot, "true"]
+        @test readlines(context) == [depot, "true", "2"]
         @test !isfile(compiled)
     end
 end
