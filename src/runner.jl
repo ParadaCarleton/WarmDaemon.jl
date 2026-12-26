@@ -237,52 +237,38 @@ end
 """Symbols whose items run alone: they read process-wide allocation or time counters, or change process-wide state."""
 const ALONE_SYMBOLS = Set(Symbol.(["@allocated", "@allocations", "@elapsed", "@timed", "@time", "@timev", "set_num_threads", "redirect_stdout", "redirect_stderr", "ENV", "withenv", "Profile", "@profile"]))
 
-"""Find uses of `Base` outside property access, including a local binding or import."""
-function bare_base(node::Any)::Bool
-    node === :Base && return true
-    node isa QuoteNode && return bare_base(node.value)
-    node isa Expr || return false
-    if Meta.isexpr(node, :., 2) && first(node.args) === :Base
-        return bare_base(last(node.args))
-    end
-    return any(bare_base, node.args)
-end
-
-"""Recognize the qualified syntax for an environment lookup in Base."""
-function base_environment_call(node::Expr)::Bool
-    node.head === :call && length(node.args) in (3, 4) && node.args[2] === :ENV || return false
-    node.args[3] isa String || return false
-    callee = first(node.args)
-    Meta.isexpr(callee, :., 2) && first(callee.args) === :Base || return false
-    return last(callee.args) === QuoteNode(length(node.args) == 3 ? :haskey : :get)
+"""Whether `node` is `haskey(ENV, "KEY")` or `get(ENV, "KEY", default)`, with or without `Base.` before it."""
+function environment_lookup(node::Expr)::Bool
+    node.head === :call && length(node.args) in (3, 4) && node.args[2] === :ENV && node.args[3] isa String || return false
+    name = length(node.args) == 3 ? :haskey : :get
+    return first(node.args) in (name, Expr(:., :Base, QuoteNode(name)))
 end
 
 """Find a serial-only symbol. Ignore the environment operand of a recognized read when allowed."""
-function uses_alone_symbol(node::Any, allow_reads::Bool, base_reads::Bool)::Bool
+function uses_alone_symbol(node::Any, allow_reads::Bool)::Bool
     node isa Symbol && return node in ALONE_SYMBOLS
-    node isa QuoteNode && return uses_alone_symbol(node.value, false, base_reads)
+    node isa QuoteNode && return uses_alone_symbol(node.value, false)
     node isa Expr && !isempty(node.args) || return false
     allow_reads &= node.head ∉ (:macrocall, :quote, :inert)
     first_child = firstindex(node.args)
     if allow_reads
         if Meta.isexpr(node, :ref, 2) && first(node.args) === :ENV && last(node.args) isa String
             first_child += 1
-        elseif base_reads && base_environment_call(node)
+        elseif environment_lookup(node)
             first_child += 2
         elseif endswith(String(node.head), "=")
-            uses_alone_symbol(first(node.args), false, base_reads) && return true
+            uses_alone_symbol(first(node.args), false) && return true
             first_child += 1
         end
     end
-    return any(child -> uses_alone_symbol(child, allow_reads, base_reads), @view node.args[first_child:end])
+    return any(child -> uses_alone_symbol(child, allow_reads), @view node.args[first_child:end])
 end
 
 """Check for a serial-only tag or operation in the item and its setups."""
 function runs_alone(item::Item, setups::AbstractDict{Symbol, <:Expr})::Bool
     :alone in item.tags && return true
-    base_reads = !bare_base(item.body) && !any(name -> bare_base(get(setups, name, nothing)), item.setups)
-    return uses_alone_symbol(item.body, true, base_reads) ||
-        any(name -> uses_alone_symbol(get(setups, name, nothing), true, base_reads), item.setups)
+    return uses_alone_symbol(item.body, true) ||
+        any(name -> uses_alone_symbol(get(setups, name, nothing), true), item.setups)
 end
 
 """An item with its fresh testset, its body (`nothing` when the item skips or its build failed) and whether it skips."""
