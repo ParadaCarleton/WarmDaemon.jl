@@ -934,11 +934,11 @@ end
     folder, listing, index = joinpath(state, "maps"), joinpath(state, "tree.files"), joinpath(state, "tree.index")
     store = W.Skips.Store(folder, tree, listing, index, "producer")
     other_runner = W.Skips.Store(folder, tree, listing, index, "consumer")
-    @test startswith(W.Skips.map_environment(store, String[], "."), "$(Sys.MACHINE) ")
     write(joinpath(tree, "tests.jl"), "@testset \"known\" begin\n    @test true\nend\n")
     write(listing, "tests.jl\n")
     paths = W.Skips.Paths("tests.jl", String[], "tests.jl", ".")
     commit = W.Skips.snapshot!(store, paths)
+    @test startswith(W.Skips.map_environment(store, String[], "."), "$(Sys.MACHINE) ")
     write(joinpath(mkpath(W.Skips.map_folder(store)), "map.toml"), """
     [meta]
     commit = "$commit"
@@ -954,6 +954,25 @@ end
     """)
     @test W.skippable_items(W.Skips.select(store)) == Set(["known"])
     @test isnothing(W.Skips.select(other_runner))
+end
+
+@testset "coverage maps match Julia's effective preferences" begin
+    state = mktempdir()
+    tree = mkpath(joinpath(state, "tree"))
+    preload = mkpath(joinpath(state, "preload"))
+    write(joinpath(preload, "Project.toml"), "[deps]\n")
+    listing = joinpath(state, "tree.files")
+    write(listing, "")
+    store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "tree.index"), "runner")
+    paths = W.Skips.Paths("test", String[], "warmd.toml", ".")
+    push!(LOAD_PATH, preload)
+    try
+        before = W.Skips.snapshot!(store, paths)
+        write(joinpath(preload, "LocalPreferences.toml"), "[WarmDaemonMapFixture]\nbackend = \"other\"\n")
+        @test W.Skips.snapshot!(store, paths) != before
+    finally
+        pop!(LOAD_PATH)
+    end
 end
 
 @testset "skip sources must be existing directories inside the tree" begin

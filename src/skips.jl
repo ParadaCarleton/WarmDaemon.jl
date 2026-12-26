@@ -7,6 +7,7 @@ A private Git repository beside the map holds the map's tree, since a job direct
 module Skips
 
 using Fallout: Fallout
+using TOML: TOML
 
 public Store, Paths, select, snapshot!, write_map
 
@@ -56,7 +57,9 @@ Identify the platform, installed runner and project environment of the compiled 
 The map covers calls across thread counts.
 """
 function map_environment(store::Store, sources::AbstractVector{<:AbstractString}, project::AbstractString)::String
-    return string(Sys.MACHINE, ' ', store.code_hash, ' ', Fallout.environment_digest(store.tree, sources, project))
+    preferences = sprint(io -> TOML.print(io, Base.get_preferences(); sorted = true))
+    preference_hash = chomp(git(store, "hash-object", "--stdin"; input = preferences))
+    return string(Sys.MACHINE, ' ', store.code_hash, ' ', Fallout.environment_digest(store.tree, sources, project), ' ', preference_hash)
 end
 
 """Keep the Git repository beside the lane's index."""
