@@ -127,6 +127,19 @@ end
               :(withenv(f, "A" => "1")), :(change(ENV)), :(x = (ENV["A"] = "1")), :(get(ENV, "A", (ENV["B"] = "1"; "1")))]
     @test !any(alone, reads)
     @test all(alone, writes)
+    @test W.runs_alone(W.Item("nested", "", Symbol[], Symbol[], false, :(begin
+        observed = ENV["A"]
+        @allocated observed
+    end)), Dict{Symbol, Expr}())
+end
+
+@testset "plain environment readers meet in parallel" begin
+    source = meeting("environment readers") * join(
+        "@testitem \"environment reader $name\" setup = [Meeting] begin\n" *
+        "    observed = ENV[\"WARMD_TEST_PARALLEL_READ\"]\n" *
+        "    @test observed == \"stable\" && Meeting.meet(2)\nend\n" for name in ("first", "second"))
+    outcome, _ = withenv(() -> run_items(source), "WARMD_TEST_PARALLEL_READ" => "stable")
+    @test outcome.passed
 end
 
 @testset "the runner names a setup in either module layout" begin

@@ -209,9 +209,6 @@ function make_skip_module!()::Nothing
     return nothing
 end
 
-"""Every symbol in `node`."""
-symbols_in(node::Any)::Vector{Symbol} = node isa Symbol ? [node] : node isa QuoteNode ? symbols_in(node.value) : node isa Expr ? reduce(vcat, symbols_in.(node.args); init = Symbol[]) : Symbol[]
-
 """Return the absolute package name in an import path, or `nothing` for a relative path."""
 function import_root(path::Any)::Union{Nothing, Symbol}
     path isa Symbol && return path === :. ? nothing : path
@@ -240,29 +237,29 @@ end
 """Symbols whose items run alone: they read process-wide allocation or time counters, or change process-wide state."""
 const ALONE_SYMBOLS = Set(Symbol.(["@allocated", "@allocations", "@elapsed", "@timed", "@time", "@timev", "set_num_threads", "redirect_stdout", "redirect_stderr", "ENV", "withenv", "Profile", "@profile"]))
 
-"""
-Every symbol in `node`, without `ENV` where the code only reads it: `ENV[key]`, `haskey(ENV, key)` and `get(ENV, key, default)`.
-An item that writes `ENV` runs alone, so a read beside other items sees no change.
-"""
-function symbols_beyond_reads(node::Any)::Vector{Symbol}
-    node isa Expr || return symbols_in(node)
-    assigned = endswith(String(node.head), "=") ? symbols_in(first(node.args)) : Symbol[]
-    rest = if !isempty(assigned)
-        node.args[2:end]
-    elseif node.head === :ref && first(node.args) === :ENV
-        node.args[2:end]
-    elseif node.head === :call && length(node.args) > 1 && node.args[1] in (:haskey, :get) && node.args[2] === :ENV
-        node.args[3:end]
-    else
-        node.args
+"""Find a serial-only symbol. Ignore the environment operand of a recognized read when allowed."""
+function uses_alone_symbol(node::Any, allow_reads::Bool)::Bool
+    node isa Symbol && return node in ALONE_SYMBOLS
+    node isa QuoteNode && return uses_alone_symbol(node.value, allow_reads)
+    node isa Expr && !isempty(node.args) || return false
+    first_child = firstindex(node.args)
+    if allow_reads
+        if node.head === :ref && first(node.args) === :ENV
+            first_child += 1
+        elseif node.head === :call && length(node.args) > 1 && node.args[1] in (:haskey, :get) && node.args[2] === :ENV
+            first_child += 2
+        elseif endswith(String(node.head), "=")
+            uses_alone_symbol(first(node.args), false) && return true
+            first_child += 1
+        end
     end
-    return reduce(vcat, symbols_beyond_reads.(rest); init = assigned)
+    return any(child -> uses_alone_symbol(child, allow_reads), @view node.args[first_child:end])
 end
 
-"""Whether `item` must run with no other item beside it: a `:alone` tag, or an `ALONE_SYMBOLS` name in its body or setups."""
-function runs_alone(item::Item, setups::Dict{Symbol, Expr})::Bool
-    code = Expr(:block, item.body, (get(setups, name, nothing) for name in item.setups)...)
-    return :alone in item.tags || any(in(ALONE_SYMBOLS), symbols_beyond_reads(code))
+"""Check for a serial-only tag or operation in the item and its setups."""
+function runs_alone(item::Item, setups::AbstractDict{Symbol, <:Expr})::Bool
+    return :alone in item.tags || uses_alone_symbol(item.body, true) ||
+        any(name -> uses_alone_symbol(get(setups, name, nothing), true), item.setups)
 end
 
 """An item with its fresh testset, its body (`nothing` when the item skips or its build failed) and whether it skips."""
@@ -446,7 +443,9 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
         println("WARMD-STALL-BOUND $(round(Int, max(STALL_FLOOR_SECONDS, STALL_FACTOR * maximum(known))))")
     end
     foreach(reason -> println("WARMD-SKIP $(count(==(reason), reasons)) of $(length(items)) items: $reason"), unique(reasons))
-    kind(gpu::Bool, alone::Bool)::Vector{Prepared} = filter(each -> on_gpu(each.item) == gpu && runs_alone(each.item, setups) == alone, prepared)
+    isolated = Set{String}(each.item.name for each in prepared if runs_alone(each.item, setups))
+    kind(gpu::Bool, alone::Bool)::Vector{Prepared} =
+        filter(each -> on_gpu(each.item) == gpu && (each.item.name in isolated) == alone, prepared)
     progress = Progress(DefaultTestSet(SETTINGS[].package_name), Ref(0), length(items), Ref(0.0), ReentrantLock())
     world = Base.get_world_counter()
     shared = kind(false, false)
