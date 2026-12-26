@@ -1,13 +1,13 @@
 """
-Drop Mooncake's derived rules after each code change. Mooncake can carry a rule across a change while the differentiated
-function's own methods stay the same. It does not track what an `rrule!!` or its pullback calls, so a gradient would run
-the old code without an error.
+Clear Mooncake's shared interpreter caches after a code change.
+A derived rule can keep old code when an edit changes a function called by `rrule!!` or its pullback.
 """
 module WarmDaemonMooncakeExt
 
 using Mooncake: Mooncake
 using WarmDaemon: WarmDaemon
 
+"""Register Mooncake's cache reset as a code change hook."""
 function __init__()::Nothing
     isdefined(Mooncake, :empty_mooncake_caches!) || error("warmd needs Mooncake 0.5.27 or later for cache invalidation")
     push!(WarmDaemon.CODE_CHANGE_HOOKS, Mooncake.empty_mooncake_caches!)

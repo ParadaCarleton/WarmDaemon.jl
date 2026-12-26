@@ -284,7 +284,9 @@ end
 Check changed sources before applying revisions.
 Install a changed environment and apply the edits in `tree`.
 Return the reason to fail the run, or `nothing` on success.
-Discard cached setups after a revision and call `CODE_CHANGE_HOOKS`. Send Revise's log records to the journal.
+Discard cached setups after a revision.
+Call `CODE_CHANGE_HOOKS` after a code change.
+Send Revise's log records to the journal.
 """
 function apply_edits(tree::AbstractString)::Union{Nothing, String}
     Revise.active[] || return "Revise is inactive. Enable it before running warmd."
@@ -320,9 +322,8 @@ function apply_edits(tree::AbstractString)::Union{Nothing, String}
 end
 
 """
-Functions without arguments that warmd calls after it changed the loaded code: an applied edit, or the deletion of the
-methods a run gave to other modules. A package extension adds one for a library that keeps compiled code across such a
-change without a check of everything the code calls.
+Store the zero-argument functions to call after a code change.
+Register library cache resets here from package extensions.
 """
 const CODE_CHANGE_HOOKS = Function[]
 

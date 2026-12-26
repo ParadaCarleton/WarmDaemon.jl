@@ -128,11 +128,11 @@ function shared_files(script_run::ScriptRun)::Set{Symbol}
 end
 
 """
-Delete the methods that `script_run` gave to other modules (`given_methods`), also those that a newer method hides. Julia
-then calls the methods they replaced again, so a script's stand-in for a package's function ends with its run.
+Delete the methods that `script_run` gave to other modules, including shadowed methods.
+Julia can call the original methods again after cleanup.
 Call `CODE_CHANGE_HOOKS` after a deletion.
-If warmd cannot tell the run's methods from those of other code, delete nothing and return the reason to restart the daemon.
-Call it in the latest world (`Base.invokelatest`): the methods are newer than the request.
+Return the reason to restart the daemon if method ownership is ambiguous.
+Call this function with `Base.invokelatest` to see methods defined during the request.
 """
 function delete_lent_methods!(script_run::ScriptRun)::Union{Nothing, String}
     shared = shared_files(script_run)
