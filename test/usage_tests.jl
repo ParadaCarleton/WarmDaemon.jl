@@ -40,19 +40,20 @@ end
     spin = [frame(:clock_gettime, "libc.so.6"; from_c = true), frame(:lock_in_place, "lock.jl"), frame(:slowlock, "lock.jl"), frame(:lock, "lock.jl")]
     own, package = frame(Symbol("#compile#3"), "$TREE/src/solve.jl"), frame(:load, "/depot/packages/Other/ab1/src/cache.jl")
     state(frames::Vararg{StackFrame})::NamedTuple = U.thread_state(frames, false, OWN)
-    @test state(spin..., own) == (; state = :lock, place = "compile (src/solve.jl)")
-    @test state(spin..., frame(Symbol("macro expansion"), "lock.jl"), package, own) ==
-          (; state = :lock, place = "load (/depot/packages/Other/ab1/src/cache.jl)")
-    @test state(spin..., frame(:ijl_apply_generic, "gf.c"; from_c = true), own).place == "compile (src/solve.jl)"
-    @test state(spin..., frame(:lock, "$TREE/src/cache.jl"), own).place == "lock (src/cache.jl)"
-    @test state(spin..., frame(:acquire, "$TREE/src/lock.jl"), own).place == "acquire (src/lock.jl)"
-    @test state(spin...) == (; state = :lock, place = "unknown caller")
+    caller(frames::Vararg{StackFrame})::String = U.lock_caller(frames, OWN)
+    @test state(spin..., own) == (; state = :lock, place = nothing)
+    @test caller(spin..., own) == "compile (src/solve.jl)"
+    @test caller(spin..., frame(Symbol("macro expansion"), "lock.jl"), package, own) == "load (/depot/packages/Other/ab1/src/cache.jl)"
+    @test caller(spin..., frame(:ijl_apply_generic, "gf.c"; from_c = true), own) == "compile (src/solve.jl)"
+    @test caller(spin..., frame(:lock, "$TREE/src/cache.jl"), own) == "lock (src/cache.jl)"
+    @test caller(spin..., frame(:acquire, "$TREE/src/lock.jl"), own) == "acquire (src/lock.jl)"
+    @test caller(spin...) == "unknown caller"
     @test state(frame(:multiq_deletemin, "./partr.jl"), spin..., own).state === :idle
     @test state(frame(:ijl_safepoint_wait_gc, "safepoint.c"; from_c = true), spin..., own).state === :collector
     @test state(frame(:lock, "lock.jl"), own).state === :work  # a free lock is taken at once
     @test state(frame(:slowlock, "/depot/packages/Other/ab1/src/lock.jl"), own).state === :work
     @test state(frame(:slowlock, "lock.jl"; from_c = true), own).state === :work
-    @test state(frame(:slowlock, "/depot/packages/Other/ab1/src/slow.jl"), spin..., own).place == "compile (src/solve.jl)"
+    @test caller(frame(:slowlock, "/depot/packages/Other/ab1/src/slow.jl"), spin..., own) == "compile (src/solve.jl)"
     thread = first(Threads.threadpooltids(:default))
     lookup = Dict(UInt(11) => [spin; own])
     ticks = U.thread_ticks(UInt[11, thread, 1, 1, 1, 0, 0], lookup, view(OWN, :))
@@ -61,10 +62,17 @@ end
     @test last(lines) == "lock waits by caller: compile (src/solve.jl) 4.0"
     @test isempty(U.step_lines(ticks, 1))
     another = frame(:load, "/depot/packages/Else/cd2/src/cache.jl")
-    waits = [U.ThreadSample(:lock, state(spin..., caller, own).place, nothing) for caller in (package, another)]
+    waits = [U.ThreadSample(:lock, caller(spin..., dependency, own), nothing) for dependency in (package, another)]
     callers = last(U.thread_lines([U.ThreadTick(1, waits)], 2))
     @test occursin("load (/depot/packages/Other/ab1/src/cache.jl) 1.0", callers)
     @test occursin("load (/depot/packages/Else/cd2/src/cache.jl) 1.0", callers)
+end
+
+@testset "classifying a lock sample alone reads the stack once" begin
+    visited = Ref(0)
+    frames = ((visited[] += 1; frame) for frame in (frame(:slowlock, "lock.jl"), frame(:solve, "$TREE/src/solve.jl")))
+    @test U.thread_state(frames, false, OWN).state === :lock
+    @test visited[] == 2
 end
 
 @testset "one profile stack supplies both file and function attribution" begin

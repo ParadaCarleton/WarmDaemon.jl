@@ -197,9 +197,9 @@ function lock_caller(frames::Frames, own::Sources)::String where {Frames}
 end
 
 """
-The state of a thread whose stack is `frames`, innermost first, and its place: the source file of its work, the function
-that waits for a lock, or `nothing`.
-A task that waits runs the scheduler on top of its own stack, so read the frames above the tree's innermost one first.
+Classify the stack `frames`, innermost first. Return a source file for project work.
+A task that waits runs the scheduler on top of its own stack.
+Read the frames above the tree's innermost frame first.
 """
 function thread_state(frames::Frames, asleep::Bool, own::Sources)::@NamedTuple{state::Symbol, place::Union{Nothing, String}} where {Frames}
     asleep && return (; state = :idle, place = nothing)
@@ -213,7 +213,7 @@ function thread_state(frames::Frames, asleep::Bool, own::Sources)::@NamedTuple{s
         cuda |= in_cuda(frame)
     end
     idle && return (; state = :idle, place = nothing)
-    locked && return (; state = :lock, place = lock_caller(frames, own))
+    locked && return (; state = :lock, place = nothing)
     cuda && return (; state = :cuda, place = nothing)
     isnothing(owner) && return (; state = :other, place = nothing)
     return (; state = :work, place = owner)
@@ -279,6 +279,7 @@ function thread_ticks(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, ow
         end
         thread in pool || return
         (; state, place) = thread_state(frames, asleep, own)
+        state === :lock && (place = lock_caller(frames, own))
         push!(last(samples), ThreadSample(state, place, state in (:idle, :lock) ? nothing : own_functions(frames, own)))
     end
     return ThreadTick.(tick_weights(clocks), samples)
