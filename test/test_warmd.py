@@ -2189,8 +2189,9 @@ def test_install_leaves_lock_recovery_to_the_supervisor(tmp_path: Path, monkeypa
     assert wait_lock.wait_lock(tmp_path / lock_name, system) == 1
 
 
-def test_a_mac_daemon_may_exit_after_launchd_kills_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """launchd sends SIGKILL after 20 s, so install still waits for the lock at 30 s."""
+@pytest.mark.parametrize("exit_at", [30.0, 59.95])
+def test_a_mac_install_waits_for_a_slow_daemon_exit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, exit_at: float) -> None:
+    """Accept a lock released during the last polling interval."""
     lock = tmp_path / "daemon.lock"
     with lock.open("w") as held:
         fcntl.flock(held, fcntl.LOCK_EX)
@@ -2199,12 +2200,28 @@ def test_a_mac_daemon_may_exit_after_launchd_kills_it(tmp_path: Path, monkeypatc
         def pass_time(seconds: float) -> None:
             nonlocal waited
             waited += seconds
-            if waited >= 30:
+            if waited >= exit_at:
                 fcntl.flock(held, fcntl.LOCK_UN)
 
-        monkeypatch.setattr(wait_lock.time, "sleep", pass_time)
+        monkeypatch.setattr(wait_lock, "time", SimpleNamespace(monotonic=lambda: waited, sleep=pass_time))
         assert wait_lock.wait_lock(lock, "Darwin") == 0
-        assert 30 <= waited < 31
+        assert exit_at <= waited <= 60.0
+
+
+def test_a_mac_install_rechecks_the_deadline_after_a_scheduling_pause(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stop polling a held lock when a scheduling pause uses up the wait."""
+    lock = tmp_path / "daemon.lock"
+    with lock.open("w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        waited = 0.0
+
+        def pass_time(seconds: float) -> None:
+            nonlocal waited
+            assert waited < 60.0
+            waited += max(seconds, 61.0)
+
+        monkeypatch.setattr(wait_lock, "time", SimpleNamespace(monotonic=lambda: waited, sleep=pass_time))
+        assert wait_lock.wait_lock(lock, "Darwin") == 1
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="recovery runs on Linux only")

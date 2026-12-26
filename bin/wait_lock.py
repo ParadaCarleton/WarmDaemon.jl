@@ -16,13 +16,16 @@ EXIT_SECONDS = {"Linux": 10, "Darwin": 60}
 
 def freed(lock: IO[str], seconds: int) -> bool:
     """Try to acquire the lock for `seconds`."""
-    for _ in range(10 * seconds):
+    deadline = time.monotonic() + seconds
+    while True:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             return True
         except BlockingIOError:
-            time.sleep(0.1)
-    return False
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(0.1, remaining))
 
 
 def holds(process: Path, path: Path) -> bool:
