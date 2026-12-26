@@ -419,6 +419,46 @@ end
     @test W.dependency_problem(installed, manifest) == "loaded dependencies changed: TOML"
 end
 
+@testset "changed preferences of a loaded and listed package ask for a restart" begin
+    loaded, absent = Base.PkgId(W.TOML), Base.PkgId(Base.UUID(rand(UInt128)), "Absent")
+    kind(id::Base.PkgId, name::String)::Dict{Base.PkgId, Dict{String, Any}} = Dict(id => Dict{String, Any}("kind" => name))
+    none, listed, unlisted = empty(kind(loaded, "")), Set([loaded, absent]), Set([absent])
+    changed = "preferences of loaded packages changed: TOML"
+    installed = copy(none)
+    @test W.follow_preferences!(installed, kind(absent, "slow"), listed) === nothing
+    @test W.follow_preferences!(installed, kind(loaded, "fast"), listed) == changed
+    @test installed == kind(absent, "slow")
+    copy!(installed, kind(loaded, "fast"))
+    @test W.follow_preferences!(installed, kind(loaded, "fast"), listed) === nothing
+    @test W.follow_preferences!(installed, none, listed) == changed
+    # A tree without the package keeps the daemon. The preferences that the package loaded with stay on record.
+    @test W.follow_preferences!(installed, none, unlisted) === nothing
+    @test installed == kind(loaded, "fast")
+    @test W.follow_preferences!(installed, kind(loaded, "slow"), listed) == changed
+end
+
+@testset "an entry that Julia ignores hides no preference" begin
+    id, folders = Base.PkgId(Base.UUID(rand(UInt128)), "Dep"), [mktempdir() for _ in 1:2]
+    write(joinpath(folders[1], "Project.toml"), "[deps]\n")
+    write(joinpath(folders[1], "LocalPreferences.toml"), "[Dep]\nkind = \"stale\"\n")
+    """Give the package this preference in the second project, the only one that lists it."""
+    choose(kind::String)::Int = write(joinpath(folders[2], "Project.toml"), "[deps]\nDep = \"$(id.uuid)\"\n[preferences.Dep]\nkind = \"$kind\"\n")
+    previous = copy(LOAD_PATH)
+    project = Base.active_project()
+    try
+        copy!(LOAD_PATH, ["@", folders[2]])
+        Base.set_active_project(joinpath(folders[1], "Project.toml"))
+        for kind in ("fast", "slow")
+            choose(kind)
+            @test W.package_preferences(Set([id])) == Dict(id => Dict("kind" => kind))
+        end
+        @test isempty(W.package_preferences(Set([Base.PkgId(Base.UUID(rand(UInt128)), "Dep")])))
+    finally
+        copy!(LOAD_PATH, previous)
+        Base.set_active_project(project)
+    end
+end
+
 @testset "a dropped dependency with deleted tracked files requires a restart" begin
     tree = mktempdir()
     source, package = load_gate_package(tree, "GateDropped")

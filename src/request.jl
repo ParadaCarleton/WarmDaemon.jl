@@ -369,6 +369,7 @@ function run_on_tree(request::Request, script_module::Module)::Int
     isnothing(restart) && loaded && (restart = device_problem(DEVICE_PROBES))
     # Before the first load too: the start loaded warmd's dependencies.
     isnothing(restart) && (restart = dependency_problem(INSTALLED_SOURCES, Revise.manifest_file()))
+    isnothing(restart) && (restart = preference_problem())
     isnothing(restart) && (restart = stop_left_trace!())
     if !isnothing(restart)
         # A closed client or a full journal must not keep this daemon alive.

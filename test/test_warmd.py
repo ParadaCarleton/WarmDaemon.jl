@@ -75,7 +75,7 @@ def make_repo(root: Path, config: str = CONFIG) -> Path:
     """A boxrun job directory: warmd.toml, the hashed files, a script and the `.boxrun-files` list of them."""
     for name in HASHED:
         (root / name).parent.mkdir(parents=True, exist_ok=True)
-        (root / name).write_text(name)
+        (root / name).write_text(f"# {name}\n")
     (root / "warmd.toml").write_text(config)
     (root / SCRIPT).write_text("")
     (root / ".boxrun-files").write_text("".join(f"{name}\n" for name in ("warmd.toml", *HASHED, SCRIPT)))
@@ -431,7 +431,7 @@ def test_a_restart_waits_for_a_daemon_that_still_ends_its_last_job(state: Path, 
     monkeypatch.setattr(warmd, "WAIT_SECONDS", 30)
     monkeypatch.setenv("OMP_NUM_THREADS", "2")
     with serve(state, 2, "old", requests, before_stop_reply=end_slowly):
-        found = warmd.wait_for_daemon(home, "new", ignored=())
+        found = warmd.wait_for_daemon(home, "new")
     assert found.hash == "new" and found.pid == os.getppid()
     assert requests == [["STOP"]]
 
@@ -448,7 +448,7 @@ def test_a_silent_daemon_holds_a_client_no_longer_than_its_wait(state: Path, tmp
     with serve(state, 2, "old", [], before_stop_reply=released.wait):
         with pytest.raises(SystemExit) as stopped:
             if command == "run":
-                warmd.wait_for_daemon(warmd.Home(state / "toy"), "new", ignored=())
+                warmd.wait_for_daemon(warmd.Home(state / "toy"), "new")
             else:
                 warmd.stop()
         released.set()
@@ -473,7 +473,7 @@ def test_a_stop_timeout_exits_with_the_wait_code(state: Path, tmp_path: Path, mo
     monkeypatch.setattr(warmd, "connect", timed_out)
     with pytest.raises(SystemExit) as stopped:
         if restart:
-            warmd.wait_for_daemon(warmd.Home(state / "toy"), "new", ignored=())
+            warmd.wait_for_daemon(warmd.Home(state / "toy"), "new")
         else:
             warmd.stop()
     assert stopped.value.code == 73
@@ -849,12 +849,16 @@ def test_the_daemon_installs_every_workspace_project(state: Path, tmp_path: Path
     assert "Pkg.instantiate(; allow_autoprecomp = false, workspace = true)" in (tmp_path / "calls").read_text()
 
 BUILD = "1.13.4+d10f2f4"
+IMAGE_MANIFEST = 'manifest_format = "2.0"\n\n[[deps.Dep]]\ngit-tree-sha1 = "aaaa"\nversion = "1.0.0"\n\n[[deps.Printf]]\nversion = "1.11.0"\n'
 
 
 def stamp_for(tree: Path, julia: str = BUILD) -> str:
-    """An image stamp naming `julia` and the sha256 of the tree's first hashed file."""
-    digest = hashlib.sha256((tree / HASHED[0]).read_bytes()).hexdigest()
-    return f'julia = "{julia}"\n\n[files]\n"{HASHED[0]}" = "{digest}"\n'
+    """An image stamp naming `julia` and a package `Dep`; it adds a Manifest that lists it to `tree`."""
+    (tree / "Toy" / "Manifest.toml").write_text(IMAGE_MANIFEST)
+    files = tree / ".boxrun-files"
+    if "Toy/Manifest.toml" not in files.read_text().splitlines():
+        files.write_text(files.read_text() + "Toy/Manifest.toml\n")
+    return f'julia = "{julia}"\nmanifest = "Toy/Manifest.toml"\n\n[sources]\nDep = "aaaa"\nPrintf = ""\n'
 
 
 def install(state: Path, stamp: str) -> Path:
@@ -866,14 +870,50 @@ def install(state: Path, stamp: str) -> Path:
     return folder
 
 
-def test_an_image_serves_a_tree_whose_files_its_stamp_names(state: Path, tmp_path: Path) -> None:
+def test_an_image_serves_a_tree_whose_manifest_lists_its_packages(state: Path, tmp_path: Path) -> None:
     tree, home = make_repo(tmp_path / "tree"), warmd.Home(state / "toy")
-    assert warmd.find_image(home, tree, ignored=()) == warmd.Image("none", None, "", "no system image installed")
+    assert warmd.find_image(home, tree) == warmd.Image("none", None, "", "no system image installed")
     folder = install(state, stamp_for(tree))
     identity = hashlib.sha1(stamp_for(tree).encode()).hexdigest()
-    assert warmd.find_image(home, tree, ignored=()) == warmd.Image(identity, folder / "sysimage.so", BUILD, "")
-    (tree / HASHED[0]).write_text("another Project")
-    assert warmd.find_image(home, tree, ignored=()) == warmd.Image("none", None, BUILD, f"the image was built for another {HASHED[0]}")
+    assert warmd.find_image(home, tree) == warmd.Image(identity, folder / "sysimage.so", BUILD, "")
+
+
+@pytest.mark.parametrize(("edit", "moved"), [
+    # Regression: a branch with one more package, or another Project.toml, started on Julia's default image.
+    (lambda text: text + '\n[[deps.Extra]]\ngit-tree-sha1 = "cccc"\n', None),
+    (lambda text: text.replace("[[deps.Dep]]", "[[deps.Other]]"), None),
+    (lambda text: text.replace('"2.0"', '"2.1"'), None),
+    (lambda text: text.split("\n\n", 1)[1].replace("[[deps.", "[["), None),
+    (lambda text: text.split("\n\n", 1)[1].replace("[[deps.", "[[").replace("aaaa", "bbbb"), "Dep"),
+    (lambda text: text.replace("aaaa", "bbbb"), "Dep"),
+    (lambda text: text.replace('git-tree-sha1 = "aaaa"', 'path = "../Dep"'), "Dep"),
+    (lambda text: text + 'git-tree-sha1 = "dddd"\n', "Printf"),
+    (lambda text: text + '\n[[deps.Dep]]\ngit-tree-sha1 = "eeee"\n', "Dep"),
+])
+def test_only_another_source_of_an_image_package_rejects_the_image(state: Path, tmp_path: Path, edit: Callable[[str], str], moved: str | None) -> None:
+    tree = make_repo(tmp_path / "tree")
+    install(state, stamp_for(tree))
+    (tree / "Toy" / "Manifest.toml").write_text(edit(IMAGE_MANIFEST))
+    (tree / HASHED[0]).write_text('[deps]\nExtra = "u"\n')
+    found = warmd.find_image(warmd.Home(state / "toy"), tree)
+    assert (found.path is None) == (moved is not None)
+    assert found.problem == ("" if moved is None else f"the image holds other versions of {moved}")
+
+
+@pytest.mark.parametrize(("name", "project"), [
+    ("Toy/Manifest-v1.13.toml", None),
+    ("Toy/test/JuliaManifest-v1.13.toml", None),
+    ("Toy/test/Custom.toml", 'manifest = "Custom.toml"\n'),
+])
+def test_an_image_checks_the_manifests_selected_by_the_project(
+    state: Path, tmp_path: Path, name: str, project: str | None
+) -> None:
+    tree, home = make_repo(tmp_path / "tree"), warmd.Home(state / "toy")
+    install(state, stamp_for(tree))
+    if project is not None:
+        (tree / HASHED[1]).write_text(project)
+    (tree / name).write_text(IMAGE_MANIFEST.replace("aaaa", "bbbb"))
+    assert warmd.find_image(home, tree).problem == "the image holds other versions of Dep"
 
 
 def test_an_image_from_another_os_is_ineligible_even_with_the_same_julia_build(state: Path, tmp_path: Path) -> None:
@@ -881,12 +921,12 @@ def test_an_image_from_another_os_is_ineligible_even_with_the_same_julia_build(s
     host_os = os.uname().sysname
     image_os = "Darwin" if host_os == "Linux" else "Linux"
     install(state, f'os = "{image_os}"\n' + stamp_for(tree))
-    found = warmd.find_image(home, tree, ignored=())
+    found = warmd.find_image(home, tree)
     assert found.identity == "none" and found.path is None
     assert found.problem == f"the system image was built for {image_os}, and this box runs {host_os}"
 
     native = install(state, f'os = "{host_os}"\n' + stamp_for(tree))
-    assert warmd.find_image(home, tree, ignored=()).path == native / "sysimage.so"
+    assert warmd.find_image(home, tree).path == native / "sysimage.so"
 
 
 def test_the_side_lane_runs_on_the_main_lanes_image(state: Path, tmp_path: Path) -> None:
@@ -895,86 +935,82 @@ def test_the_side_lane_runs_on_the_main_lanes_image(state: Path, tmp_path: Path)
     identity = hashlib.sha1(stamp_for(tree).encode()).hexdigest()
     side = warmd.Home(state / "toy-side")
     assert side.image == folder
-    assert warmd.find_image(side, tree, ignored=()) == warmd.Image(identity, folder / "sysimage.so", BUILD, "")
+    assert warmd.find_image(side, tree) == warmd.Image(identity, folder / "sysimage.so", BUILD, "")
 
 
-PROJECT_WITH_REVISE = """[deps]
-JET = "c3a5"
-Revise = "295a"
-
-[sources]
-Revise = {rev = "AAAA", url = "https://example.test/Revise.jl"}
-"""
-MANIFEST_WITH_REVISE = """project_hash = "AAAA"
-
-[[deps.JET]]
-deps = ["Revise"]
-version = "0.9.0"
-
-[[deps.Revise]]
-git-tree-sha1 = "AAAA"
-version = "3.18.0"
-
-    [deps.Revise.extensions]
-    DistributedExt = "Distributed"
-
-[[deps.Zstd]]
-version = "1.0.0"
-"""
-
-
-def moved_pin(text: str) -> str:
-    """`text` with Revise's pin and the Manifest's project hash changed, as a bump of Revise changes them."""
-    return text.replace("AAAA", "BBBB").replace('version = "3.18.0"', 'version = "3.19.0"')
-
-
-@pytest.mark.parametrize("text", [PROJECT_WITH_REVISE, MANIFEST_WITH_REVISE])
-def test_a_moved_pin_of_an_ignored_package_keeps_the_digest(text: str) -> None:
-    assert warmd.image_digest(text.encode(), ("Revise",)) == warmd.image_digest(moved_pin(text).encode(), ("Revise",))
-    assert warmd.image_digest(text.encode(), ()) != warmd.image_digest(moved_pin(text).encode(), ())
-
-
-@pytest.mark.parametrize("text", [PROJECT_WITH_REVISE, MANIFEST_WITH_REVISE])
-def test_a_change_to_another_package_changes_the_digest(text: str) -> None:
-    changed = text.replace('"c3a5"', '"d4b6"').replace('version = "0.9.0"', 'version = "0.9.1"').replace('version = "1.0.0"', 'version = "1.0.1"')
-    assert warmd.image_digest(text.encode(), ("Revise",)) != warmd.image_digest(changed.encode(), ("Revise",))
-
-
-def test_an_image_survives_a_moved_pin_of_an_ignored_package(state: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("triggers", ['"Dep"', '["Other", "Dep"]'])
+def test_an_image_declines_a_tree_that_lacks_a_trigger_of_an_extension(state: Path, tmp_path: Path, triggers: str) -> None:
     tree, home = make_repo(tmp_path / "tree"), warmd.Home(state / "toy")
-    (tree / HASHED[0]).write_text(PROJECT_WITH_REVISE)
-    digest = warmd.image_digest(PROJECT_WITH_REVISE.encode(), ("Revise",))
-    install(state, f'julia = "{BUILD}"\n\n[files]\n"{HASHED[0]}" = "{digest}"\n')
-    (tree / HASHED[0]).write_text(moved_pin(PROJECT_WITH_REVISE))
-    assert warmd.find_image(home, tree, ignored=("Revise",)).path is not None
-    assert warmd.find_image(home, tree, ignored=()).path is None
+    install(state, stamp_for(tree))
+    extended = IMAGE_MANIFEST + f'\n[[deps.Host]]\ngit-tree-sha1 = "ffff"\n\n    [deps.Host.extensions]\n    HostDepExt = {triggers}\n'
+    (tree / "Toy" / "Manifest.toml").write_text(extended)
+    assert warmd.find_image(home, tree).path is not None
+    (tree / "Toy" / "Manifest.toml").write_text(extended.replace("[[deps.Dep]]", "[[deps.Renamed]]"))
+    (tree / "Toy/test/Manifest.toml").write_text(IMAGE_MANIFEST)
+    assert warmd.find_image(home, tree).problem == "the tree lacks Dep, and the image activates extensions with them"
 
 
-@pytest.mark.parametrize("contents", [b"\xff", b"Revise = build option\n"])
-def test_an_image_hashes_other_inputs_verbatim_with_ignored_packages(state: Path, tmp_path: Path, contents: bytes) -> None:
-    source = tmp_path / "image-input"
-    source.write_bytes(contents)
-    digest = hashlib.sha256(contents).hexdigest()
-    install(state, f'julia = "{BUILD}"\n\n[files]\n"{source.name}" = "{digest}"\n')
-    home = warmd.Home(state / "toy")
-    assert warmd.find_image(home, tmp_path, ignored=("Revise",)).path is not None
-    source.write_bytes(contents + b"\n")
-    assert warmd.find_image(home, tmp_path, ignored=("Revise",)).path is None
+def test_an_image_declines_a_tree_that_lacks_a_project_extension_trigger(state: Path, tmp_path: Path) -> None:
+    tree, home = make_repo(tmp_path / "tree"), warmd.Home(state / "toy")
+    install(state, stamp_for(tree))
+    (tree / HASHED[0]).write_text(
+        'name = "Toy"\nuuid = "5564fd29-b046-4bb7-854c-203e6b312139"\n'
+        '[weakdeps]\nDep = "9c6b2d92-5acc-4fc4-be93-d1b43f0ee96b"\n[extensions]\nToyDepExt = "Dep"\n'
+    )
+    assert warmd.find_image(home, tree).path is not None
+    (tree / "Toy" / "Manifest.toml").write_text(IMAGE_MANIFEST.replace("[[deps.Dep]]", "[[deps.Renamed]]"))
+    assert warmd.find_image(home, tree).problem == "the tree lacks Dep, and the image activates extensions with them"
 
 
-def test_an_image_declines_a_non_utf8_environment_input(state: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize(("package", "serves"), [("Dep", False), ("Outside", True)])
+def test_an_image_declines_a_tree_with_preferences_of_an_image_package(state: Path, tmp_path: Path, package: str, serves: bool) -> None:
     tree = make_repo(tmp_path / "tree")
     install(state, stamp_for(tree))
-    (tree / HASHED[0]).write_bytes(b"\xff")
-    found = warmd.find_image(warmd.Home(state / "toy"), tree, ignored=("Revise",))
-    assert found.path is None and f"not valid UTF-8: {HASHED[0]}" in found.problem
+    (tree / HASHED[1]).write_text(f'[preferences.{package}]\nfloattype = "f32"\n')
+    found = warmd.find_image(warmd.Home(state / "toy"), tree)
+    assert (found.path is not None) == serves and found.problem == ("" if serves else "the tree sets preferences of Dep, which an image ignores")
 
 
-@pytest.mark.parametrize("stamp", ["julia = 1\n[files]\n", "[files]\n", 'julia = "x"\n[files]\na = 1\n', "not toml =", "\xff"])
+@pytest.mark.parametrize("name", ["LocalPreferences.toml", "JuliaLocalPreferences.toml"])
+def test_an_image_declines_local_preferences_of_an_image_package(state: Path, tmp_path: Path, name: str) -> None:
+    tree = make_repo(tmp_path / "tree", CONFIG.replace(', "Toy/test/Project.toml"', ""))
+    install(state, stamp_for(tree))
+    (tree / HASHED[1]).with_name(name).write_text('[Dep]\nfloattype = "f32"\n')
+    found = warmd.find_image(warmd.Home(state / "toy"), tree)
+    assert found.path is None
+    assert found.problem == "the tree sets preferences of Dep, which an image ignores"
+
+
+@pytest.mark.parametrize("contents", [None, b"\xff", b"not toml ="])
+def test_an_image_declines_a_tree_without_a_readable_manifest(state: Path, tmp_path: Path, contents: bytes | None) -> None:
+    tree = make_repo(tmp_path / "tree")
+    install(state, stamp_for(tree))
+    manifest = tree / "Toy" / "Manifest.toml"
+    manifest.unlink() if contents is None else manifest.write_bytes(contents)
+    found = warmd.find_image(warmd.Home(state / "toy"), tree)
+    assert found.path is None and "the tree's environment cannot be read" in found.problem
+
+
+@pytest.mark.parametrize(("name", "contents"), [
+    ("Toy/Manifest.toml", 'manifest_format = "2.0"\ndeps = 42\n'),
+    ("Toy/Manifest.toml", 'manifest_format = "2.0"\n[deps]\nDep = 42\n'),
+    ("Toy/Manifest.toml", 'manifest_format = "2.0"\n[[deps.Dep]]\nextensions = 42\n'),
+    ("Toy/Manifest.toml", 'manifest_format = "2.0"\n[[deps.Dep]]\n[deps.Dep.extensions]\nDepExt = 42\n'),
+    ("Toy/Project.toml", "preferences = 42\n"),
+])
+def test_an_image_rejects_invalid_environment_tables(state: Path, tmp_path: Path, name: str, contents: str) -> None:
+    tree = make_repo(tmp_path / "tree")
+    install(state, stamp_for(tree))
+    (tree / name).write_text(contents)
+    found = warmd.find_image(warmd.Home(state / "toy"), tree)
+    assert found.path is None and "the tree's environment cannot be read" in found.problem
+
+
+@pytest.mark.parametrize("stamp", ['julia = 1\nmanifest = "m"\n[sources]\n', 'manifest = "m"\n[sources]\n', 'julia = "x"\nmanifest = "m"\n[sources]\na = 1\n', 'julia = "x"\n[files]\n', "not toml =", "\xff"])
 def test_a_malformed_stamp_serves_no_tree(state: Path, tmp_path: Path, stamp: str) -> None:
     tree = make_repo(tmp_path / "tree")
     install(state, stamp)
-    found = warmd.find_image(warmd.Home(state / "toy"), tree, ignored=())
+    found = warmd.find_image(warmd.Home(state / "toy"), tree)
     assert found.identity == "none" and found.path is None and "malformed image stamp" in found.problem
 
 
@@ -995,6 +1031,19 @@ def test_the_daemon_starts_on_the_trees_image_when_its_julia_built_it(state: Pat
     assert done.returncode == 0 and f"--sysimage={state / 'toy' / 'image' / 'sysimage.so'}" in arguments
     assert image == hashlib.sha1((state / "toy" / "image" / "stamp.toml").read_bytes()).hexdigest()
     assert "without a system image" not in done.stderr
+
+
+def test_no_client_syncs_between_the_choice_of_the_image_and_the_servers_record(state: Path, tmp_path: Path) -> None:
+    """Regression: a tree synced in between ran on an image that was chosen for the tree before it."""
+    tree = make_repo(state / "toy" / "tree")
+    install(state, stamp_for(tree))
+    lock, seen = state / "toy" / "sync.lock", tmp_path / "seen"
+    body = (f'[[ $ARGV == *GIT_VERSION_INFO* ]] && {{ printf %s "{BUILD}"; exit 0; }}\n'
+            f'flock --nonblock {lock} true && echo free >> {seen} || echo held >> {seen}\n'
+            f'eval "exec $WARMD_SYNC_LOCK_FD>&-"\nflock --wait 20 {lock} true && echo free >> {seen} || echo held >> {seen}\n'
+            'touch "$WARMD_STATUS"\nexit 0')
+    done = start(state, WARMD_THREADS="2", PATH=fake_julia(tmp_path, body))
+    assert done.returncode == 0 and seen.read_text().split() == ["held", "free"], done.stderr
 
 
 def test_the_daemon_starts_without_an_image_of_another_julia_and_says_so_once(state: Path, tmp_path: Path) -> None:
@@ -1100,7 +1149,7 @@ def test_a_start_fault_takes_priority_over_the_daemon_absence_timeout(state: Pat
     monkeypatch.setattr(warmd, "time", SimpleNamespace(monotonic=lambda: elapsed, time=time.time, sleep=after_start_failure))
     monkeypatch.setattr(warmd, "WAIT_SECONDS", 100)
     with pytest.raises(SystemExit) as stopped:
-        warmd.wait_for_daemon(home, "unused", ignored=())
+        warmd.wait_for_daemon(home, "unused")
     assert stopped.value.code == 79
 
 
@@ -1203,10 +1252,10 @@ def test_side_dispatch_checks_memory_after_waiting_for_the_daemon(state: Path, t
     monkeypatch.setattr(warmd, "available_memory", lambda: available)
     wait_for_daemon = warmd.wait_for_daemon
 
-    def wait(home: warmd.Home, want_hash: str, *, ignored: tuple[str, ...]) -> warmd.Status:
+    def wait(home: warmd.Home, want_hash: str) -> warmd.Status:
         """Simulate a drop in available memory during the wait."""
         nonlocal available
-        found = wait_for_daemon(home, want_hash, ignored=ignored)
+        found = wait_for_daemon(home, want_hash)
         available = 3 << 30
         return found
 
@@ -1260,18 +1309,10 @@ def test_the_client_stops_a_daemon_with_old_launch_settings(state: Path, tmp_pat
     assert requests == [["STOP"]]
 
 
-@pytest.mark.parametrize("ignored", [(), ("Revise",)])
-def test_the_client_restarts_a_daemon_without_an_image_once_the_trees_files_match_it(state: Path, tmp_path: Path,
-                                                                                   ignored: tuple[str, ...]) -> None:
+def test_the_client_restarts_a_daemon_without_an_image_once_the_trees_packages_match_it(state: Path, tmp_path: Path) -> None:
     """Regression: a daemon that started on another branch's files served later jobs cold, on Julia's default image."""
-    config = 'image_ignores = ["Revise"]\n' + CONFIG if ignored else CONFIG
-    repo = make_repo(tmp_path, config)
-    if ignored:
-        (repo / HASHED[0]).write_text(moved_pin(PROJECT_WITH_REVISE))
-        digest = warmd.image_digest(PROJECT_WITH_REVISE.encode(), ignored)
-        folder = install(state, f'julia = "{BUILD}"\n\n[files]\n"{HASHED[0]}" = "{digest}"\n')
-    else:
-        folder = install(state, stamp_for(repo))
+    repo = make_repo(tmp_path)
+    folder = install(state, stamp_for(repo))
     image = hashlib.sha1((folder / "stamp.toml").read_bytes()).hexdigest()
     requests: list[list[str]] = []
 
@@ -1325,6 +1366,17 @@ def test_the_client_keeps_serving_when_only_the_image_stamp_remains(state: Path,
         done = client(state, repo, "test", OMP_NUM_THREADS="6")
     assert done.returncode == 0, done.stderr
     assert len(requests) == 1 and requests != [["STOP"]]
+
+
+def test_the_client_checks_no_image_inputs_for_a_daemon_using_a_custom_image(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unexpected_image_check(_home: warmd.Home, _tree: Path) -> warmd.Image:
+        """Fail if the client reads image inputs before proceeding."""
+        raise AssertionError("a daemon already on a custom image needs no eligibility check")
+
+    monkeypatch.setattr(warmd, "find_image", unexpected_image_check)
+    assert not warmd.lacks_image(warmd.Home(state / "toy"), "older-image")
 
 
 def test_the_client_keeps_a_daemon_using_an_older_custom_image(state: Path, tmp_path: Path) -> None:
@@ -3302,6 +3354,33 @@ def test_a_live_daemon_stays_when_a_tree_drops_a_loaded_package(tmp_path: Path) 
         assert back.returncode == 0 and "DEP 1" in back.stdout and after_back == pid, back.stdout + back.stderr
         moved, after_move = run("dep.jl", with_dep, manifest.replace("Dep1", "Dep2").replace('"1.0.0"', '"2.0.0"'))
         assert "DEP 2" in moved.stdout and after_move != pid and "loaded dependencies changed: Dep" in moved.stderr, moved.stdout + moved.stderr
+
+
+@JULIA_TESTS
+def test_a_live_daemon_restarts_when_the_preferences_of_a_loaded_package_change(tmp_path: Path) -> None:
+    """Regression: a tree that set another preference ran on the constants of the tree before it."""
+    repo = tmp_path / "repo"
+    constant = f'const KIND = get(Base.get_preferences(Base.UUID("{DEP_UUID}")), "kind", "default")'
+    project = LIVE_FILES["Toy/Project.toml"] + f'\n[deps]\nDep = "{DEP_UUID}"\n'
+    files = {**LIVE_FILES, "Toy/Project.toml": project,
+             "Toy/Manifest.toml": f'manifest_format = "2.0"\n\n[[deps.Dep]]\npath = "../Dep"\nuuid = "{DEP_UUID}"\nversion = "1.0.0"\n',
+             "Dep/Project.toml": f'name = "Dep"\nuuid = "{DEP_UUID}"\nversion = "1.0.0"\n',
+             "Dep/src/Dep.jl": f"__precompile__(false)\nmodule Dep\n{constant}\nend\n", "dep.jl": 'using Dep\nprintln("KIND ", Dep.KIND)\n'}
+    config = LIVE_CONFIG.replace('project = "test"', 'project = "."').replace('"Toy/Project.toml"', '"Toy/Project.toml", "Toy/Manifest.toml"')
+    with own_daemon(repo, files, config) as state:
+        def kind(preferences: str) -> tuple[str, str, int]:
+            (repo / "Toy" / "Project.toml").write_text(project + preferences)
+            done = live_client((state, repo), "run", "dep.jl")
+            assert done.returncode == 0, done.stdout + done.stderr
+            return done.stdout.split("KIND ")[1].split()[0], done.stderr, daemon_pid(state)
+
+        first, _, pid = kind("")
+        other, _, after_other = kind('\n[preferences.Absent]\nkind = "x"\n')
+        assert (first, other) == ("default", "default") and after_other == pid
+        moved, stderr, after_move = kind('\n[preferences.Dep]\nkind = "fast"\n')
+        assert moved == "fast" and after_move != pid and "preferences of loaded packages changed: Dep" in stderr, stderr
+        same, _, after_same = kind('\n[preferences.Dep]\nkind = "fast"\n')
+        assert same == "fast" and after_same == after_move
 
 
 @JULIA_TESTS

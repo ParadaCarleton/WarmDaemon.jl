@@ -417,19 +417,19 @@ end
             setup = """
             @testsetup module ReservationLane
                 const CASE = $(repr(scenario.name))
-                const workers = Channel{Task}(2)
                 const arrivals = Threads.Atomic{Int}(0)
+                const running = Threads.Atomic{Int}(0)
+                const most_running = Threads.Atomic{Int}(0)
             end
             """
             items = join("""
             @testitem "loads a GPU package $index" setup = [ReservationLane] begin
                 using LinearAlgebra: LinearAlgebra
-                put!(ReservationLane.workers, current_task())
                 Threads.atomic_add!(ReservationLane.arrivals, 1)
-                if $(scenario.parallel)
-                    @test timedwait(() -> ReservationLane.arrivals[] == 2, 30) === :ok
-                end
-                @test true
+                Threads.atomic_max!(ReservationLane.most_running, Threads.atomic_add!(ReservationLane.running, 1) + 1)
+                met = timedwait(() -> ReservationLane.most_running[] == 2, $(scenario.parallel ? 30 : 0.5)) === :ok
+                @test met == $(scenario.parallel)
+                Threads.atomic_sub!(ReservationLane.running, 1)
             end
             """ for index in 1:2)
             isolated = """
@@ -446,14 +446,8 @@ end
                     captured(() -> W.run_tests(W.SETTINGS[].suite, args, Main))
                 end
             end
-            workers = Base.invokelatest(() -> Main.ReservationLane.workers)
-            ran = Task[]
-            while isready(workers)
-                push!(ran, take!(workers))
-            end
             @test code == 0
-            @test length(ran) == 2
-            @test length(unique(ran)) == (scenario.parallel ? 2 : 1)
+            @test Base.invokelatest(() -> Main.ReservationLane.arrivals[]) == 2
             @test occursin(scenario.parallel ? "1 of 3 items alone, 0 on the GPU" : "1 of 3 items alone, 3 on the GPU", printed)
         end
     end
@@ -465,12 +459,12 @@ end
     @testsetup module LaneHandoff
     const waiting = Threads.Atomic{Int}(0)
     const complete = Threads.Atomic{Bool}(false)
-    const gpu_worker = Channel{Task}(1)
+    const lane_ended = Threads.Atomic{Bool}(false)
     end
     @testitem "GPU worker hands off" setup = [LaneHandoff] begin
         using LinearAlgebra: LinearAlgebra
         @test timedwait(() -> LaneHandoff.waiting[] == $cpu_workers, 30) === :ok
-        put!(LaneHandoff.gpu_worker, current_task())
+        LaneHandoff.lane_ended[] = true
     end
     """
     holders = join("""
@@ -481,7 +475,8 @@ end
         """ for index in 1:cpu_workers)
     follower = """
     @testitem "last CPU item uses the GPU worker" setup = [LaneHandoff] begin
-        @test isready(LaneHandoff.gpu_worker) && fetch(LaneHandoff.gpu_worker) === current_task()
+        # Every CPU worker still holds an item, so the lane's worker alone can have claimed this one.
+        @test LaneHandoff.lane_ended[] && !LaneHandoff.complete[]
         LaneHandoff.complete[] = true
     end
     """
@@ -830,6 +825,20 @@ end
     @test_throws TaskFailedException run_items(setup * interrupt * gpu_hold * cpu_hold * pending; gpu_packages = ["LinearAlgebra"])
     @test Base.invokelatest(() -> Main.Interrupted.saw_failure[])
     @test !Base.invokelatest(() -> Main.Interrupted.pending_started[])
+end
+
+@testset "an item that calls @async pins no later item to its thread" begin
+    # Regression: workers ran items in their own tasks, so pinned workers piled up on some threads and left others idle.
+    items = join("""
+        @testitem "$kind item $index starts unpinned" begin
+            $(kind == "GPU" ? "using LinearAlgebra: LinearAlgebra" : "")
+            pinned = current_task().sticky
+            wait(@async nothing)
+            @test !pinned && current_task().sticky
+        end
+        """ for kind in ("CPU", "GPU") for index in 1:(3 * Threads.nthreads()))
+    outcome, printed = run_items(items; gpu_packages = ["LinearAlgebra"])
+    @test outcome.passed
 end
 
 @testset "the runner refuses two items that share a name" begin

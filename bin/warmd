@@ -17,8 +17,8 @@ the files that `.boxrun-files` lists into the daemon's tree and streams the run'
 changed Project and Manifest files itself. It restarts when a loaded dependency changed.
 Runs and suites work in the job directory, so a relative output path lands there;
 scripts and test files load from the daemon's tree. The first run after a start precompiles and loads the tree, then compiles
-what it calls; later runs reuse it. A start runs on the system image in STATE/NAME/image (sysimage.so, stamp.toml) when
-its stamp names the tree's files as they are and the daemon's Julia build; README.md says how a repository installs one.
+what it calls; later runs reuse it. A start can use the system image in STATE/NAME/image (sysimage.so, stamp.toml).
+The stamp must match the Julia build and the tree's package sources. See README.md for installation.
 Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 69 no running daemon; 70 daemon lost; 73 wait timed out; 74 no state directory; 75 the run hung (no output past its stall bound); 76 daemon busy;
 77 the daemon needed a cold restart twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start or to load the tree; 80 a side-lane run found under 4 GiB of memory available.
 
@@ -42,7 +42,7 @@ import time
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Iterator, NoReturn
+from typing import Any, IO, Iterable, Iterator, NoReturn
 
 CODE = Path(__file__).resolve().parent.parent
 STATE = Path(os.environ.get("WARMD_STATE", Path.home() / ".local" / "state" / "warmd"))
@@ -76,7 +76,6 @@ class Config:
     julia: str | None
     hashed: tuple[str, ...]
     preload: tuple[str, ...]
-    image_ignores: tuple[str, ...] = ()
 
 
 TOP_KEYS = {"name": str, "package": str, "project": str, "julia": str, "hashed": list, "preload": list, "image_ignores": list, "gpu_packages": list, "startup": str, "test": dict}
@@ -118,8 +117,7 @@ def read_config(root: Path) -> Config:
     if not NAME.fullmatch(table["name"]):
         raise ConfigError(f"{CONFIG_FILE} name {table['name']!r} must match {NAME.pattern}")
     return Config(name=table["name"], package=table["package"], project=table["project"], julia=table.get("julia"),
-                  hashed=tuple(table["hashed"]), preload=tuple(table.get("preload", [])),
-                  image_ignores=tuple(table.get("image_ignores", [])))
+                  hashed=tuple(table["hashed"]), preload=tuple(table.get("preload", [])))
 
 
 def config_or_exit(root: Path) -> Config:
@@ -288,13 +286,15 @@ def daemon_alive(home: Home) -> bool:
     return False
 
 
-def lacks_image(published: str, identity: str) -> bool:
-    """Whether a daemon that published `published` runs on the default image and could use image `identity`: it started
-    without one (`none`), or its Julia refused another one (`rejected:IDENTITY`)."""
-    return identity != "none" and (published == "none" or published.startswith("rejected:") and published != f"rejected:{identity}")
+def lacks_image(home: Home, published: str) -> bool:
+    """Check whether a daemon on the default image can use the installed image."""
+    if published != "none" and not published.startswith("rejected:"):
+        return False
+    identity = find_image(home, home.tree).identity
+    return identity != "none" and published != f"rejected:{identity}"
 
 
-def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None, *, ignored: tuple[str, ...]) -> Status:
+def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> Status:
     """Wait for a daemon with the requested launch settings; restart one on the default image that could use the tree's."""
     deadline, announced, since = time.monotonic() + WAIT_SECONDS, time.monotonic(), time.time()
     alive_at = time.monotonic()
@@ -303,7 +303,7 @@ def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None, *, i
         if found and found.pid != not_pid:
             if found.hash == want_hash:
                 require_matching_threads(found.threads)
-                if not lacks_image(found.image, find_image(home, home.tree, ignored=ignored).identity):
+                if not lacks_image(home, found.image):
                     return found
                 reason = "the daemon runs without this tree's system image"
             else:
@@ -636,7 +636,7 @@ def run(kind: str, script: str, args: list[str]) -> int:
             sync_tree(home.tree, files, root)
             home.listing.write_text(files)  # the tree also holds generated manifests
             want_hash = config_hash(home.tree)
-        found = wait_for_daemon(home, want_hash, ignored=config.image_ignores)
+        found = wait_for_daemon(home, want_hash)
         retried: set[str] = set()
         while True:
             require_side_memory(lane)
@@ -646,7 +646,7 @@ def run(kind: str, script: str, args: list[str]) -> int:
             retried.add(outcome)
             # The supervisor starts a replacement after the daemon exits.
             print(f"warmd: {RETRIED[outcome]}; waiting for the next daemon", file=sys.stderr, flush=True)
-            found = wait_for_daemon(home, want_hash, not_pid=found.pid, ignored=config.image_ignores)
+            found = wait_for_daemon(home, want_hash, not_pid=found.pid)
     if isinstance(outcome, int):
         return outcome
     if outcome == "STALL":
@@ -675,43 +675,128 @@ def stop() -> int:
 
 @dataclass(frozen=True)
 class Image:
-    """The system image in STATE/NAME/image for a tree: its stamp's sha1 (`none` when the stamp is missing, malformed or
-    names other tree files), its file, the Julia build its stamp names, and why a start runs without it ("" when it may)."""
+    """The installed image and its eligibility result for a tree.
+
+    The identity is the stamp's SHA-1 when the image can run.
+    An ineligible image has identity `none` and a reason.
+    """
     identity: str
     path: Path | None
     julia: str
     problem: str
 
 
-def image_digest(data: bytes, ignored: tuple[str, ...]) -> str:
-    """The sha256 an image stamp records for a tree file: the file without what the image does not hold.
-
-    Dropped lines: `NAME = ...` and `project_hash = ...`, and every Manifest block `[[deps.NAME]]` or `[deps.NAME.*]`, for each
-    NAME in `ignored`. A repository's build computes the same digest."""
-    if not ignored:
-        return hashlib.sha256(data).hexdigest()
-    names = "|".join(re.escape(name) for name in ignored)
-    assignment, header = re.compile(rf"(?:{names}|project_hash)\s*="), re.compile(rf"\[\[?deps\.(?:{names})[\].]")
-    kept, skipping = [], False
-    for line in data.decode().splitlines(keepends=True):
-        if line.startswith("["):
-            skipping = header.match(line) is not None
-        if not skipping and not assignment.match(line):
-            kept.append(line)
-    return hashlib.sha256("".join(kept).encode()).hexdigest()
+def image_project_paths(tree: Path, config: Config) -> list[Path]:
+    """Find the project files the tree uses and the additional project files it hashes."""
+    names = ("JuliaProject.toml", "Project.toml")
+    projects = {tree / name for name in config.hashed if Path(name).name in names}
+    for env in (".", config.project, *config.preload):
+        directory = tree / config.package / env
+        for name in names:
+            if (project := directory / name).is_file():
+                projects.add(project)
+                break
+    return sorted(projects)
 
 
-def find_image(home: Home, tree: Path, *, ignored: tuple[str, ...]) -> Image:
-    """The image in `home` when its stamp names `tree`'s files as they are, less the `ignored` packages; else identity `none` and the reason."""
+def image_manifest_entries(manifest: Path) -> dict[str, list[dict[str, Any]]]:
+    """Read dependency entries from either Julia manifest layout."""
+    document = tomllib.loads(manifest.read_text())
+    listed = document.get("deps", {}) if isinstance(document.get("manifest_format"), str) else document
+    if not isinstance(listed, dict) or any(
+        not isinstance(entries, list) or not all(isinstance(entry, dict) for entry in entries)
+        for entries in listed.values()
+    ):
+        raise ValueError(f"{manifest.name} has an invalid dependency table")
+    return listed
+
+
+def image_extension_triggers(entries: Iterable[dict[str, Any]]) -> set[str]:
+    """Collect extension trigger names from project or manifest entries."""
+    triggers: set[str] = set()
+    for entry in entries:
+        extensions = entry.get("extensions", {})
+        if not isinstance(extensions, dict):
+            raise ValueError("invalid extension table")
+        for names in extensions.values():
+            if isinstance(names, str):
+                triggers.add(names)
+            elif isinstance(names, list) and all(isinstance(name, str) for name in names):
+                triggers.update(names)
+            else:
+                raise ValueError("invalid extension trigger list")
+    return triggers
+
+
+def image_manifest_paths(stamped: Path, julia: str, projects: dict[Path, dict[str, Any]]) -> list[Path]:
+    """Find the stamped manifest and the manifests selected by the tree's projects for this Julia version."""
+    series = re.match(r"([0-9]+\.[0-9]+)\.", julia)
+    names = ["JuliaManifest.toml", "Manifest.toml"]
+    if series:
+        names[:0] = [f"JuliaManifest-v{series[1]}.toml", f"Manifest-v{series[1]}.toml"]
+
+    def selected(directory: Path) -> Path | None:
+        """Find the first manifest that Julia would select in this directory."""
+        return next((directory / name for name in names if (directory / name).is_file()), None)
+
+    primary = (selected(stamped.parent) or stamped).resolve()
+    paths = set()
+    for project, definition in projects.items():
+        explicit = definition.get("manifest")
+        override = project.parent / explicit if isinstance(explicit, str) else None
+        manifest = override if override is not None and override.is_file() else selected(project.parent)
+        if manifest is not None:
+            paths.add(manifest.resolve())
+    return [primary, *sorted(paths - {primary})]
+
+
+def image_mismatch(tree: Path, manifest: str, julia: str, sources: dict[str, str]) -> str:
+    """Return why the image cannot serve the tree, or an empty string if the checks pass."""
+    try:
+        preferences: set[str] = set()
+        projects = {}
+        for project in image_project_paths(tree, read_config(tree)):
+            definition = tomllib.loads(project.read_text())
+            projects[project] = definition
+            inline = definition.get("preferences", {})
+            if not isinstance(inline, dict):
+                raise ValueError(f"{project.name} has an invalid preferences table")
+            preferences.update(inline)
+            for name in ("JuliaLocalPreferences.toml", "LocalPreferences.toml"):
+                try:
+                    preferences.update(tomllib.loads(project.with_name(name).read_text()))
+                except FileNotFoundError:
+                    continue
+                break
+        manifests = [image_manifest_entries(path) for path in image_manifest_paths(tree / manifest, julia, projects)]
+        extra = image_extension_triggers(projects.values()) & (sources.keys() - manifests[0].keys())
+        for listed in manifests:
+            packages = (entry for entries in listed.values() for entry in entries)
+            extra.update(image_extension_triggers(packages) & (sources.keys() - listed.keys()))
+    except (OSError, ValueError, ConfigError) as problem:
+        return f"the tree's environment cannot be read: {problem}"
+    moved = sorted({name for listed in manifests for name, source in sources.items()
+                    if any(entry.get("git-tree-sha1", entry.get("path", "")) != source for entry in listed.get(name, []))})
+    if moved:
+        return f"the image holds other versions of {', '.join(moved)}"
+    if extra:
+        return f"the tree lacks {', '.join(sorted(extra))}, and the image activates extensions with them"
+    if chosen := sorted(preferences & sources.keys()):
+        return f"the tree sets preferences of {', '.join(chosen)}, which an image ignores"
+    return ""
+
+
+def find_image(home: Home, tree: Path) -> Image:
+    """The image in `home` when it can serve `tree` (`image_mismatch`); else identity `none` and the reason."""
     try:
         text = (home.image / "stamp.toml").read_bytes()
     except FileNotFoundError:
         return Image("none", None, "", "no system image installed")
     try:
         stamp = tomllib.loads(text.decode())
-        julia, files = stamp["julia"], stamp["files"]
-        if not isinstance(julia, str) or not isinstance(files, dict) or not all(isinstance(digest, str) for digest in files.values()):
-            raise ValueError("it needs `julia = \"VERSION+commit\"` and a [files] table of sha256 strings")
+        julia, manifest, sources = stamp["julia"], stamp["manifest"], stamp["sources"]
+        if not isinstance(julia, str) or not isinstance(manifest, str) or not isinstance(sources, dict) or not all(isinstance(source, str) for source in sources.values()):
+            raise ValueError("it needs `julia = \"VERSION+commit\"`, `manifest = \"PATH\"` and a [sources] table of strings")
         image_os = stamp.get("os")
         if image_os is not None and not isinstance(image_os, str):
             raise ValueError("its os field must be a string")
@@ -722,21 +807,8 @@ def find_image(home: Home, tree: Path, *, ignored: tuple[str, ...]) -> Image:
     path = home.image / "sysimage.so"
     if not path.is_file():
         return Image("none", None, julia, f"the system image file is missing: {path}")
-    changed: list[str] = []
-    for name, digest in files.items():
-        source = tree / name
-        if not source.is_file():
-            changed.append(name)
-            continue
-        environment = source.name in {"Project.toml", "JuliaProject.toml"} or MANIFEST.fullmatch(source.name) is not None
-        try:
-            current = image_digest(source.read_bytes(), ignored if environment else ())
-        except UnicodeDecodeError:
-            return Image("none", None, julia, f"the image input is not valid UTF-8: {name}")
-        if current != digest:
-            changed.append(name)
-    if changed:
-        return Image("none", None, julia, f"the image was built for another {', '.join(changed)}")
+    if mismatch := image_mismatch(tree, manifest, julia, sources):
+        return Image("none", None, julia, mismatch)
     return Image(hashlib.sha1(text).hexdigest(), path, julia, "")
 
 
@@ -749,19 +821,20 @@ def julia_build(julia: list[str]) -> str:
 # Julia code the daemon start runs: install warmd's environment and the tree's packages, load warmd, then serve; the first
 # run loads the tree. warmd's dependencies resolve in the tree's Manifest first, which may pin a source this depot lacks;
 # the sync lock keeps a client's sync off that Manifest until warmd has loaded.
-SERVE = """let lock_fd = parse(Cint, pop!(ENV, "WARMD_DAEMON_LOCK_FD"))
-    # F_SETFD = 2 and FD_CLOEXEC = 1 on Linux and macOS.
-    result = ccall(:fcntl, Cint, (Cint, Cint, Cint...), lock_fd, Cint(2), Cint(1))
-    Base.systemerror("mark daemon lock close-on-exec", result != 0)
-end
-using Pkg
-Pkg.activate(ENV["WARMD_CODE"]; io = devnull); Pkg.instantiate()
-open(ENV["WARMD_SYNC_LOCK"], "a") do lock
-    ccall(:flock, Cint, (Cint, Cint), reinterpret(Cint, fd(lock)), Cint(2)) == 0 || error("flock failed: $(Libc.strerror())")
+SERVE = """using Pkg
+let (daemon_lock, sync_lock) = (parse(Cint, pop!(ENV, name)) for name in ("WARMD_DAEMON_LOCK_FD", "WARMD_SYNC_LOCK_FD"))
+    for lock in (daemon_lock, sync_lock)
+        # F_SETFD = 2 and FD_CLOEXEC = 1 on Linux and macOS.
+        result = ccall(:fcntl, Cint, (Cint, Cint, Cint...), lock, Cint(2), Cint(1))
+        Base.systemerror("mark a lock close-on-exec", result != 0)
+    end
+    Pkg.activate(ENV["WARMD_CODE"]; io = devnull); Pkg.instantiate()
     Pkg.activate(ENV["WARMD_PROJECT"]; io = devnull); Pkg.instantiate(; allow_autoprecomp = false, workspace = true)
     @eval using WarmDaemon
-    # warmd's own dependencies are loaded now, from this manifest: the first run compares against it.
+    # warmd's own dependencies and the image's packages are loaded now, for this tree: the first run compares against it.
     @eval WarmDaemon.record_environment!(ENV["WARMD_TREE"])
+    # The launcher took the sync lock before it chose the image. Closing its last descriptor lets clients sync.
+    Base.systemerror("release the sync lock", ccall(:close, Cint, (Cint,), sync_lock) != 0)
 end
 WarmDaemon.serve()"""
 
@@ -1031,24 +1104,24 @@ def daemon(name: str) -> int:
         threads = str(cpu_count)
     if not re.fullmatch(r"[1-9][0-9]*", threads):
         fail(f"bad thread count {threads!r}")
-    # The start reads the tree; a client syncs it only under the sync lock. The first run's load takes the lock again
-    # before it reads; a sync between the two can only stale the hash, and a client restarts a daemon with a stale hash.
-    with open(home.sync_lock, "a") as sync:
-        fcntl.flock(sync, fcntl.LOCK_EX)
-        try:
-            config = read_config(home.tree)
-        except (FileNotFoundError, ConfigError, tomllib.TOMLDecodeError) as problem:
-            fail(f"malformed tree: {problem}")
-        if missing := [name for name in hashed_files(config) if not (home.tree / name).is_file()]:
-            fail(f"malformed tree: {', '.join(missing)} missing under {home.tree}; run warmd from the repository root")
-        project = home.tree / config.package / config.project
-        load_path = ["@", *(str(home.tree / config.package / env) for env in config.preload), str(CODE), "@stdlib"]
-        image = find_image(home, home.tree, ignored=config.image_ignores)
-        environment = {**os.environ, "WARMD_HASH": config_hash(home.tree), "WARMD_CODE_HASH": code_hash(), "WARMD_CODE": str(CODE),
-                       "WARMD_PROJECT": str(project), "WARMD_TREE": str(home.tree), "WARMD_SOCKET": str(home.sock),
-                       "WARMD_STATUS": str(home.status), "WARMD_JOB": str(home.job),
-                       "WARMD_SKIPS": str(home.skips), "WARMD_LISTING": str(home.listing), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),
-                       "JULIA_NUM_PRECOMPILE_TASKS": threads}
+    # The start reads the tree; a client syncs it only under the sync lock. The server inherits the lock and releases it
+    # once it recorded the environment, so it runs on the tree that the image was chosen for.
+    sync = open(home.sync_lock, "a")
+    fcntl.flock(sync, fcntl.LOCK_EX)
+    try:
+        config = read_config(home.tree)
+    except (FileNotFoundError, ConfigError, tomllib.TOMLDecodeError) as problem:
+        fail(f"malformed tree: {problem}")
+    if missing := [name for name in hashed_files(config) if not (home.tree / name).is_file()]:
+        fail(f"malformed tree: {', '.join(missing)} missing under {home.tree}; run warmd from the repository root")
+    project = home.tree / config.package / config.project
+    load_path = ["@", *(str(home.tree / config.package / env) for env in config.preload), str(CODE), "@stdlib"]
+    image = find_image(home, home.tree)
+    environment = {**os.environ, "WARMD_HASH": config_hash(home.tree), "WARMD_CODE_HASH": code_hash(), "WARMD_CODE": str(CODE),
+                   "WARMD_PROJECT": str(project), "WARMD_TREE": str(home.tree), "WARMD_SOCKET": str(home.sock),
+                   "WARMD_STATUS": str(home.status), "WARMD_JOB": str(home.job),
+                   "WARMD_SKIPS": str(home.skips), "WARMD_LISTING": str(home.listing), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),
+                   "JULIA_NUM_PRECOMPILE_TASKS": threads}
     julia = ["julia", f"+{config.julia}"] if config.julia else ["julia"]
     problem = image.problem or ("" if (built := julia_build(julia)) == image.julia else f"the image was built by Julia {image.julia}, and the daemon runs {built}")
     environment["WARMD_IMAGE"] = f"rejected:{image.identity}" if problem and not image.problem else image.identity
@@ -1066,8 +1139,10 @@ def daemon(name: str) -> int:
     # Keep the lock in the server until it exits. A slow shutdown can still unlink its socket after the launcher exits.
     lock_fd = alive.fileno()
     environment["WARMD_DAEMON_LOCK_FD"] = str(lock_fd)
+    environment["WARMD_SYNC_LOCK_FD"] = str(sync.fileno())
     server = subprocess.Popen([*julia, *sysimage, "--startup-file=no", f"--project={project}", "-t", threads, f"--gcthreads={threads}", f"--heap-size-hint={heap}M", "-e", SERVE],
-                              env=environment, pass_fds=(lock_fd,))
+                              env=environment, pass_fds=(lock_fd, sync.fileno()))
+    sync.close()
     code = supervise(server, home, name)
     # An exit after the server wrote its status (a stop, a failed revision or load) leaves no fault.
     served = home.status.exists()
