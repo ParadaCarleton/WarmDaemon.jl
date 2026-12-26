@@ -649,11 +649,10 @@ skippable_items(chosen::Skips.Selection)::Set{String} = setdiff(chosen.covered, 
 Write the map of the whole run `finished`, which started at the world age `world`, into `folder`.
 Then name each failed item that the box's present map would have skipped.
 """
-function record_map(folder::AbstractString, paths::Skips.Paths, finished::NamedTuple, world::UInt)::Nothing
-    previous = chosen_items()
+function record_map(folder::AbstractString, paths::Skips.Paths, finished::NamedTuple, previous::Union{Nothing, Skips.Selection}, commit::AbstractString, world::UInt)::Nothing
     setups = Module[Base.invokelatest(getglobal, Main, name) for name in keys(SETUP_HASHES)]
     package = Base.loaded_modules[Base.PkgId(Base.UUID(TOML.parsefile(joinpath(SETTINGS[].package, "Project.toml"))["uuid"]), SETTINGS[].package_name)]
-    seconds = @elapsed Skips.write_map(SKIP_STORE[], folder, paths, package, setups, finished.outcomes, world)
+    seconds = @elapsed Skips.write_map(SKIP_STORE[], folder, paths, package, setups, finished.outcomes, commit, world)
     println("WARMD-SKIPS wrote the map of $(count(outcome -> outcome.passed, finished.outcomes)) passed items in $(round(seconds; digits = 1)) s")
     isnothing(previous) && return nothing
     skipped = skippable_items(previous)
@@ -702,9 +701,11 @@ function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::M
                   collect_outcomes = !isnothing(map_folder))
     request.gpu_only && return run_once(GpuItems).passed ? 0 : 1
     if !isnothing(map_folder)
+        previous = chosen_items()
+        commit = Skips.snapshot!(SKIP_STORE[], suite.skip_paths)
         world = Base.get_world_counter()
         finished = run_once(AllItems)
-        record_map(map_folder, suite.skip_paths, finished, world)
+        record_map(map_folder, suite.skip_paths, finished, previous, commit, world)
         return finished.passed ? 0 : 1
     end
     return run_with_cpu_floor(run_once, isempty(request.names) && isnothing(chosen) ? suite.cpu_use_floor : nothing)

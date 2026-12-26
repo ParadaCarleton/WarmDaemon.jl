@@ -8,7 +8,7 @@ module Skips
 
 using Fallout: Fallout
 
-public Store, Paths, select, write_map
+public Store, Paths, select, snapshot!, write_map
 
 """
 Store the paths for map selection and Git indexing.
@@ -120,16 +120,21 @@ function select(store::Store)::Union{Nothing, Selection}
     return Selection(chosen.reasons, covered)
 end
 
+"""Record the listed files and project environment before a test run."""
+function snapshot!(store::Store, paths::Paths)::String
+    index_tree!(store)
+    environment = map_environment(store, paths.sources, paths.project)
+    return commit_tree!(store, environment)
+end
+
 """
-Write the map of a whole run into `folder`. The run started at the world age `world`.
+Write the map of a whole run into `folder`. The run started from `commit` at world age `world`.
 Include a bundle with the map's tree.
 Keep items without passing coverage eligible for later runs.
 """
-function write_map(store::Store, folder::AbstractString, paths::Paths, package::Module, setups::AbstractVector{Module}, outcomes::AbstractVector{Outcome}, world::UInt)::Nothing
+function write_map(store::Store, folder::AbstractString, paths::Paths, package::Module, setups::AbstractVector{Module}, outcomes::AbstractVector{Outcome}, commit::AbstractString, world::UInt)::Nothing
+    snapshot!(store, paths) == commit || error("warmd: the test run changed the listed tree or project environment; no map written")
     mkpath(folder)
-    index_tree!(store)
-    environment = map_environment(store, paths.sources, paths.project)
-    commit = commit_tree!(store, environment)
     git(store, "update-ref", "refs/heads/map", commit)
     git(store, "bundle", "create", "--quiet", bundle_path(abspath(folder), commit), "refs/heads/map")
     passed = filter(outcome -> outcome.passed && !isnothing(outcome.body), outcomes)

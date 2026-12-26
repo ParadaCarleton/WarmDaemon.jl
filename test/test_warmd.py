@@ -3063,6 +3063,25 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
         assert names == everything and "no map for this Julia build and project environment" in resolved.stdout, resolved.stdout + resolved.stderr
 
 
+@JULIA_TESTS
+def test_a_live_suite_cannot_write_a_map_for_a_tree_it_changes(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    tests = '''
+@testitem "changes its input" tags = [:alone] begin
+    fixture = joinpath(@__DIR__, "input.txt")
+    @test read(fixture, String) == "good"
+    write(fixture, "bad")
+end
+'''
+    files = {name: text for name, text in LIVE_FILES.items() if name.endswith("Project.toml")}
+    files |= {"Toy/src/Toy.jl": "module Toy\nend\n", "Toy/test/edit_tests.jl": tests, "Toy/test/input.txt": "good"}
+    with own_daemon(repo, files, LIVE_CONFIG + 'skip_sources = ["src"]\n') as state:
+        done = live_client((state, repo), "test", "--write-map", "map")
+        assert done.returncode == 1, done.stdout + done.stderr
+        assert "the test run changed the listed tree" in done.stdout + done.stderr
+        assert not (repo / "map/map.toml").exists()
+
+
 DEP_UUID = "0c9d6a1e-8b2f-4f57-9f6e-5a4b3c2d1e0f"
 
 
