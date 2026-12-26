@@ -424,6 +424,26 @@ end
     @test isempty(W.CODE_CHANGE_HOOKS)
 end
 
+@testset "a failed code change hook retires the daemon" begin
+    tree = mktempdir()
+    source, gate_module = load_gate_package(tree, "GateFailedHook")
+    W.record_stamps!(tree)
+    previous_restart = W.RESTART_REASON[]
+    """Simulate a cache invalidator that leaves its cache intact."""
+    failed_hook()::Union{} = error("cache invalidation failed")
+    pushfirst!(W.CODE_CHANGE_HOOKS, failed_hook)
+    try
+        W.RESTART_REASON[] = nothing
+        replace_file(source, "module GateFailedHook\nanswer() = 2\nend\n")
+        @test occursin("cache invalidation failed", W.apply_edits(tree))
+        @test Base.invokelatest(gate_module.answer) == 2
+        @test W.RESTART_REASON[] == "a code change hook failed"
+    finally
+        filter!(Base.Fix2(!==, failed_hook), W.CODE_CHANGE_HOOKS)
+        W.RESTART_REASON[] = previous_restart
+    end
+end
+
 @testset "a device probe reports its problem" begin
     # Regression: a daemon whose CUDA context held a sticky error (code 999) failed the next job at its first CUDA call.
     @test W.device_problem(Function[() -> nothing, () -> "context broken"]) == "context broken"

@@ -321,9 +321,14 @@ change without a check of everything the code calls.
 """
 const CODE_CHANGE_HOOKS = Function[]
 
-"""Call every hook of `CODE_CHANGE_HOOKS` in the latest world."""
+"""Call the code change hooks in the latest world. Retire the daemon if a hook fails."""
 function announce_code_change!()::Nothing
-    foreach(Base.invokelatest, CODE_CHANGE_HOOKS)
+    try
+        foreach(Base.invokelatest, CODE_CHANGE_HOOKS)
+    catch
+        isnothing(RESTART_REASON[]) && (RESTART_REASON[] = "a code change hook failed")
+        rethrow()
+    end
     return nothing
 end
 
