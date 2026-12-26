@@ -588,7 +588,16 @@ end
         write(joinpath(package, "src", "Selecting.jl"), "module Selecting\nwrite($(repr(compiled)), \"compiled\")\nend\n")
         write(joinpath(package, "Artifacts.toml"), "")
         seen = joinpath(directory, "seen")
-        write(joinpath(package, ".pkg", "select_artifacts.jl"), "println(open($(repr(seen)); append = true), unsafe_string(Base.JLOptions().image_file))\n")
+        context = joinpath(directory, "context")
+        write(joinpath(package, ".pkg", "select_artifacts.jl"), """
+        open($(repr(seen)); append = true) do io
+            println(io, unsafe_string(Base.JLOptions().image_file))
+        end
+        open($(repr(context)), "w") do io
+            println(io, first(DEPOT_PATH))
+            println(io, ENV["JULIA_PKG_OFFLINE"])
+        end
+        """)
         project = joinpath(directory, "Project.toml")
         write(project, "[deps]\nSelecting = \"0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a11\"\n\n[sources]\nSelecting = {path = \"Selecting\"}\n")
         """Run `code` on Julia with `flags` in the project; return its images' names, one for each selector run."""
@@ -596,16 +605,23 @@ end
             rm(seen; force = true)
             load_path = join(["@", dirname(@__DIR__), "@stdlib"], Sys.iswindows() ? ';' : ':')
             run(addenv(`$(joinpath(Sys.BINDIR, Base.julia_exename())) $flags --startup-file=no --project=$project -e $code`,
-                       "JULIA_LOAD_PATH" => load_path, "JULIA_PKG_PRECOMPILE_AUTO" => "0"))
+                       "JULIA_LOAD_PATH" => load_path, "JULIA_PKG_PRECOMPILE_AUTO" => "0", "JULIA_PKG_OFFLINE" => "false"))
             return basename.(readlines(seen))
         end
         images(``, "using Pkg; Pkg.resolve(io = devnull)")
         @test basename(image) in images(`--sysimage=$image`, "using Pkg; Pkg.instantiate(io = devnull)")
         helper = repr(joinpath(dirname(@__DIR__), "src", "instantiate.jl"))
-        bootstrap = images(`--sysimage=$image`, "include($helper); instantiate_project!(Base.active_project(), devnull)")
+        bootstrap = images(`--sysimage=$image`, "using Pkg; include($helper); instantiate_project!(Base.active_project(), devnull)")
         @test !isempty(bootstrap) && basename(image) ∉ bootstrap
-        installed = images(`--sysimage=$image`, "using WarmDaemon; WarmDaemon.install_environment!(devnull)")
+        depot = mkpath(joinpath(directory, "depot"))
+        installed = images(`--sysimage=$image`, """
+            using Pkg, WarmDaemon
+            pushfirst!(DEPOT_PATH, $(repr(depot)))
+            Pkg.offline(true)
+            WarmDaemon.install_environment!(devnull)
+            """)
         @test !isempty(installed) && basename(image) ∉ installed
+        @test readlines(context) == [depot, "true"]
         @test !isfile(compiled)
     end
 end
