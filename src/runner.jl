@@ -443,7 +443,8 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
         end
         return seconds
     end
-    lane_worker = isempty(lane) ? Task[] : [Threads.@spawn (run_lane(); take_shared())]
+    # A GPU item can pin the lane's task to its thread, so another task takes the shared items after the lane.
+    lane_worker = isempty(lane) ? Task[] : [Threads.@spawn (wait(Threads.@spawn run_lane()); take_shared())]
     workers = [lane_worker; [Threads.@spawn(take_shared()) for _ in 1:min(Threads.nthreads() - length(lane_worker), length(shared))]]
     try
         foreach(wait, workers)
