@@ -410,6 +410,26 @@ end
     @test W.dependency_problem(installed, manifest) == "loaded dependencies changed: TOML"
 end
 
+@testset "a dropped dependency with deleted tracked files requires a restart" begin
+    tree = mktempdir()
+    source, package = load_gate_package(tree, "GateDropped")
+    id = Base.PkgId(package)
+    manifest = joinpath(tree, "Manifest.toml")
+    write(manifest, "manifest_format = \"2.0\"\n")
+    installed = Dict(id => "GateDropped")
+    @test W.dependency_problem(installed, manifest) === nothing
+    @lock W.Revise.revise_lock begin
+        @test haskey(W.Revise.pkgdatas, id)
+        saved = source * ".saved"
+        mv(source, saved)
+        try
+            @test W.dependency_problem(installed, manifest) == "dropped dependencies have missing source files: GateDropped"
+        finally
+            mv(saved, source)
+        end
+    end
+end
+
 @testset "the gate calls the code change hooks after an edit, and only then" begin
     # Regression: Mooncake kept a rule whose pullback called an edited function, so a gradient ran the old code.
     tree = mktempdir()

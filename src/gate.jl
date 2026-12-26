@@ -195,16 +195,29 @@ function keep_loaded_sources!(installed::AbstractDict{Base.PkgId, String}, curre
     return nothing
 end
 
+"""Check whether Revise still tracks a missing file of a dropped package."""
+function missing_dropped_source(id::Base.PkgId)::Bool
+    paths = @lock Revise.revise_lock begin
+        data = get(Revise.pkgdatas, id, nothing)
+        isnothing(data) && return false
+        [joinpath(Revise.basedir(data), file) for file in Revise.srcfiles(data)]
+    end
+    return any(path -> !isfile(path), paths)
+end
+
 """
-Why this process cannot follow `manifest`: a loaded package has another source there than in `installed`. Revise cannot
-apply every change between two releases, and a failed one leaves the package half updated.
-A loaded package that `manifest` lacks does no harm: code of that tree cannot name it.
+Return the reason this process cannot follow `manifest`.
+Restart for a loaded package with a new source.
+Restart if Revise still tracks a missing file of a dropped package.
 """
 function dependency_problem(installed::AbstractDict, manifest::Union{Nothing, AbstractString})::Union{Nothing, String}
     (isnothing(manifest) || !isfile(manifest)) && return "the active manifest is missing and needs to be resolved again"
     current = package_sources(manifest)
     moved = sort!([id.name for (id, source) in current if get(installed, id, nothing) != source && Base.root_module_exists(id)])
-    return isempty(moved) ? nothing : "loaded dependencies changed: " * join(moved, ", ")
+    isempty(moved) || return "loaded dependencies changed: " * join(moved, ", ")
+    missing = sort!([id.name for id in keys(installed)
+                     if !haskey(current, id) && Base.root_module_exists(id) && missing_dropped_source(id)])
+    return isempty(missing) ? nothing : "dropped dependencies have missing source files: " * join(missing, ", ")
 end
 
 """
