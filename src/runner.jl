@@ -389,6 +389,16 @@ function run_claimed!(progress::Progress, each::Prepared, stopping::Threads.Atom
     end
 end
 
+"""Run a shared item. Read the CPU-use counters before its task wakes the worker if this is the last item."""
+function run_shared_item!(progress::Progress, each::Prepared, stopping::Threads.Atomic{Bool},
+                          left::Threads.Atomic{Int}, ended::Ref{SharedEnd})::Union{Nothing, ItemTiming}
+    timing = run_claimed!(progress, each, stopping)
+    if !isnothing(timing) && Threads.atomic_sub!(left, 1) == 1
+        ended[] = shared_end_counters()
+    end
+    return timing
+end
+
 """
 Start one worker per available thread and take shared items in priority order.
 Use one worker for a nonempty GPU lane, then let it take shared CPU items.
@@ -419,11 +429,10 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
         while !stopping[]
             index = Threads.atomic_add!(next_shared, 1)
             (index > last_shared || stopping[]) && break
-            item_task = Threads.@spawn run_claimed!(progress, shared[index], stopping)
+            item_task = Threads.@spawn run_shared_item!(progress, shared[index], stopping, left, ended)
             timing = fetch(item_task)::Union{Nothing, ItemTiming}
             isnothing(timing) && break
             seconds += timing.stopped - timing.started
-            Threads.atomic_sub!(left, 1) == 1 && (ended[] = shared_end_counters())
         end
         return seconds
     end

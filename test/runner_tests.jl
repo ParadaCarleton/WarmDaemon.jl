@@ -846,6 +846,28 @@ end
     @test !ran[] && iszero(progress.finished[])
 end
 
+@testset "the last shared item closes the CPU-use window before its worker can resume" begin
+    item = W.Item("last item", "last_tests.jl", Symbol[], Symbol[], false, :(begin nothing end))
+    prepared = convert(W.Prepared, (; item, testset = Test.DefaultTestSet(item.name), body = Returns(nothing), skipped = false))
+    progress = W.Progress(Test.DefaultTestSet("suite"), Ref(0), 1, Ref(0.0), ReentrantLock())
+    ended = Ref((; wall = 0.0, cpu = 0.0, compile_ns = UInt64(0)))
+    left = Threads.Atomic{Int}(1)
+    recorded, finish = Channel{Nothing}(1), Channel{Nothing}(1)
+    task = Threads.@spawn begin
+        W.run_shared_item!(progress, prepared, Threads.Atomic{Bool}(false), left, ended)
+        put!(recorded, nothing)
+        take!(finish)
+    end
+    try
+        @test timedwait(() -> isready(recorded) || istaskfailed(task), 30) === :ok
+        @test isready(recorded) && !istaskdone(task)
+        @test ended[].wall > 0 && iszero(left[])
+    finally
+        put!(finish, nothing)
+        wait(task)
+    end
+end
+
 @testset "a CPU item that calls @async pins no later item to its thread" begin
     # Regression: workers ran items in their own tasks, so pinned workers piled up on some threads and left others idle.
     items = join("""
