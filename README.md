@@ -159,7 +159,7 @@ It ranks those functions by estimated bytes and gives each estimate's standard e
 - `WARMD_SAMPLE=no` turns the profile off. It is off by default on macOS, where samples cost more.
 - Allocation sampling requires a Julia build that waits for in-flight recorders to stop. Julia 1.13 runs the time sampler only.
 
-The allocation sampler keeps 1 in 100,000 allocations, whatever their size.
+The allocation sampler keeps 1 in a million allocations, whatever their size.
 A few large arrays can therefore decide a function's bytes. Read the standard error before you rank two functions.
 
 ## Collector
