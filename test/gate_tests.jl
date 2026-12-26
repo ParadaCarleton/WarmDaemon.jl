@@ -633,12 +633,32 @@ end
 
 @testset "the exit kills the processes below a child too" begin
     # Regression: the installer's artifact selector would have run on after the client left.
-    parent = run(`sh -c "sleep 300 & wait"`; wait = false)
-    @test timedwait(() -> !isempty(W.child_pids(getpid(parent))), 30) === :ok
-    grandchild = parse(Int, only(W.child_pids(getpid(parent))))
-    alive()::Bool = ccall(:kill, Cint, (Cint, Cint), grandchild, 0) == 0
-    @test alive()
+    alive(pid::Integer)::Bool = ccall(:kill, Cint, (Cint, Cint), pid, 0) == 0
+    """Start a shell with a process below it; return both."""
+    function family()::Tuple{Base.Process, Int}
+        parent = run(`sh -c "sleep 300 & wait"`; wait = false)
+        @test timedwait(() -> !isempty(W.child_pids(getpid(parent))), 30) === :ok
+        return parent, parse(Int, only(W.child_pids(getpid(parent))))
+    end
+    ended(parent::Base.Process, below::Integer)::Bool = timedwait(() -> !alive(below) && process_exited(parent), 30) === :ok
+
+    parent, below = family()
+    @test alive(below) && below in W.descendant_pids()
     W.kill_children()
-    @test timedwait(() -> !alive() && process_exited(parent), 30) === :ok
-    @test isempty(W.child_pids(grandchild))
+    @test ended(parent, below)
+    @test isempty(W.child_pids(below))
+
+    # A scan that misses a process, as after a fork that a stop did not catch, and a later one that shows it.
+    parent, below = family()
+    scans = 0
+    W.kill_children(() -> (scans += 1; scans < 3 ? [getpid(parent)] : [getpid(parent), below]))
+    @test ended(parent, below)
+
+    # A listing that fails leaves no stopped process behind.
+    parent, below = family()
+    listings = Channel{Vector{Int}}(1)
+    put!(listings, [getpid(parent), below])
+    close(listings)
+    @test_throws InvalidStateException W.kill_children(() -> take!(listings))
+    @test ended(parent, below)
 end

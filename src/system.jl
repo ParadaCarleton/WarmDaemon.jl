@@ -70,17 +70,34 @@ function child_pids(parent::Integer = getpid())::Vector{String}
     end
 end
 
-"""Kill process `pid` and every process below it. It stops first, so it starts no child that the listing misses."""
-function kill_tree(pid::Integer)::Nothing
-    signal(number::Integer)::Cint = ccall(:kill, Cint, (Cint, Cint), pid, number)
-    signal(Sys.isapple() ? 17 : 19)  # SIGSTOP
-    foreach(child -> kill_tree(parse(Int, child)), child_pids(pid))
-    signal(9)  # SIGKILL
-    return nothing
+"""The processes below process `parent`, each parent before its children."""
+function descendant_pids(parent::Integer = getpid())::Vector{Int}
+    children = parse.(Int, child_pids(parent))
+    return reduce(vcat, map(descendant_pids, children); init = children)
 end
 
-"""Kill each child process of this one, and the processes below it."""
-kill_children()::Nothing = foreach(child -> kill_tree(parse(Int, child)), child_pids())
+"""
+Kill every process below this one; `descendants` lists them. Each stops first, so it starts no child of its own. A stop
+can arrive after a fork that no listing showed, so the scan repeats until two in a row show nothing new.
+A failed listing still kills the processes found before it.
+"""
+function kill_children(descendants::Function = descendant_pids)::Nothing
+    signal(pid::Integer, number::Integer)::Cint = ccall(:kill, Cint, (Cint, Cint), pid, number)
+    stopped, quiet_scans = Set{Int}(), 0
+    try
+        for _ in 1:100
+            fresh = setdiff(descendants(), stopped)
+            quiet_scans = isempty(fresh) ? quiet_scans + 1 : 0
+            quiet_scans == 2 && break
+            foreach(pid -> signal(pid, Sys.isapple() ? 17 : 19), fresh)  # SIGSTOP
+            union!(stopped, fresh)
+            Libc.systemsleep(0.005)  # no other task of this process runs meanwhile
+        end
+    finally
+        foreach(pid -> signal(pid, 9), stopped)  # SIGKILL
+    end
+    return nothing
+end
 
 """CUDACore, which owns CUDA.jl's memory pool."""
 const CUDACORE_ID = Base.PkgId(Base.UUID("bd0ed864-bdfe-4181-a5ed-ce625a5fdea2"), "CUDACore")
