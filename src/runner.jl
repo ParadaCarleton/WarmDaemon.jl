@@ -457,9 +457,12 @@ Build all items in `files` before they run to hold the world age steady during c
 Run shared CPU items in order of longest previous duration first.
 Run shared GPU items in a serial lane on one thread.
 Run alone items in series after the shared items, with CPU items first.
-Use `selection` to run all items, CPU items, or GPU items. With `chosen`, run only the items of these names.
+Use `selection` to run all items, CPU items, or GPU items.
+Use `chosen` to skip covered items with no selection reason.
 Fail when all selected items skip and report their skip reasons.
-Print the suite summary and return its pass status, CPU use, warmth and the outcome of each item.
+Print the suite summary.
+Return its pass status, CPU use and warmth.
+Return each item's outcome when `collect_outcomes` is true.
 Measure CPU use and warmth through the end of the shared CPU items.
 Return `nothing` for CPU use when no shared CPU item ran.
 Call `start_profile` before the shared items start.
@@ -650,10 +653,11 @@ function record_map(folder::AbstractString, paths::Skips.Paths, finished::NamedT
 end
 
 """
-Run the named test files relative to the tree root, or the whole suite when `args` names no files (`test_request`).
-Skip the items that no change since the box's map can reach, unless the request or the settings run every item.
+Read the named test files relative to the tree root.
+Use the whole suite when `args` names no files.
+Apply the map's selection when the options and settings enable it.
 With `GPU_ONLY`, run the GPU items once.
-Rerun CPU items when a whole suite has a `cpu_use_floor`, skips no item, and its first measurement is cold.
+Rerun CPU items after a cold measurement of a full suite with a `cpu_use_floor`.
 Warn when the warm measurement falls below the floor or both measurements are cold.
 Return a failed exit code when either run fails.
 """

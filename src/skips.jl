@@ -1,6 +1,6 @@
 """
 Skip the test items that a change cannot reach.
-A run of the whole suite writes a map: the functions that each item's compiled code reaches (`Fallout.CompiledMap`).
+A map records the functions that each item's compiled code reaches.
 A later run compares its tree with the map's tree and selects the items that the difference can reach.
 A private Git repository beside the map holds the map's tree, since a job directory has no history.
 """
@@ -11,8 +11,8 @@ using Fallout: Fallout
 public Store, Paths, select, write_map
 
 """
-The files of this daemon: the folder of the map, the tree, the list of the tree's files and the index of the tree.
-Both lanes of a repository share the folder of the map.
+Store the paths for map selection and Git indexing.
+Both lanes read maps from the same folder.
 """
 struct Store
     folder::String
@@ -118,8 +118,9 @@ function select(store::Store)::Union{Nothing, Selection}
 end
 
 """
-Write the map of a whole run into `folder`, with a bundle that holds the tree. The folder can then go to any box.
-An item that failed gets no coverage, so a later selection takes it after every change of Julia code.
+Write the map of a whole run into `folder`.
+Include a bundle with the map's tree.
+Keep items without passing coverage eligible for later runs.
 """
 function write_map(store::Store, folder::AbstractString, paths::Paths, package::Module, setups::AbstractVector{Module}, outcomes::AbstractVector{Outcome})::Nothing
     mkpath(folder)
