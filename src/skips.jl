@@ -86,6 +86,9 @@ function index_tree!(store::Store)::Nothing
         # The daemon's tree also holds generated files. Only the listed ones count.
         write(joinpath(repository, "info", "exclude"), "*\n")
     end
+    attributes = joinpath(repository, "info", "attributes")
+    # Git must compare the bytes Julia reads, even when the source repository uses clean filters.
+    isfile(attributes) || write(attributes, "* -text -ident -filter -working-tree-encoding !diff\n")
     listed = filter(path -> islink(joinpath(store.tree, path)) || isfile(joinpath(store.tree, path)), readlines(store.listing))
     dropped = setdiff(split(git(store, "ls-files", "-z"), '\0'; keepempty = false), listed)
     git(store, "update-index", "--force-remove", "-z", "--stdin"; input = join(dropped, '\0'))

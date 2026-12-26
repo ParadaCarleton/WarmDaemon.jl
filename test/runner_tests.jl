@@ -906,6 +906,23 @@ end
     @test !isdir(W.Skips.git_folder(store))
 end
 
+@testset "the map index keeps the bytes Julia sees despite Git attributes" begin
+    state = mktempdir()
+    tree = mkpath(joinpath(state, "tree"))
+    listing = joinpath(state, "tree.files")
+    store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "tree.index"), "runner")
+    write(listing, ".gitattributes\nsource.jl\n")
+    write(joinpath(tree, ".gitattributes"), "*.jl ident\n")
+    source = joinpath(tree, "source.jl")
+    paths = W.Skips.Paths("test", String[], "warmd.toml", ".")
+    original = "version() = raw\"\$Id: original\$\"\n"
+    write(source, original)
+    before = W.Skips.snapshot!(store, paths)
+    @test W.Skips.git(store, "show", "$before:source.jl") == original
+    write(source, replace(original, "original" => "changed"))
+    @test W.Skips.snapshot!(store, paths) != before
+end
+
 @testset "publishing coverage keeps the previous map until the new map is complete" begin
     folder = mktempdir()
     map_path = joinpath(folder, "map.toml")
