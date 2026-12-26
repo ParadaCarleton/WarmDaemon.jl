@@ -74,7 +74,6 @@ class Config:
     julia: str | None
     hashed: tuple[str, ...]
     preload: tuple[str, ...]
-    image_ignores: tuple[str, ...] = ()
 
 
 TOP_KEYS = {"name": str, "package": str, "project": str, "julia": str, "hashed": list, "preload": list, "image_ignores": list, "gpu_packages": list, "startup": str, "test": dict}
@@ -115,8 +114,7 @@ def read_config(root: Path) -> Config:
     if not NAME.fullmatch(table["name"]):
         raise ConfigError(f"{CONFIG_FILE} name {table['name']!r} must match {NAME.pattern}")
     return Config(name=table["name"], package=table["package"], project=table["project"], julia=table.get("julia"),
-                  hashed=tuple(table["hashed"]), preload=tuple(table.get("preload", [])),
-                  image_ignores=tuple(table.get("image_ignores", [])))
+                  hashed=tuple(table["hashed"]), preload=tuple(table.get("preload", [])))
 
 
 def config_or_exit(root: Path) -> Config:
@@ -290,7 +288,7 @@ def lacks_image(published: str, identity: str) -> bool:
     return identity != "none" and (published == "none" or published.startswith("rejected:") and published != f"rejected:{identity}")
 
 
-def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None, *, ignored: tuple[str, ...]) -> Status:
+def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> Status:
     """Wait for a daemon with the requested launch settings; restart one on the default image that could use the tree's."""
     deadline, announced, since = time.monotonic() + WAIT_SECONDS, time.monotonic(), time.time()
     alive_at = time.monotonic()
@@ -299,7 +297,7 @@ def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None, *, i
         if found and found.pid != not_pid:
             if found.hash == want_hash:
                 require_matching_threads(found.threads)
-                if not lacks_image(found.image, find_image(home, home.tree, ignored=ignored).identity):
+                if not lacks_image(found.image, find_image(home, home.tree).identity):
                     return found
                 reason = "the daemon runs without this tree's system image"
             else:
@@ -631,7 +629,7 @@ def run(kind: str, script: str, args: list[str]) -> int:
         with take_lock(home.sync_lock, "the daemon, which starts or ends a stopped job,"):
             sync_tree(home.tree, files, root)
             want_hash = config_hash(home.tree)
-        found = wait_for_daemon(home, want_hash, ignored=config.image_ignores)
+        found = wait_for_daemon(home, want_hash)
         retried: set[str] = set()
         while True:
             require_side_memory(lane)
@@ -641,7 +639,7 @@ def run(kind: str, script: str, args: list[str]) -> int:
             retried.add(outcome)
             # The supervisor starts a replacement after the daemon exits.
             print(f"warmd: {RETRIED[outcome]}; waiting for the next daemon", file=sys.stderr, flush=True)
-            found = wait_for_daemon(home, want_hash, not_pid=found.pid, ignored=config.image_ignores)
+            found = wait_for_daemon(home, want_hash, not_pid=found.pid)
     if isinstance(outcome, int):
         return outcome
     if outcome == "STALL":
@@ -671,42 +669,44 @@ def stop() -> int:
 @dataclass(frozen=True)
 class Image:
     """The system image in STATE/NAME/image for a tree: its stamp's sha1 (`none` when the stamp is missing, malformed or
-    names other tree files), its file, the Julia build its stamp names, and why a start runs without it ("" when it may)."""
+    names other versions of the tree's packages), its file, the Julia build its stamp names, and why a start runs without it ("" when it may)."""
     identity: str
     path: Path | None
     julia: str
     problem: str
 
 
-def image_digest(data: bytes, ignored: tuple[str, ...]) -> str:
-    """The sha256 an image stamp records for a tree file: the file without what the image does not hold.
+def image_mismatch(tree: Path, manifest: str, sources: dict[str, str]) -> str:
+    """Why an image whose packages have `sources` cannot serve `tree` ("" when it can). An image package that the Manifest lacks does
+    no harm unless it can activate an extension: code of the tree cannot name it. Julia ignores the preferences of an image package."""
+    try:
+        listed = tomllib.loads((tree / manifest).read_text()).get("deps", {})
+        projects = [tomllib.loads((tree / name).read_text()) for name in read_config(tree).hashed if name.endswith("Project.toml")]
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ConfigError) as problem:
+        return f"the tree's environment cannot be read: {problem}"
+    moved = sorted(name for name, source in sources.items() if any(entry.get("git-tree-sha1", entry.get("path", "")) != source for entry in listed.get(name, [])))
+    if moved:
+        return f"the image holds other versions of {', '.join(moved)}"
+    extensions = [triggers for entries in listed.values() for entry in entries for triggers in entry.get("extensions", {}).values()]
+    triggers = {name for names in extensions for name in ([names] if isinstance(names, str) else names)}
+    if extra := sorted(triggers & (sources.keys() - listed.keys())):
+        return f"the tree lacks {', '.join(extra)}, and the image activates extensions with them"
+    if chosen := sorted({name for project in projects for name in project.get("preferences", {})} & sources.keys()):
+        return f"the tree sets preferences of {', '.join(chosen)}, which an image ignores"
+    return ""
 
-    Dropped lines: `NAME = ...` and `project_hash = ...`, and every Manifest block `[[deps.NAME]]` or `[deps.NAME.*]`, for each
-    NAME in `ignored`. A repository's build computes the same digest."""
-    if not ignored:
-        return hashlib.sha256(data).hexdigest()
-    names = "|".join(re.escape(name) for name in ignored)
-    assignment, header = re.compile(rf"(?:{names}|project_hash)\s*="), re.compile(rf"\[\[?deps\.(?:{names})[\].]")
-    kept, skipping = [], False
-    for line in data.decode().splitlines(keepends=True):
-        if line.startswith("["):
-            skipping = header.match(line) is not None
-        if not skipping and not assignment.match(line):
-            kept.append(line)
-    return hashlib.sha256("".join(kept).encode()).hexdigest()
 
-
-def find_image(home: Home, tree: Path, *, ignored: tuple[str, ...]) -> Image:
-    """The image in `home` when its stamp names `tree`'s files as they are, less the `ignored` packages; else identity `none` and the reason."""
+def find_image(home: Home, tree: Path) -> Image:
+    """The image in `home` when it can serve `tree` (`image_mismatch`); else identity `none` and the reason."""
     try:
         text = (home.image / "stamp.toml").read_bytes()
     except FileNotFoundError:
         return Image("none", None, "", "no system image installed")
     try:
         stamp = tomllib.loads(text.decode())
-        julia, files = stamp["julia"], stamp["files"]
-        if not isinstance(julia, str) or not isinstance(files, dict) or not all(isinstance(digest, str) for digest in files.values()):
-            raise ValueError("it needs `julia = \"VERSION+commit\"` and a [files] table of sha256 strings")
+        julia, manifest, sources = stamp["julia"], stamp["manifest"], stamp["sources"]
+        if not isinstance(julia, str) or not isinstance(manifest, str) or not isinstance(sources, dict) or not all(isinstance(source, str) for source in sources.values()):
+            raise ValueError("it needs `julia = \"VERSION+commit\"`, `manifest = \"PATH\"` and a [sources] table of strings")
         image_os = stamp.get("os")
         if image_os is not None and not isinstance(image_os, str):
             raise ValueError("its os field must be a string")
@@ -717,21 +717,8 @@ def find_image(home: Home, tree: Path, *, ignored: tuple[str, ...]) -> Image:
     path = home.image / "sysimage.so"
     if not path.is_file():
         return Image("none", None, julia, f"the system image file is missing: {path}")
-    changed: list[str] = []
-    for name, digest in files.items():
-        source = tree / name
-        if not source.is_file():
-            changed.append(name)
-            continue
-        environment = source.name in {"Project.toml", "JuliaProject.toml"} or MANIFEST.fullmatch(source.name) is not None
-        try:
-            current = image_digest(source.read_bytes(), ignored if environment else ())
-        except UnicodeDecodeError:
-            return Image("none", None, julia, f"the image input is not valid UTF-8: {name}")
-        if current != digest:
-            changed.append(name)
-    if changed:
-        return Image("none", None, julia, f"the image was built for another {', '.join(changed)}")
+    if mismatch := image_mismatch(tree, manifest, sources):
+        return Image("none", None, julia, mismatch)
     return Image(hashlib.sha1(text).hexdigest(), path, julia, "")
 
 
@@ -1038,7 +1025,7 @@ def daemon(name: str) -> int:
             fail(f"malformed tree: {', '.join(missing)} missing under {home.tree}; run warmd from the repository root")
         project = home.tree / config.package / config.project
         load_path = ["@", *(str(home.tree / config.package / env) for env in config.preload), str(CODE), "@stdlib"]
-        image = find_image(home, home.tree, ignored=config.image_ignores)
+        image = find_image(home, home.tree)
         environment = {**os.environ, "WARMD_HASH": config_hash(home.tree), "WARMD_CODE_HASH": code_hash(), "WARMD_CODE": str(CODE),
                        "WARMD_PROJECT": str(project), "WARMD_TREE": str(home.tree), "WARMD_SOCKET": str(home.sock),
                        "WARMD_STATUS": str(home.status), "WARMD_JOB": str(home.job), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),

@@ -56,7 +56,7 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 | `project` | Environment the daemon runs, from `package` |
 | `julia` | Optional juliaup channel, such as `fork` |
 | `hashed` | Project and Manifest files to check for environment changes |
-| `image_ignores` | Optional packages whose Project and Manifest entries a system image's stamp ignores, as `image_digest` in `bin/warmd` states |
+| `image_ignores` | Optional packages that the repository's own image build leaves out. warmd itself does not read them |
 | `preload` | Optional environments, from `package`, whose packages load at the first run; a load that fails fails that run |
 | `gpu_packages` | Optional package imports that identify GPU items |
 | `startup` | Optional Julia code that runs in `Main` after the packages load |
@@ -251,10 +251,14 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 
 - A start runs on the system image in `~/.local/state/warmd/NAME/image`: `sysimage.so` and `stamp.toml`.
 - The side lane `NAME-side` uses the image folder of `NAME`.
-- The stamp names the Julia build (`julia = "1.13.4+d10f2f4"`) and, in its `[files]` table, the sha256 of each tree file the image was built from.
+- The stamp names the Julia build (`julia = "1.13.4+d10f2f4"`) and the Manifest's path in the tree (`manifest = "Package/Manifest.toml"`).
+- Its `[sources]` table gives the source of each package in the image: the tree hash, or `""` for a standard library.
 - Set `os = "Darwin"` for a macOS image or `os = "Linux"` for a Linux image.
 - The daemon rejects an image with a different operating system in its stamp.
-- The start uses the image only when every named file matches the tree and its Julia is that build. A file matches when its sha256 equals the stamp's after dropping the `image_ignores` packages' lines (`image_digest` in `bin/warmd`). The filter reads lines, not TOML tables: it drops `NAME = ...` lines of any table and `[[deps.NAME]]` blocks, not a `[sources.NAME]` table. `Base.julia_cmd()` children use it too.
+- The start uses the image when its Julia is that build and the tree's Manifest lists no image package from another source.
+- A tree can add packages, or lack packages of the image, and keep the image. `Base.julia_cmd()` children use it too.
+- The start refuses the image if the tree lacks an image package that triggers an extension of a listed package.
+- The start refuses the image if a hashed Project file sets preferences of an image package, because Julia ignores them there.
 - Otherwise the start runs on Julia's default image and writes one line to stderr with the reason.
 - Install an image in a boxrun job. Rename `sysimage.so` into the image folder. Then rename `stamp.toml` into the same folder.
 - A daemon already using a custom image keeps it until its next start.
