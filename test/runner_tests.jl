@@ -122,7 +122,7 @@ end
 
 @testset "an item that only reads ENV runs beside the others" begin
     alone(body::Expr)::Bool = W.runs_alone(W.Item("environment", "", Symbol[], Symbol[], false, body), Dict{Symbol, Expr}())
-    reads = [:(@test Base.haskey(ENV, "A")), :(x = Base.get(ENV, "A", "none")), :(run(ENV["A"])), :(y .= ENV["A"]), :(ENV["A"] == "1")]
+    reads = [:(Base.haskey(ENV, "A")), :(x = Base.get(ENV, "A", "none")), :(run(ENV["A"])), :(y .= ENV["A"]), :(ENV["A"] == "1")]
     writes = [:(ENV["A"] = "1"), :(ENV["A"] *= "1"), :((ENV["A"], x) = ("1", 2)), :(delete!(ENV, "A")), :(get!(ENV, "A", "1")),
               :(withenv(f, "A" => "1")), :(change(ENV)), :(x = (ENV["A"] = "1")), :(Base.get(ENV, "A", (ENV["B"] = "1"; "1")))]
     @test !any(alone, reads)
@@ -133,6 +133,9 @@ end
     @test alone(:(let Base = (; haskey = (env, key) -> (env[key] = "changed"; true))
         Base.haskey(ENV, "A")
     end))
+    @test alone(:(@write_to ENV["A"]))
+    @test alone(:(read_before_expansion = @write_to ENV["A"]))
+    @test alone(:(eval(quote @write_to ENV["A"] end)))
     @test W.runs_alone(W.Item("nested", "", Symbol[], Symbol[], false, :(begin
         observed = ENV["A"]
         @allocated observed

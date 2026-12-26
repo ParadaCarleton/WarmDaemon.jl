@@ -259,8 +259,9 @@ end
 """Find a serial-only symbol. Ignore the environment operand of a recognized read when allowed."""
 function uses_alone_symbol(node::Any, allow_reads::Bool, base_reads::Bool)::Bool
     node isa Symbol && return node in ALONE_SYMBOLS
-    node isa QuoteNode && return uses_alone_symbol(node.value, allow_reads, base_reads)
+    node isa QuoteNode && return uses_alone_symbol(node.value, false, base_reads)
     node isa Expr && !isempty(node.args) || return false
+    allow_reads &= node.head ∉ (:macrocall, :quote, :inert)
     first_child = firstindex(node.args)
     if allow_reads
         if node.head === :ref && first(node.args) === :ENV
