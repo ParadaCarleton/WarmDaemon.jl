@@ -2963,6 +2963,23 @@ def test_a_live_stop_ends_the_daemon_and_the_loop_starts_another(live: tuple[Pat
     assert daemon_pid(state) != pid
 
 
+def test_a_mac_start_fault_names_the_julia_channel_that_exited(state: Path, tmp_path: Path,
+                                                              monkeypatch: pytest.MonkeyPatch) -> None:
+    make_repo(state / "toy" / "tree", 'julia = "fork"\n' + CONFIG)
+    monkeypatch.setattr(warmd, "STATE", state)
+    monkeypatch.setattr(warmd.sys, "platform", "darwin")
+    monkeypatch.setattr(warmd, "memory_budget", lambda: 16 * 2**30)
+    monkeypatch.setenv("WARMD_SUPERVISED", "1")
+    monkeypatch.setenv("WARMD_THREADS", "2")
+    monkeypatch.setenv("PATH", fake_julia(tmp_path, "exit 1"))
+
+    since = time.time()
+    with pytest.raises(SystemExit) as stopped:
+        warmd.daemon("toy")
+    assert stopped.value.code == 2
+    assert "julia +fork exited with code 1" in warmd.start_fault(warmd.Home(state / "toy"), since)
+
+
 def test_a_mac_daemon_reports_an_unknown_cpu_count_to_waiting_clients(state: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     make_repo(state / "toy" / "tree")
     monkeypatch.setattr(warmd, "STATE", state)

@@ -1062,7 +1062,7 @@ def daemon(name: str) -> int:
     home.status.unlink(missing_ok=True)
     home.job.unlink(missing_ok=True)
     if not served:
-        fail(f"julia exited with code {code} before it served; read the daemon log")
+        fail(f"{' '.join(julia)} exited with code {code} before it served; read the daemon log")
     if code == PLANNED_RESTART:
         # Start the next server at once, with this file's current code; systemd's RestartSec only guards crash loops.
         print(f"warmd daemon {name}: planned restart", file=sys.stderr, flush=True)
