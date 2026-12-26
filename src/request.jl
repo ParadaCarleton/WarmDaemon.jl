@@ -416,6 +416,10 @@ function run_on_tree(request::Request, script_module::Module)::Int
     # Test items keep their modules for the next run, and so their methods.
     keeps_methods = request.kind === :test && SETTINGS[].suite isa ItemSuite
     code = try
+        # The GPU-lane decision depends on which HyperQueue variables the client omits.
+        for key in ("HQ_JOB_ID", "HQ_RESOURCE_REQUEST_gpus")
+            haskey(request.environment, key) || delete!(ENV, key)
+        end
         merge!(ENV, request.environment)
         set_arguments!(script_module, request.args)
         Governor.governed() do
