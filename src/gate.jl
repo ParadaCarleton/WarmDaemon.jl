@@ -168,6 +168,9 @@ const INSTALLED = String[]
 """The source of each package in the manifest at the last install, and of each loaded package that it lacks."""
 const INSTALLED_SOURCES = Dict{Base.PkgId, String}()
 
+"""The preferences of each package at the last check, and of each loaded package that the manifest lacks since then."""
+const INSTALLED_PREFERENCES = Dict{Base.PkgId, Dict{String, Any}}()
+
 environment_files(tree::AbstractString)::Vector{String} =
     joinpath.(tree, TOML.parsefile(joinpath(tree, "warmd.toml"))["hashed"])
 
@@ -184,7 +187,9 @@ end
 """Record the environment of `tree` as the installed one. A loaded package that it lacks keeps the source it came from."""
 function record_environment!(tree::AbstractString)::Nothing
     copy!(INSTALLED, read.(environment_files(tree), String))
-    keep_loaded_sources!(INSTALLED_SOURCES, package_sources(Revise.manifest_file()))
+    sources = package_sources(Revise.manifest_file())
+    keep_loaded_sources!(INSTALLED_SOURCES, sources)
+    keep_loaded_preferences!(INSTALLED_PREFERENCES, package_preferences(keys(sources)), keys(sources))
     return nothing
 end
 
@@ -194,6 +199,40 @@ function keep_loaded_sources!(installed::AbstractDict{Base.PkgId, <:AbstractStri
     filter!(((id, _),) -> Base.root_module_exists(id), installed)
     merge!(installed, current)
     return nothing
+end
+
+"""
+The preferences of each package in `listed` that has some, as Julia looks them up: by the package's UUID in each project.
+A merged lookup of all names would let an entry that Julia ignores hide the one it reads.
+"""
+function package_preferences(listed::AbstractSet{Base.PkgId})::Dict{Base.PkgId, Dict{String, Any}}
+    named = keys(Base.get_preferences())
+    found = Dict{Base.PkgId, Dict{String, Any}}(id => Base.get_preferences(id.uuid) for id in listed if id.name in named)
+    return filter!(!isempty ∘ last, found)
+end
+
+"""Replace `installed` by the preferences `current`, but keep those of loaded packages that are not `listed` in the manifest."""
+function keep_loaded_preferences!(installed::AbstractDict{Base.PkgId}, current::AbstractDict{Base.PkgId}, listed::AbstractSet{Base.PkgId})::Nothing
+    filter!(((id, _),) -> id ∉ listed && Base.root_module_exists(id), installed)
+    merge!(installed, current)
+    return nothing
+end
+
+"""
+Return the reason this process cannot follow the preferences `current`, or record them and return `nothing`.
+A package reads its preferences when it compiles or loads, so a loaded one with other preferences needs a restart.
+"""
+function follow_preferences!(installed::AbstractDict{Base.PkgId}, current::AbstractDict{Base.PkgId}, listed::AbstractSet{Base.PkgId})::Union{Nothing, String}
+    moved = sort!([id.name for id in listed if Base.root_module_exists(id) && get(installed, id, nothing) != get(current, id, nothing)])
+    isempty(moved) || return "preferences of loaded packages changed: " * join(moved, ", ")
+    keep_loaded_preferences!(installed, current, listed)
+    return nothing
+end
+
+"""Compare the tree's preferences with those that the loaded packages read."""
+function preference_problem()::Union{Nothing, String}
+    listed = keys(package_sources(Revise.manifest_file()))
+    return follow_preferences!(INSTALLED_PREFERENCES, package_preferences(listed), listed)
 end
 
 """Check whether Revise still tracks a missing file on disk for a dropped package."""

@@ -1025,6 +1025,19 @@ def test_the_daemon_starts_on_the_trees_image_when_its_julia_built_it(state: Pat
     assert "without a system image" not in done.stderr
 
 
+def test_no_client_syncs_between_the_choice_of_the_image_and_the_servers_record(state: Path, tmp_path: Path) -> None:
+    """Regression: a tree synced in between ran on an image that was chosen for the tree before it."""
+    tree = make_repo(state / "toy" / "tree")
+    install(state, stamp_for(tree))
+    lock, seen = state / "toy" / "sync.lock", tmp_path / "seen"
+    body = (f'[[ $ARGV == *GIT_VERSION_INFO* ]] && {{ printf %s "{BUILD}"; exit 0; }}\n'
+            f'flock --nonblock {lock} true && echo free >> {seen} || echo held >> {seen}\n'
+            f'eval "exec $WARMD_SYNC_LOCK_FD>&-"\nflock --nonblock {lock} true && echo free >> {seen} || echo held >> {seen}\n'
+            'touch "$WARMD_STATUS"\nexit 0')
+    done = start(state, WARMD_THREADS="2", PATH=fake_julia(tmp_path, body))
+    assert done.returncode == 0 and seen.read_text().split() == ["held", "free"], done.stderr
+
+
 def test_the_daemon_starts_without_an_image_of_another_julia_and_says_so_once(state: Path, tmp_path: Path) -> None:
     done, arguments, image = image_start(state, tmp_path, "1.13.5+0000000")
     assert done.returncode == 0 and "--sysimage" not in arguments
@@ -3163,6 +3176,33 @@ def test_a_live_daemon_stays_when_a_tree_drops_a_loaded_package(tmp_path: Path) 
         assert back.returncode == 0 and "DEP 1" in back.stdout and after_back == pid, back.stdout + back.stderr
         moved, after_move = run("dep.jl", with_dep, manifest.replace("Dep1", "Dep2").replace('"1.0.0"', '"2.0.0"'))
         assert "DEP 2" in moved.stdout and after_move != pid and "loaded dependencies changed: Dep" in moved.stderr, moved.stdout + moved.stderr
+
+
+@JULIA_TESTS
+def test_a_live_daemon_restarts_when_the_preferences_of_a_loaded_package_change(tmp_path: Path) -> None:
+    """Regression: a tree that set another preference ran on the constants of the tree before it."""
+    repo = tmp_path / "repo"
+    constant = f'const KIND = get(Base.get_preferences(Base.UUID("{DEP_UUID}")), "kind", "default")'
+    project = LIVE_FILES["Toy/Project.toml"] + f'\n[deps]\nDep = "{DEP_UUID}"\n'
+    files = {**LIVE_FILES, "Toy/Project.toml": project,
+             "Toy/Manifest.toml": f'manifest_format = "2.0"\n\n[[deps.Dep]]\npath = "../Dep"\nuuid = "{DEP_UUID}"\nversion = "1.0.0"\n',
+             "Dep/Project.toml": f'name = "Dep"\nuuid = "{DEP_UUID}"\nversion = "1.0.0"\n',
+             "Dep/src/Dep.jl": f"__precompile__(false)\nmodule Dep\n{constant}\nend\n", "dep.jl": 'using Dep\nprintln("KIND ", Dep.KIND)\n'}
+    config = LIVE_CONFIG.replace('project = "test"', 'project = "."').replace('"Toy/Project.toml"', '"Toy/Project.toml", "Toy/Manifest.toml"')
+    with own_daemon(repo, files, config) as state:
+        def kind(preferences: str) -> tuple[str, str, int]:
+            (repo / "Toy" / "Project.toml").write_text(project + preferences)
+            done = live_client((state, repo), "run", "dep.jl")
+            assert done.returncode == 0, done.stdout + done.stderr
+            return done.stdout.split("KIND ")[1].split()[0], done.stderr, daemon_pid(state)
+
+        first, _, pid = kind("")
+        other, _, after_other = kind('\n[preferences.Absent]\nkind = "x"\n')
+        assert (first, other) == ("default", "default") and after_other == pid
+        moved, stderr, after_move = kind('\n[preferences.Dep]\nkind = "fast"\n')
+        assert moved == "fast" and after_move != pid and "preferences of loaded packages changed: Dep" in stderr, stderr
+        same, _, after_same = kind('\n[preferences.Dep]\nkind = "fast"\n')
+        assert same == "fast" and after_same == after_move
 
 
 @JULIA_TESTS

@@ -15,8 +15,8 @@ the files that `.boxrun-files` lists into the daemon's tree and streams the run'
 changed Project and Manifest files itself. It restarts when a loaded dependency changed.
 Runs and suites work in the job directory, so a relative output path lands there;
 scripts and test files load from the daemon's tree. The first run after a start precompiles and loads the tree, then compiles
-what it calls; later runs reuse it. A start runs on the system image in STATE/NAME/image (sysimage.so, stamp.toml) when
-its stamp names the tree's files as they are and the daemon's Julia build; README.md says how a repository installs one.
+what it calls; later runs reuse it. A start can use the system image in STATE/NAME/image (sysimage.so, stamp.toml).
+The stamp must match the Julia build and the tree's package sources. See README.md for installation.
 Exit codes: the script's; 64 bad usage, cwd or warmd.toml; 66 no script; 69 no running daemon; 70 daemon lost; 73 wait timed out; 74 no state directory; 75 the run hung (no output past its stall bound); 76 daemon busy;
 77 the daemon needed a cold restart twice; 78 job CPUs differ from the daemon's threads; 79 the daemon failed to start or to load the tree; 80 a side-lane run found under 4 GiB of memory available.
 
@@ -670,8 +670,11 @@ def stop() -> int:
 
 @dataclass(frozen=True)
 class Image:
-    """The system image in STATE/NAME/image for a tree: its stamp's sha1 (`none` when the stamp is missing, malformed or
-    names other versions of the tree's packages), its file, the Julia build its stamp names, and why a start runs without it ("" when it may)."""
+    """The installed image and its eligibility result for a tree.
+
+    The identity is the stamp's SHA-1 when the image can run.
+    An ineligible image has identity `none` and a reason.
+    """
     identity: str
     path: Path | None
     julia: str
@@ -743,8 +746,7 @@ def image_manifest_paths(stamped: Path, julia: str, projects: dict[Path, dict[st
 
 
 def image_mismatch(tree: Path, manifest: str, julia: str, sources: dict[str, str]) -> str:
-    """Why an image whose packages have `sources` cannot serve `tree` ("" when it can). An image package that the Manifest lacks does
-    no harm unless it can activate an extension: code of the tree cannot name it. Julia ignores the preferences of an image package."""
+    """Return why the image cannot serve the tree, or an empty string if the checks pass."""
     try:
         preferences: set[str] = set()
         projects = {}
@@ -814,19 +816,20 @@ def julia_build(julia: list[str]) -> str:
 # Julia code the daemon start runs: install warmd's environment and the tree's packages, load warmd, then serve; the first
 # run loads the tree. warmd's dependencies resolve in the tree's Manifest first, which may pin a source this depot lacks;
 # the sync lock keeps a client's sync off that Manifest until warmd has loaded.
-SERVE = """let lock_fd = parse(Cint, pop!(ENV, "WARMD_DAEMON_LOCK_FD"))
-    # F_SETFD = 2 and FD_CLOEXEC = 1 on Linux and macOS.
-    result = ccall(:fcntl, Cint, (Cint, Cint, Cint...), lock_fd, Cint(2), Cint(1))
-    Base.systemerror("mark daemon lock close-on-exec", result != 0)
-end
-using Pkg
-Pkg.activate(ENV["WARMD_CODE"]; io = devnull); Pkg.instantiate()
-open(ENV["WARMD_SYNC_LOCK"], "a") do lock
-    ccall(:flock, Cint, (Cint, Cint), reinterpret(Cint, fd(lock)), Cint(2)) == 0 || error("flock failed: $(Libc.strerror())")
+SERVE = """using Pkg
+let (daemon_lock, sync_lock) = (parse(Cint, pop!(ENV, name)) for name in ("WARMD_DAEMON_LOCK_FD", "WARMD_SYNC_LOCK_FD"))
+    for lock in (daemon_lock, sync_lock)
+        # F_SETFD = 2 and FD_CLOEXEC = 1 on Linux and macOS.
+        result = ccall(:fcntl, Cint, (Cint, Cint, Cint...), lock, Cint(2), Cint(1))
+        Base.systemerror("mark a lock close-on-exec", result != 0)
+    end
+    Pkg.activate(ENV["WARMD_CODE"]; io = devnull); Pkg.instantiate()
     Pkg.activate(ENV["WARMD_PROJECT"]; io = devnull); Pkg.instantiate(; allow_autoprecomp = false, workspace = true)
     @eval using WarmDaemon
-    # warmd's own dependencies are loaded now, from this manifest: the first run compares against it.
+    # warmd's own dependencies and the image's packages are loaded now, for this tree: the first run compares against it.
     @eval WarmDaemon.record_environment!(ENV["WARMD_TREE"])
+    # The launcher took the sync lock before it chose the image. Closing its last descriptor lets clients sync.
+    Base.systemerror("release the sync lock", ccall(:close, Cint, (Cint,), sync_lock) != 0)
 end
 WarmDaemon.serve()"""
 
@@ -1096,23 +1099,23 @@ def daemon(name: str) -> int:
         threads = str(cpu_count)
     if not re.fullmatch(r"[1-9][0-9]*", threads):
         fail(f"bad thread count {threads!r}")
-    # The start reads the tree; a client syncs it only under the sync lock. The first run's load takes the lock again
-    # before it reads; a sync between the two can only stale the hash, and a client restarts a daemon with a stale hash.
-    with open(home.sync_lock, "a") as sync:
-        fcntl.flock(sync, fcntl.LOCK_EX)
-        try:
-            config = read_config(home.tree)
-        except (FileNotFoundError, ConfigError, tomllib.TOMLDecodeError) as problem:
-            fail(f"malformed tree: {problem}")
-        if missing := [name for name in hashed_files(config) if not (home.tree / name).is_file()]:
-            fail(f"malformed tree: {', '.join(missing)} missing under {home.tree}; run warmd from the repository root")
-        project = home.tree / config.package / config.project
-        load_path = ["@", *(str(home.tree / config.package / env) for env in config.preload), str(CODE), "@stdlib"]
-        image = find_image(home, home.tree)
-        environment = {**os.environ, "WARMD_HASH": config_hash(home.tree), "WARMD_CODE_HASH": code_hash(), "WARMD_CODE": str(CODE),
-                       "WARMD_PROJECT": str(project), "WARMD_TREE": str(home.tree), "WARMD_SOCKET": str(home.sock),
-                       "WARMD_STATUS": str(home.status), "WARMD_JOB": str(home.job), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),
-                       "JULIA_NUM_PRECOMPILE_TASKS": threads}
+    # The start reads the tree; a client syncs it only under the sync lock. The server inherits the lock and releases it
+    # once it recorded the environment, so it runs on the tree that the image was chosen for.
+    sync = open(home.sync_lock, "a")
+    fcntl.flock(sync, fcntl.LOCK_EX)
+    try:
+        config = read_config(home.tree)
+    except (FileNotFoundError, ConfigError, tomllib.TOMLDecodeError) as problem:
+        fail(f"malformed tree: {problem}")
+    if missing := [name for name in hashed_files(config) if not (home.tree / name).is_file()]:
+        fail(f"malformed tree: {', '.join(missing)} missing under {home.tree}; run warmd from the repository root")
+    project = home.tree / config.package / config.project
+    load_path = ["@", *(str(home.tree / config.package / env) for env in config.preload), str(CODE), "@stdlib"]
+    image = find_image(home, home.tree)
+    environment = {**os.environ, "WARMD_HASH": config_hash(home.tree), "WARMD_CODE_HASH": code_hash(), "WARMD_CODE": str(CODE),
+                   "WARMD_PROJECT": str(project), "WARMD_TREE": str(home.tree), "WARMD_SOCKET": str(home.sock),
+                   "WARMD_STATUS": str(home.status), "WARMD_JOB": str(home.job), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),
+                   "JULIA_NUM_PRECOMPILE_TASKS": threads}
     julia = ["julia", f"+{config.julia}"] if config.julia else ["julia"]
     problem = image.problem or ("" if (built := julia_build(julia)) == image.julia else f"the image was built by Julia {image.julia}, and the daemon runs {built}")
     environment["WARMD_IMAGE"] = f"rejected:{image.identity}" if problem and not image.problem else image.identity
@@ -1130,8 +1133,10 @@ def daemon(name: str) -> int:
     # Keep the lock in the server until it exits. A slow shutdown can still unlink its socket after the launcher exits.
     lock_fd = alive.fileno()
     environment["WARMD_DAEMON_LOCK_FD"] = str(lock_fd)
+    environment["WARMD_SYNC_LOCK_FD"] = str(sync.fileno())
     server = subprocess.Popen([*julia, *sysimage, "--startup-file=no", f"--project={project}", "-t", threads, f"--gcthreads={threads}", f"--heap-size-hint={heap}M", "-e", SERVE],
-                              env=environment, pass_fds=(lock_fd,))
+                              env=environment, pass_fds=(lock_fd, sync.fileno()))
+    sync.close()
     code = supervise(server, home, name)
     # An exit after the server wrote its status (a stop, a failed revision or load) leaves no fault.
     served = home.status.exists()

@@ -238,6 +238,7 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - Dropping a loaded package can keep the daemon.
 - Restart if an extension can use the dropped package or Revise still tracks a missing file of that package.
 - Restart if a dropped package returns from another source.
+- Restart if the preferences of a loaded package change.
 - Edits to your own source files reload in the running daemon.
 - The daemon restarts after a change to `warmd.toml`.
 - A new installed warmd or system image applies when the daemon next starts.
@@ -251,12 +252,16 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 
 - A start runs on the system image in `~/.local/state/warmd/NAME/image`: `sysimage.so` and `stamp.toml`.
 - The side lane `NAME-side` uses the image folder of `NAME`.
-- The stamp names the Julia build (`julia = "1.13.4+d10f2f4"`) and the Manifest's path in the tree (`manifest = "Package/Manifest.toml"`).
-- Its `[sources]` table gives the source of each package in the image: the tree hash, or `""` for a standard library.
+- Put the Julia build in the stamp as `julia = "1.13.4+d10f2f4"`.
+- Put the tree-relative manifest path in the stamp as `manifest = "Package/Manifest.toml"`.
+- In `[sources]`, give the tree hash of each package in the image.
+- Use `""` as the source of a standard library.
 - Set `os = "Darwin"` for a macOS image or `os = "Linux"` for a Linux image.
 - The daemon rejects an image with a different operating system in its stamp.
-- The start uses the image when its Julia is that build and the tree's Manifest lists no image package from another source.
-- A tree can add packages, or lack packages of the image, and keep the image. `Base.julia_cmd()` children use it too.
+- The start requires the Julia build named by the stamp.
+- The start compares image sources with the tree's manifests for that Julia version.
+- The tree can contain additional packages.
+- Child processes launched through `Base.julia_cmd()` use the same image.
 - The start refuses the image if a Project or Manifest extension can use an image package missing from the manifest.
 - The start refuses the image if a Project or local preferences file sets preferences of an image package.
 - Otherwise the start runs on Julia's default image and writes one line to stderr with the reason.
