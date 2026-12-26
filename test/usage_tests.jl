@@ -58,7 +58,7 @@ end
     lookup = Dict(UInt(11) => [spin; own])
     ticks = U.thread_ticks(UInt[11, thread, 1, 1, 1, 0, 0], lookup, view(OWN, :))
     lines = U.thread_lines(ticks, 4)
-    @test startswith(first(lines), "threads (mean of 4, 1 samples): working 0.0, waiting for a lock 4.0,")
+    @test startswith(first(lines), "threads (mean of 4, 1 samples): working 0.0, contending for a lock 4.0,")
     @test last(lines) == "lock waits by caller: compile (src/solve.jl) 4.0"
     @test isempty(U.step_lines(ticks, 1))
     another = frame(:load, "/depot/packages/Else/cd2/src/cache.jl")
@@ -66,11 +66,14 @@ end
     callers = last(U.thread_lines([U.ThreadTick(1, waits)], 2))
     @test occursin("load (/depot/packages/Other/ab1/src/cache.jl) 1.0", callers)
     @test occursin("load (/depot/packages/Else/cd2/src/cache.jl) 1.0", callers)
+    mixed = [U.ThreadSample(:work, "solve.jl", [U.FunctionKey("solve", "solve.jl")]); waits]
+    @test only(U.serial_lines([U.ThreadTick(1, mixed)], 3)) ==
+          "serial step: solve (solve.jl) held 100% of the run with 1.0 of 3 threads busy"
 end
 
 @testset "classifying a lock sample alone reads the stack once" begin
     visited = Ref(0)
-    frames = ((visited[] += 1; frame) for frame in (frame(:slowlock, "lock.jl"), frame(:solve, "$TREE/src/solve.jl")))
+    frames = ((visited[] += 1; sampled) for sampled in (frame(:slowlock, "lock.jl"), frame(:solve, "$TREE/src/solve.jl")))
     @test U.thread_state(frames, false, OWN).state === :lock
     @test visited[] == 2
 end
@@ -109,15 +112,15 @@ end
 @testset "the report turns samples into threads" begin
     lines = U.thread_lines([fill(tick([U.Stack()]; idle = 0), 20); fill(tick([U.Stack()]; idle = 1, file = "b.jl"), 10)], 8)
     @test lines == [
-        "threads (mean of 8, 40 samples): working 6.0, waiting for a lock 0.0, in CUDA calls or waits 0.0, stopped for the collector 0.0, idle 2.0, other 0.0",
+        "threads (mean of 8, 40 samples): working 6.0, contending for a lock 0.0, in CUDA calls or waits 0.0, stopped for the collector 0.0, idle 2.0, other 0.0",
         "work by file: a.jl 4.0, b.jl 2.0",
     ]
     @test only(U.thread_lines(U.ThreadTick[], 8)) == "threads: no default-thread samples"
     shared_name = "cache.jl"
     mixed = [U.ThreadSample(:lock, "b (lock.jl)", nothing), U.ThreadSample(:lock, shared_name, nothing),
              U.ThreadSample(:work, shared_name, U.Stack())]
-    @test U.thread_lines([U.ThreadTick(1, mixed)], 3)[2:end] ==
-          ["work by file: cache.jl 1.0", "lock waits by caller: b (lock.jl) 1.0, cache.jl 1.0"]
+    @test U.thread_lines([U.ThreadTick(UInt(1), mixed)], 3)[2:end] ==
+          ["work by file: cache.jl 1.0", "lock waits by caller: cache.jl 1.0, b (lock.jl) 1.0"]
     @test U.gpu_line("0, 50\n0, 100\n0, NaN\n0, -1\n0, 101\n") == "GPU: mean box-wide device utilization 75% (2 device samples)"
     @test U.gpu_line("0, 0\n0, 0\n0, 90\n0, 0\n") == "GPU: mean box-wide device utilization 22% (4 device samples), idle in 3 of them, longest idle streak on one device (samples): 2"
     @test U.gpu_line("0, 0\n1, 0\n0, N/A\n1, 10\n0, 0\n1, 0\n") == "GPU: mean box-wide device utilization 2% (5 device samples), idle in 4 of them, longest idle streak on one device (samples): 1"

@@ -96,7 +96,7 @@ const SCHEDULER = (:multiq_deletemin, :multiq_check_empty, :yield_os_thread, :tr
 """Functions in which a thread waits for a collection to end."""
 const STOPPED = (:jl_safepoint_wait_gc, :ijl_safepoint_wait_gc)
 
-"""The function in which a thread waits for a `ReentrantLock`. It spins there, in a generated function until it has the lock."""
+"""The slow path of Base's `ReentrantLock`, which can spin or park the task."""
 const LOCK_WAIT = :slowlock
 
 """Whether Julia's Base lock implementation owns this frame."""
@@ -305,13 +305,13 @@ function thread_lines(ticks::AbstractVector{<:ThreadTick}, threads::Integer)::Ve
     mean_threads(weight::Real)::String = tenths(threads * weight / total)
     part(label::AbstractString, state::Symbol)::String = "$label $(mean_threads(get(states, state, zero_weight)))"
     line = "threads (mean of $threads, $(sum(tick -> length(tick.samples), ticks)) samples): " * join([
-        part("working", :work), part("waiting for a lock", :lock), part("in CUDA calls or waits", :cuda), part("stopped for the collector", :collector),
+        part("working", :work), part("contending for a lock", :lock), part("in CUDA calls or waits", :cuda), part("stopped for the collector", :collector),
         part("idle", :idle), part("other", :other),
     ], ", ")
     lines = [line]
     for section in ((; title = "work by file", state = :work), (; title = "lock waits by caller", state = :lock))
         found = [(; key.place, weight) for (key, weight) in places if key.state === section.state]
-        most = first(sort!(found; by = entry -> (-entry.weight, entry.place)), TOP_FILES)
+        most = first(sort!(found; by = entry -> (entry.weight, entry.place), rev = true), TOP_FILES)
         isempty(most) || push!(lines, "$(section.title): " * join(["$(entry.place) $(mean_threads(entry.weight))" for entry in most], ", "))
     end
     return lines
