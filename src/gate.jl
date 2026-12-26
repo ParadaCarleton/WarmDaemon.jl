@@ -348,8 +348,9 @@ function apply_edits(tree::AbstractString)::Union{Nothing, String}
                 deferred = @lock Revise.revise_lock [joinpath(Revise.basedir(data), file)
                     for (data, file) in Revise.revision_queue if haskey(Revise.missing_file_times, (data, file))]
                 if isempty(deferred)
-                    load_held_extensions!()
                     failed = retried_extension_problems()
+                    load_held_extensions!()
+                    failed = sort!(union(failed, extension_problems()))
                     problem = isempty(failed) ? nothing : join(failed, "\n")
                 else
                     problem = "Revise deferred missing source files:\n" * join(sort!(deferred), "\n")

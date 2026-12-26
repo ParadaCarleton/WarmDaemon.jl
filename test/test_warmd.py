@@ -2945,6 +2945,11 @@ def test_a_live_extension_of_a_revised_package_loads_against_the_revised_code(tm
         (repo / "Toy/ext/ToyTriggerExt.jl").write_text(extension)
         (repo / "Toy/src/Toy.jl").write_text(source.replace("SCALE = 1", "SCALE = 3"))
         assert "`extended` not defined" in ran("trigger.jl", code=1)
+        journal = state / "loop.log"
+        extension_error = "Error during loading of extension ToyTriggerExt of Toy"
+        previous_errors = journal.read_text().count(extension_error)
+        assert "extension ToyTriggerExt of Toy failed to load" in ran("args.jl", code=1)
+        assert journal.read_text().count(extension_error) == previous_errors + 1
         (repo / "Toy/src/Toy.jl").write_text(source.replace("SCALE = 1", "SCALE = 3").replace("norm1(x)", "function extended end\nnorm1(x)"))
         assert "EXTENDED 6" in ran("trigger.jl")
         # Revise tracks an extension that came from source.
