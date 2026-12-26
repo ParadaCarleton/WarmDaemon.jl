@@ -2682,30 +2682,44 @@ end
 
 @JULIA_TESTS
 def test_a_stopped_job_reads_no_file_of_the_next_client(tmp_path: Path) -> None:
-    """A stopped job that still computes includes a helper later, while the next client waits with a newer one."""
+    """Keep the tree locked after the client exits and while its job can still read the helper."""
     repo = tmp_path / "repo"
     late = """println("WAITING"); flush(stdout)
-stop = time() + 6; while time() < stop; GC.safepoint(); end
-write(joinpath(ARGS[1], "seen"), read(joinpath(@__DIR__, "helper.txt")))
+deadline = time() + 60
+while !isfile("release-stopped-job")
+    time() < deadline || error("the test did not release the stopped job")
+    GC.safepoint()
+end
+write("seen", read(joinpath(@__DIR__, "helper.txt")))
 wait(Condition())
 """
-    with own_daemon(repo, {**LIVE_FILES, "late.jl": late.replace("ARGS[1]", repr(str(tmp_path)).replace("'", '"')), "helper.txt": "old"}, LIVE_CONFIG) as state:
+    with own_daemon(repo, {**LIVE_FILES, "late.jl": late, "helper.txt": "old"}, LIVE_CONFIG) as state:
         live = (state, repo)
         first = live_client(live, "run", "args.jl")
         assert first.returncode == 0, first.stdout + first.stderr
         environment = {**os.environ, "WARMD_STATE": str(state), "WARMD_WAIT_SECONDS": "900", "OMP_NUM_THREADS": "2"}
         with (tmp_path / "leaving.log").open("w") as stream:
             leaving = subprocess.Popen([str(CLIENT), "run", "late.jl"], cwd=repo, stdout=stream, stderr=subprocess.STDOUT, env=environment)
-            deadline = time.monotonic() + 60
-            while "WAITING" not in (reply := (tmp_path / "leaving.log").read_text()):
-                assert leaving.poll() is None and time.monotonic() < deadline, reply
-                time.sleep(0.05)
-            leaving.kill()
-            leaving.wait(timeout=10)
-        (repo / "helper.txt").write_text("new")
+            try:
+                deadline = time.monotonic() + 60
+                while "WAITING" not in (reply := (tmp_path / "leaving.log").read_text()):
+                    assert leaving.poll() is None and time.monotonic() < deadline, reply
+                    time.sleep(0.05)
+                leaving.kill()
+                leaving.wait(timeout=10)
+                home = warmd.Home(state / "toy")
+                with home.sync_lock.open("a") as sync:
+                    with pytest.raises(BlockingIOError):
+                        fcntl.flock(sync, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                (repo / "helper.txt").write_text("new")
+            finally:
+                if leaving.poll() is None:
+                    leaving.kill()
+                    leaving.wait(timeout=10)
+                (repo / "release-stopped-job").touch()
         after = live_client(live, "run", "args.jl")
         assert after.returncode == 0, after.stdout + after.stderr
-        assert (tmp_path / "seen").read_text() == "old"
+        assert (repo / "seen").read_text() == "old"
 
 
 @JULIA_TESTS
