@@ -600,7 +600,10 @@ end
         end
         """)
         project = joinpath(directory, "Project.toml")
-        write(project, "[deps]\nSelecting = \"0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a11\"\n\n[sources]\nSelecting = {path = \"Selecting\"}\n")
+        # Only a member of the workspace needs the package: Julia 1.14 installs just the active project by default.
+        write(project, "[workspace]\nprojects = [\"member\"]\n")
+        write(joinpath(mkpath(joinpath(directory, "member")), "Project.toml"),
+              "[deps]\nSelecting = \"0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a11\"\n\n[sources]\nSelecting = {path = \"../Selecting\"}\n")
         """Run `code` on Julia with `flags` in the project; return its images' names, one for each selector run."""
         function images(flags::Cmd, code::AbstractString)::Vector{String}
             rm(seen; force = true)
@@ -611,7 +614,7 @@ end
             return basename.(readlines(seen))
         end
         images(``, "using Pkg; Pkg.resolve(io = devnull)")
-        @test basename(image) in images(`--sysimage=$image`, "using Pkg; Pkg.instantiate(io = devnull)")
+        @test basename(image) in images(`--sysimage=$image`, "using Pkg; Pkg.instantiate(workspace = true, io = devnull)")
         helper = repr(joinpath(dirname(@__DIR__), "src", "instantiate.jl"))
         bootstrap = images(`--sysimage=$image`, "using Pkg; include($helper); instantiate_project!(Base.active_project(), devnull)")
         @test !isempty(bootstrap) && basename(image) ∉ bootstrap
@@ -626,4 +629,16 @@ end
         @test readlines(context) == [depot, "true", "2"]
         @test !isfile(compiled)
     end
+end
+
+@testset "the exit kills the processes below a child too" begin
+    # Regression: the installer's artifact selector would have run on after the client left.
+    parent = run(`sh -c "sleep 300 & wait"`; wait = false)
+    @test timedwait(() -> !isempty(W.child_pids(getpid(parent))), 30) === :ok
+    grandchild = parse(Int, only(W.child_pids(getpid(parent))))
+    alive()::Bool = ccall(:kill, Cint, (Cint, Cint), grandchild, 0) == 0
+    @test alive()
+    W.kill_children()
+    @test timedwait(() -> !alive() && process_exited(parent), 30) === :ok
+    @test isempty(W.child_pids(grandchild))
 end

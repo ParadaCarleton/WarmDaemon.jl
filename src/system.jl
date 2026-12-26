@@ -51,24 +51,36 @@ function hard_exit(code::Integer)::Union{}
     ccall(:_exit, Union{}, (Cint,), code)
 end
 
-"""The process ids of this process's children: Linux lists them per thread that started them, macOS through `pgrep -P`."""
-function child_pids()::Vector{String}
+"""
+The process ids of the children of process `parent`: Linux lists them per thread that started them, macOS through
+`pgrep -P`. A process that has ended has none.
+"""
+function child_pids(parent::Integer = getpid())::Vector{String}
     if !Sys.islinux()
         listing = IOBuffer()
-        done = run(pipeline(ignorestatus(`pgrep -P $(getpid())`); stdout = listing))
+        done = run(pipeline(ignorestatus(`pgrep -P $parent`); stdout = listing))
         done.exitcode in (0, 1) || error("pgrep exited $(done.exitcode), so the children are unknown")  # 1: none
         return split(String(take!(listing)))
     end
-    return [child for thread in readdir("/proc/self/task") for child in split(read("/proc/self/task/$thread/children", String))]
+    try
+        return [child for thread in readdir("/proc/$parent/task") for child in split(read("/proc/$parent/task/$thread/children", String))]
+    catch problem
+        (problem isa Union{SystemError, Base.IOError} && parent != getpid()) || rethrow()
+        return String[]
+    end
 end
 
-"""Kill each child process of this one."""
-function kill_children()::Nothing
-    for child in child_pids()
-        ccall(:kill, Cint, (Cint, Cint), parse(Cint, child), 9)  # 9 is SIGKILL
-    end
+"""Kill process `pid` and every process below it. It stops first, so it starts no child that the listing misses."""
+function kill_tree(pid::Integer)::Nothing
+    signal(number::Integer)::Cint = ccall(:kill, Cint, (Cint, Cint), pid, number)
+    signal(Sys.isapple() ? 17 : 19)  # SIGSTOP
+    foreach(child -> kill_tree(parse(Int, child)), child_pids(pid))
+    signal(9)  # SIGKILL
     return nothing
 end
+
+"""Kill each child process of this one, and the processes below it."""
+kill_children()::Nothing = foreach(child -> kill_tree(parse(Int, child)), child_pids())
 
 """CUDACore, which owns CUDA.jl's memory pool."""
 const CUDACORE_ID = Base.PkgId(Base.UUID("bd0ed864-bdfe-4181-a5ed-ce625a5fdea2"), "CUDACore")
