@@ -39,10 +39,6 @@ function cache_api()::Union{Nothing, CacheAPI}
     end
 end
 
-"""Read this thread's stack `count` times and return the seconds of one read."""
-seconds_per_stack(count::Int)::Float64 =
-    @elapsed(foreach(_ -> ccall(:jl_backtrace_from_here, Any, (Cint, Cint), false, 0), 1:count)) / count
-
 """Set the cache size to `entries`. Report a refusal from libunwind."""
 function set_size!(cache::CacheAPI, entries::Integer)::Nothing
     status = ccall(cache.resize, Cint, (Ptr{Cvoid}, Csize_t, Cint), cache.space, entries, 0)
@@ -82,9 +78,9 @@ function grow!()::Nothing
         Sys.islinux() && journal_or_drop("warmd: Julia's unwinder has no local cache API")
         return nothing
     end
-    seconds_per_stack(1)
+    backtrace()
     Threads.@threads :static for _ in 1:Threads.nthreads()
-        seconds_per_stack(1)
+        backtrace()
     end
     prime_profiler!()
     if Profile.is_running()

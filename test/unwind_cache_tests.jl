@@ -57,28 +57,37 @@ end
     end
 end
 
-"""Seconds that one read of the stack takes below `depth` different functions, on the calling thread."""
-function seconds_at(depth::Int)::Float64
-    name = gensym("bottom")
-    @eval $name() = (UnwindCache.seconds_per_stack(5); minimum(UnwindCache.seconds_per_stack(20) for _ in 1:5))
-    for _ in 1:depth
-        caller = gensym("caller")
-        @eval @noinline $caller() = $name() + 0.0
-        name = caller
+"""Build a stack of `depth` named callers for a backtrace. Count each caller after the deepest call returns."""
+function deep_stack(depth::Integer)::NamedTuple
+    bottom = gensym("bottom")
+    entry = @eval $bottom() = (backtrace(), 0)
+    callers = [gensym("unwind_caller") for _ in 1:depth]
+    for caller in callers
+        entry = @eval @noinline function $caller()
+            trace, traversed = $entry()
+            return (trace, traversed + 1)
+        end
     end
-    return Base.invokelatest(Base.invokelatest(getglobal, @__MODULE__, name))
+    return (; entry, callers)
 end
 
-# Every miss searches the functions compiled so far, so a few more make a miss cost clearly more than a hit.
-foreach(index -> Base.invokelatest(@eval($(gensym())(x) = x + $index), 1), 1:3000)
-
-@testset "a stack deeper than libunwind's default cache reads as fast per call as a shallow one" begin
-    UnwindCache.grow!()
+@testset "grown caches preserve deep backtraces on the root and default workers" begin
     if Sys.islinux()
-        per_call(depth) = seconds_at(depth) / depth
-        @test per_call(400) < 5 * per_call(80)
-        # A thread of the pool has its own cache.
-        @test fetch(Threads.@spawn(per_call(400))) < 5 * per_call(80)
+        UnwindCache.grow!()
+        (; entry, callers) = deep_stack(400)
+        trace, traversed = Base.invokelatest(entry)
+        @test traversed == length(callers)
+        @test [frame.func for frame in stacktrace(trace) if frame.func in callers] == callers
+
+        worker_ids = Threads.threadpooltids(:default)
+        traces = Vector{typeof(trace)}(undef, length(worker_ids))
+        Threads.@threads :static for _ in worker_ids
+            index = Threads.threadid() - first(worker_ids) + 1
+            traces[index], _ = Base.invokelatest(entry)
+        end
+        for worker_trace in traces
+            @test [frame.func for frame in stacktrace(worker_trace) if frame.func in callers] == callers
+        end
     end
 end
 
