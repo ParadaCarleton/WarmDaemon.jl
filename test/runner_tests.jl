@@ -275,7 +275,9 @@ end
     source = "@testsetup module GpuRuns\nconst runs = Threads.Atomic{Int}(0)\nend\n" *
              "@testitem \"compiles once beside a GPU item\" begin\n    sleep(1)\n$(tests)end\n" *
              "@testitem \"counts its runs\" setup = [GpuRuns] begin\n    using LinearAlgebra: LinearAlgebra\n    Threads.atomic_add!(GpuRuns.runs, 1)\nend\n"
-    code, printed = with_gpu_packages(() -> run_gated(mktempdir(), source), ["LinearAlgebra"])
+    code, printed = withenv("HQ_JOB_ID" => "1", "HQ_RESOURCE_REQUEST_gpus" => "1") do
+        with_gpu_packages(() -> run_gated(mktempdir(), source), ["LinearAlgebra"])
+    end
     @test code == 0
     @test occursin("WARMD-RERUN", printed)
     @test count("WARMD-SUITE wall", printed) == 2
@@ -402,6 +404,59 @@ end
     # `meet` passed, so the long lane item and the shared item ran at once; the lane ran its items in turn.
     @test filter(contains("lane"), events) == ["start lane long", "end lane long", "start lane short", "end lane short"]
     @test events[(end - 1):end] == ["alone on the CPU", "alone on the GPU"]
+end
+
+@testset "in a job without a GPU, items that load a GPU package run beside each other" begin
+    cases = ((; name = "CPU reservation", job = "1", gpus = nothing, gpu_only = false, parallel = true),
+             (; name = "GPU reservation", job = "1", gpus = "1", gpu_only = false, parallel = false),
+             (; name = "standalone client", job = nothing, gpus = nothing, gpu_only = false, parallel = false),
+             (; name = "GPU-only selection", job = "1", gpus = nothing, gpu_only = true, parallel = false))
+    @testset "$(scenario.name)" for scenario in cases
+        mktempdir(TREE) do folder
+            path = joinpath(folder, "reservation_tests.jl")
+            setup = """
+            @testsetup module ReservationLane
+                const CASE = $(repr(scenario.name))
+                const workers = Channel{Task}(2)
+                const arrivals = Threads.Atomic{Int}(0)
+            end
+            """
+            items = join("""
+            @testitem "loads a GPU package $index" setup = [ReservationLane] begin
+                using LinearAlgebra: LinearAlgebra
+                put!(ReservationLane.workers, current_task())
+                Threads.atomic_add!(ReservationLane.arrivals, 1)
+                if $(scenario.parallel)
+                    @test timedwait(() -> ReservationLane.arrivals[] == 2, 30) === :ok
+                end
+                @test true
+            end
+            """ for index in 1:2)
+            isolated = """
+            @testitem "GPU package in an isolated item" setup = [ReservationLane] tags = [:alone] begin
+                using LinearAlgebra: LinearAlgebra
+                @test ReservationLane.arrivals[] == 2
+            end
+            """
+            write(path, setup * items * isolated)
+            args = [relpath(path, TREE)]
+            scenario.gpu_only && push!(args, "--gpu-only")
+            code, printed = withenv("HQ_JOB_ID" => scenario.job, "HQ_RESOURCE_REQUEST_gpus" => scenario.gpus) do
+                with_gpu_packages(["LinearAlgebra"]) do
+                    captured(() -> W.run_tests(W.SETTINGS[].suite, args, Main))
+                end
+            end
+            workers = Base.invokelatest(() -> Main.ReservationLane.workers)
+            ran = Task[]
+            while isready(workers)
+                push!(ran, take!(workers))
+            end
+            @test code == 0
+            @test length(ran) == 2
+            @test length(unique(ran)) == (scenario.parallel ? 2 : 1)
+            @test occursin(scenario.parallel ? "1 of 3 items alone, 0 on the GPU" : "1 of 3 items alone, 3 on the GPU", printed)
+        end
+    end
 end
 
 @testset "the GPU worker claims shared work after its lane ends" begin
@@ -675,7 +730,7 @@ end
     previous_load_path = copy(LOAD_PATH)
     try
         write(items, passing)
-        @test W.run_tree(tree)
+        @test withenv(() -> W.run_tree(tree), "HQ_JOB_ID" => "1", "HQ_RESOURCE_REQUEST_gpus" => nothing)
         @test Base.invokelatest(() -> Main.StandaloneStartup.ITEMS_RUN[]) == 1
         script_run = W.ScriptRun(Module(:StandaloneRunner))
         @test Base.ScopedValues.with(() -> W.run_tree(tree), W.SCRIPT_RUN => script_run)

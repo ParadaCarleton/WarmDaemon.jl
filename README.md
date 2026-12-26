@@ -58,7 +58,7 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 | `hashed` | Project and Manifest files to check for environment changes |
 | `image_ignores` | Optional packages whose Project and Manifest entries a system image's stamp ignores, as `image_digest` in `bin/warmd` states |
 | `preload` | Optional environments, from `package`, whose packages load at the first run; a load that fails fails that run |
-| `gpu_packages` | Optional packages that load only in GPU items; those items run one at a time beside the CPU items |
+| `gpu_packages` | Optional package imports that identify GPU items |
 | `startup` | Optional Julia code that runs in `Main` after the packages load |
 | `test.mode` | `testitems` (needs `dir`) or `script` (needs `entry`) |
 | `test.dir` | Directory of `@testitem` files, from `package` |
@@ -84,6 +84,9 @@ Run the commands from a boxrun job directory or a subdirectory of it. `bin/warmd
 
 For a `testitems` suite, run `warmd test --gpu-only` to select items with imports from `gpu_packages`.
 The selection checks imports in item bodies and their setups.
+The GPU lane runs one shared item at a time.
+A regular HyperQueue suite with a CPU-only reservation runs all shared items in the CPU lane.
+Items tagged `:alone` still run one at a time after the shared items.
 Pass `--gpus 1` to Boxrun for GPU jobs.
 
 ## Skipped test items

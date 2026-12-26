@@ -3058,6 +3058,27 @@ end
 
 
 @JULIA_TESTS
+def test_the_live_gpu_lane_uses_the_clients_reservation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("HQ_JOB_ID", raising=False)
+    monkeypatch.delenv("HQ_RESOURCE_REQUEST_gpus", raising=False)
+    project = LIVE_FILES["Toy/test/Project.toml"].replace("[deps]\n", '[deps]\nLinearAlgebra = "37e2e46d-f89d-539d-b4ee-838fcccc9c8e"\n')
+    test_file = "Toy/test/reservation_tests.jl"
+    files = {**LIVE_FILES, "Toy/test/Project.toml": project, test_file: '''
+@testitem "loads a GPU package" begin
+    using LinearAlgebra
+    @test true
+end
+'''}
+    config = 'gpu_packages = ["LinearAlgebra"]\n' + LIVE_CONFIG
+    repo = tmp_path / "repo"
+    with own_daemon(repo, files, config, {"HQ_JOB_ID": "99", "HQ_RESOURCE_REQUEST_gpus": "1"}) as state:
+        cpu_client = live_client((state, repo), "test", test_file, HQ_JOB_ID="100")
+        assert cpu_client.returncode == 0 and ", 0 on the GPU" in cpu_client.stdout, cpu_client.stdout + cpu_client.stderr
+        standalone = live_client((state, repo), "test", test_file)
+        assert standalone.returncode == 0 and ", 1 on the GPU" in standalone.stdout, standalone.stdout + standalone.stderr
+
+
+@JULIA_TESTS
 def test_a_live_run_of_only_skipped_items_fails_and_says_why(live: tuple[Path, Path]) -> None:
     """Regression: GPU items run without their variable all skipped, and the run passed with no test."""
     skipped = live_client(live, "test", "Toy/test/gpu_tests.jl")
