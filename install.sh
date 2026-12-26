@@ -135,7 +135,8 @@ fi
 # A daemon holds daemon.lock for its life, so a free lock proves that each old daemon has exited, even one that never
 # served. A daemon that survives keeps its old code, and clients keep using it. A restart loop holds loop.lock, and a
 # new loop beside it exits at once.
-# On Linux, recover a daemon lock still held after a ten-second wait. On a Mac, wait a minute: launchd ends the daemon.
+# On Linux, recover a daemon lock still held after ten seconds.
+# On macOS, allow one minute for the daemon to exit and release the lock.
 # Install holds the client lock during shutdown.
 free_lock="python3 ~/$code/bin/wait_lock.py"
 $mac_box && free_lock="PATH=\"$agent_path\" $free_lock"

@@ -10,7 +10,8 @@ from pathlib import Path
 from typing import IO
 
 
-# Seconds that an old daemon gets to exit. launchd sends SIGKILL 20 s after its SIGTERM, and freeing a large heap takes seconds more.
+# Wait for launchd to stop the daemon on macOS.
+# Allow time for the system to free a large heap after the kill.
 EXIT_SECONDS = {"Linux": 10, "Darwin": 60}
 
 
