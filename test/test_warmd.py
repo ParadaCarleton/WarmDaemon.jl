@@ -1351,6 +1351,16 @@ def test_the_code_hash_covers_every_manifest(tmp_path: Path, name: str) -> None:
     assert warmd.code_hash(tmp_path) != before
 
 
+def test_the_code_hash_covers_extensions(tmp_path: Path) -> None:
+    """Distinguish daemon builds that differ only in an extension."""
+    extension = tmp_path / "ext" / "WarmDaemonMooncakeExt.jl"
+    extension.parent.mkdir()
+    extension.write_text("module WarmDaemonMooncakeExt\nend\n")
+    before = warmd.code_hash(tmp_path)
+    extension.write_text("module WarmDaemonMooncakeExt\n__init__() = nothing\nend\n")
+    assert warmd.code_hash(tmp_path) != before
+
+
 
 
 def test_the_client_retries_once_after_a_failed_revision_then_gives_up(state: Path, tmp_path: Path) -> None:
