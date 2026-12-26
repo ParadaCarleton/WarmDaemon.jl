@@ -868,6 +868,19 @@ def test_an_image_serves_a_tree_whose_files_its_stamp_names(state: Path, tmp_pat
     assert warmd.find_image(home, tree, ignored=()) == warmd.Image("none", None, BUILD, f"the image was built for another {HASHED[0]}")
 
 
+def test_an_image_from_another_os_is_ineligible_even_with_the_same_julia_build(state: Path, tmp_path: Path) -> None:
+    tree, home = make_repo(tmp_path / "tree"), warmd.Home(state / "toy")
+    host_os = os.uname().sysname
+    image_os = "Darwin" if host_os == "Linux" else "Linux"
+    install(state, f'os = "{image_os}"\n' + stamp_for(tree))
+    found = warmd.find_image(home, tree, ignored=())
+    assert found.identity == "none" and found.path is None
+    assert found.problem == f"the system image was built for {image_os}, and this box runs {host_os}"
+
+    native = install(state, f'os = "{host_os}"\n' + stamp_for(tree))
+    assert warmd.find_image(home, tree, ignored=()).path == native / "sysimage.so"
+
+
 def test_the_side_lane_runs_on_the_main_lanes_image(state: Path, tmp_path: Path) -> None:
     tree = make_repo(tmp_path / "tree")
     folder = install(state, stamp_for(tree))
