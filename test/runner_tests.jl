@@ -427,7 +427,13 @@ end
                 @test true
             end
             """ for index in 1:2)
-            write(path, setup * items)
+            isolated = """
+            @testitem "GPU package in an isolated item" setup = [ReservationLane] tags = [:alone] begin
+                using LinearAlgebra: LinearAlgebra
+                @test ReservationLane.arrivals[] == 2
+            end
+            """
+            write(path, setup * items * isolated)
             args = [relpath(path, TREE)]
             scenario.gpu_only && push!(args, "--gpu-only")
             code, printed = withenv("HQ_JOB_ID" => scenario.job, "HQ_RESOURCE_REQUEST_gpus" => scenario.gpus) do
@@ -443,7 +449,7 @@ end
             @test code == 0
             @test length(ran) == 2
             @test length(unique(ran)) == (scenario.parallel ? 2 : 1)
-            @test occursin(scenario.parallel ? "0 on the GPU" : "2 on the GPU", printed)
+            @test occursin(scenario.parallel ? "1 of 3 items alone, 0 on the GPU" : "1 of 3 items alone, 3 on the GPU", printed)
         end
     end
 end
