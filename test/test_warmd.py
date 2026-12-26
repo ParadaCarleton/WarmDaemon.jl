@@ -56,6 +56,14 @@ SCRIPT = "hello.jl"
 THREAD_VARIABLES = ("WARMD_THREADS", "OMP_NUM_THREADS", "OMP_THREAD_LIMIT")
 
 
+def test_usage_lists_the_full_suite_map_command_separately(capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit) as stopped:
+        warmd.main([])
+    assert stopped.value.code == 64
+    forms = [line.strip() for line in capsys.readouterr().err.splitlines() if "warmd test" in line]
+    assert forms == ["warmd test [--gpu-only] [--all] [FILES...]", "warmd test [--all] --write-map DIR"]
+
+
 @pytest.fixture
 def state() -> Iterator[Path]:
     """A short WARMD_STATE: a unix socket path allows about 100 characters."""
