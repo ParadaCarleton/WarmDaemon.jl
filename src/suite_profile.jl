@@ -1,10 +1,13 @@
 # Profile a test suite's items by time and by allocated bytes. Included in `Usage`.
 
 """
-The share of allocations that the allocation sampler keeps. It adds about 7 ns to each allocation.
-A suite allocates billions of objects, and each kept one holds its stack until the report.
+The share of allocations that the allocation sampler keeps. A suite allocates billions of objects.
+Each kept one costs about 12 ms on a deep stack, since a thread's first read of a stack searches every compiled function.
 """
-const ALLOCATION_RATE = 1.0e-5
+const ALLOCATION_RATE = 1.0e-6
+
+"""Seconds between two time samples of a suite. It runs for minutes, so it needs fewer samples a second than a script."""
+const SUITE_DELAY = 1.0
 
 """
 Find the allocation profiler's running-state API.
@@ -127,7 +130,7 @@ Return a function that stops both samplers and writes the folded time and alloca
 Return the report lines from that function. Report profile failures in the journal.
 """
 function start_suite_profile(own::Sources, directory::AbstractString, name::AbstractString;
-                             rate::Real = ALLOCATION_RATE, start_time::StartTime = start_samples)::Function where {StartTime}
+                             rate::Real = ALLOCATION_RATE, start_time::StartTime = own -> start_samples(own, SUITE_DELAY))::Function where {StartTime}
     Profile.is_running() && return Returns(["profile: skipped while the time profiler is in use"])
     state = ALLOC_PROFILE_STATE()
     sample_allocations = state != C_NULL && ccall(state, Cint, ()) == 0

@@ -314,13 +314,13 @@ function counters()::NamedTuple
 end
 
 """
-Start the slow sampler. Return a function that stops it, restores the profiler settings and returns the report's thread lines.
+Start the sampler with `delay` seconds between samples. Return a function that stops it, restores the profiler settings and returns the report's thread lines.
 That function first passes the samples, as `Profile.retrieve` gives them, to its argument.
 A script that reached the profiler anyway keeps its own samples, and the lines say so.
 """
-function start_samples(own::Sources)::Function
+function start_samples(own::Sources, delay::Real)::Function
     previous_words, previous_delay = Profile.init()
-    Profile.init(; n = BUFFER_WORDS, delay = DELAY)
+    Profile.init(; n = BUFFER_WORDS, delay)
     sample_words, sample_delay = Profile.init()
     try
         Profile.clear()
@@ -362,7 +362,7 @@ Pass `sample = false` to leave the profiler available to the script.
 """
 function reported(work::F, output::IO, own::Sources; sample::Bool)::Any where {F}
     gpu_log = tempname()
-    finish_samples = sample ? start_samples(own) : Returns(["threads: usage sampling disabled"])
+    finish_samples = sample ? start_samples(own, DELAY) : Returns(["threads: usage sampling disabled"])
     Base.cumulative_compile_timing(true)
     meter, before = start_gpu_meter(gpu_log), counters()
     try
