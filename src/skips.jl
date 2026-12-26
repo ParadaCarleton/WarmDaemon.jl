@@ -41,8 +41,11 @@ end
 """The name of the map file."""
 const MAP = "map.toml"
 
-"""The name of the Git bundle that holds the map's tree."""
-const BUNDLE = "tree.bundle"
+"""
+The Git bundle in `folder` that holds the tree of a map's `commit`. Each map names its own
+bundle, so an old map and a new one can stand in one folder while it is refreshed.
+"""
+bundle_path(folder::AbstractString, commit::AbstractString)::String = joinpath(folder, string(commit, ".bundle"))
 
 """The folder of the maps for the running Julia: another build can compile other code."""
 map_folder(store::Store)::String = joinpath(store.folder, Base.GIT_VERSION_INFO.commit_short)
@@ -96,7 +99,7 @@ function installed_map(store::Store, path::AbstractString)::Fallout.CoverageMap
     map = Fallout.read_map(path)
     known = success(pipeline(addenv(`git cat-file -e $(map.commit)`, git_variables(store)...); stderr = devnull))
     if !known
-        bundle = joinpath(map_folder(store), BUNDLE)
+        bundle = bundle_path(map_folder(store), map.commit)
         git(store, "fetch", "--quiet", bundle, "+refs/heads/map:refs/warmd/imported-map")
         imported = chomp(git(store, "rev-parse", "refs/warmd/imported-map"))
         imported == map.commit || error("warmd: $path and $bundle name different trees")
@@ -128,7 +131,7 @@ function write_map(store::Store, folder::AbstractString, paths::Paths, package::
     environment = map_environment(store, paths.sources, paths.project)
     commit = commit_tree!(store, environment)
     git(store, "update-ref", "refs/heads/map", commit)
-    git(store, "bundle", "create", "--quiet", abspath(folder, BUNDLE), "refs/heads/map")
+    git(store, "bundle", "create", "--quiet", bundle_path(abspath(folder), commit), "refs/heads/map")
     passed = filter(outcome -> outcome.passed && !isnothing(outcome.body), outcomes)
     withenv(git_variables(store)...) do
         Fallout.CompiledMap.build(
