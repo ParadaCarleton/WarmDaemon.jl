@@ -694,7 +694,7 @@ def test_sync_tree_drops_resolved_manifests_when_a_file_they_were_resolved_for_c
     listed = ["warmd.toml", "lib/Toy/Project.toml", "lib/Toy/test/JuliaProject.toml", "lib/Toy/src/Toy.jl", "docs/Manifest.toml"]
     for name in listed:
         (root / name).parent.mkdir(parents=True, exist_ok=True)
-        (root / name).write_text("old")
+        (root / name).write_text(CONFIG if name == "warmd.toml" else "old")
     warmd.sync_tree(tree, "\n".join(listed) + "\n", root)
     resolved = tree / "lib/Toy/test/Manifest.toml"
     resolved.write_text("resolved")
@@ -703,10 +703,25 @@ def test_sync_tree_drops_resolved_manifests_when_a_file_they_were_resolved_for_c
     warmd.sync_tree(tree, "\n".join(listed) + "\n", root)
     assert resolved.read_text() == "resolved"
 
-    (root / changed).write_text("new")
+    (root / changed).write_text('julia = "fork"\n' + CONFIG if changed == "warmd.toml" else "new")
     warmd.sync_tree(tree, "\n".join(listed) + "\n", root)
     assert not resolved.exists()
     assert (tree / "docs/Manifest.toml").read_text() == "old", "the sync dropped a manifest that the repository tracks"
+
+
+def test_sync_tree_keeps_manifests_when_config_edits_leave_the_julia_channel_alone(tmp_path: Path) -> None:
+    root, tree = make_repo(tmp_path / "job"), tmp_path / "tree"
+    (root / "docs").mkdir()
+    (root / "docs/warmd.toml").write_text("old example")
+    listed = (root / ".boxrun-files").read_text() + "docs/warmd.toml\n"
+    warmd.sync_tree(tree, listed, root)
+    resolved = tree / "Toy/test/Manifest.toml"
+    resolved.write_text("resolved")
+
+    (root / "warmd.toml").write_text("# A note about this daemon\n" + CONFIG)
+    (root / "docs/warmd.toml").write_text("new example")
+    warmd.sync_tree(tree, listed, root)
+    assert resolved.read_text() == "resolved"
 
 
 def test_sync_tree_drops_a_resolution_when_its_project_file_is_removed(tmp_path: Path) -> None:

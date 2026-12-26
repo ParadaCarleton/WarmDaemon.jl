@@ -345,8 +345,7 @@ def take_lock(path: Path, holder: str) -> IO:
 
 # Julia's manifest names: Pkg writes one beside each environment's project file.
 MANIFEST = re.compile(r"(Julia)?Manifest(-v[0-9]+\.[0-9]+)?\.toml")
-# The files that a manifest is resolved for: the dependencies, and the Julia channel in warmd.toml.
-RESOLVED_FOR = frozenset({"Project.toml", "JuliaProject.toml", "warmd.toml"})
+PROJECT_FILES = frozenset({"Project.toml", "JuliaProject.toml"})
 
 
 def job_root() -> Path:
@@ -386,15 +385,28 @@ def unchanged_resolution_input(source: Path, copy: Path) -> bool:
     return source_is_link and not source_is_file and not copy_is_file
 
 
+def julia_channel_changed(root: Path, tree: Path) -> bool:
+    """Compare the incoming channel with the last synced channel."""
+    if unchanged_resolution_input(root / CONFIG_FILE, tree / CONFIG_FILE):
+        return False
+    incoming = read_config(root).julia
+    try:
+        previous = read_config(tree).julia
+    except (FileNotFoundError, ConfigError, tomllib.TOMLDecodeError, UnicodeDecodeError):
+        return True  # The old tree has no usable config to associate with its generated manifests.
+    return incoming != previous
+
+
 def sync_tree(tree: Path, files: str, root: Path) -> None:
     """Make the daemon's tree hold exactly `files` from the job directory `root`, and keep the Julia manifests its start resolved: a
     repository that tracks no manifest loads every package its start did not load through them. Remove these manifests when a file they were
     resolved for changes: Julia then resolves them again, where it would load an outdated one with only a warning."""
     listed = set(files.splitlines())
     existing = list(tree.rglob("*"))
-    outdated = any(Path(name).name in RESOLVED_FOR and not unchanged_resolution_input(root / name, tree / name)
+    outdated = CONFIG_FILE in listed and julia_channel_changed(root, tree)
+    outdated |= any(Path(name).name in PROJECT_FILES and not unchanged_resolution_input(root / name, tree / name)
                    for name in listed)
-    outdated |= any(path.name in RESOLVED_FOR and path.relative_to(tree).as_posix() not in listed
+    outdated |= any(path.name in PROJECT_FILES and path.relative_to(tree).as_posix() not in listed
                     and (path.is_symlink() or path.is_file()) for path in existing)
     links = {name for name in listed if (root / name).is_symlink()}
     folders = {parent.as_posix() for name in listed for parent in Path(name).parents}
