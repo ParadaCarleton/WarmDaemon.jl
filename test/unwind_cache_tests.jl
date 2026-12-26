@@ -98,24 +98,32 @@ end
     end
 end
 
-"""Seconds a frame that this thread takes to read a stack of `depth` named callers, once its cache holds them."""
-function seconds_per_frame(depth::Integer)::Float64
-    bottom = gensym("timed_bottom")
-    entry = @eval $bottom() = (backtrace(); minimum(@elapsed(backtrace()) for _ in 1:50))
-    for _ in 1:depth
-        caller = gensym("timed_caller")
-        entry = @eval @noinline $caller() = $entry() + 0.0
+"""
+A program that grows the cache once and prints how much longer a frame of a stack of 400 calls takes than one of 80.
+A miss searches every compiled function, so the 3,000 functions make a frame that misses take about 30 times as long.
+"""
+const DEEP_AGAINST_SHALLOW = """
+    using WarmDaemon: UnwindCache
+    function seconds_per_frame(depth::Integer)::Float64
+        bottom = gensym("bottom")
+        entry = @eval \$bottom() = (backtrace(); minimum(@elapsed(backtrace()) for _ in 1:50))
+        for _ in 1:depth
+            caller = gensym("caller")
+            entry = @eval @noinline \$caller() = \$entry() + 0.0
+        end
+        return Base.invokelatest(entry) / depth
     end
-    return Base.invokelatest(entry) / depth
-end
+    foreach(index -> Base.invokelatest(@eval(\$(gensym())(x) = x + \$index), 1), 1:3000)
+    UnwindCache.grow!()
+    print(seconds_per_frame(400) / seconds_per_frame(80))
+    """
 
 # Regression: libunwind reset the size to 128 at a cache's first use, reported success, and deep stacks stayed slow.
-@testset "a grown cache holds a stack deeper than the default 128 addresses" begin
+# The daemon grows the cache once, and a second call would hide a first one that failed: so a fresh process.
+@testset "one call grows the cache past the default 128 addresses" begin
     if !isnothing(UnwindCache.cache_api())
-        # A miss searches every compiled function, so these make a frame that misses cost about 30 times one that hits.
-        foreach(index -> Base.invokelatest(@eval($(gensym())(x) = x + $index), 1), 1:3000)
-        UnwindCache.grow!()
-        @test seconds_per_frame(400) < 8 * seconds_per_frame(80)
+        command = `$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) --threads=2 -e $DEEP_AGAINST_SHALLOW`
+        @test parse(Float64, readchomp(command)) < 8
     end
 end
 
