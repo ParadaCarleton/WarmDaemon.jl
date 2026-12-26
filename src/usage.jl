@@ -292,11 +292,12 @@ functions that waited most for a lock.
 function thread_lines(ticks::AbstractVector{<:ThreadTick}, threads::Integer)::Vector{String}
     isempty(ticks) && return ["threads: no default-thread samples"]
     zero_weight = zero(first(ticks).weight)
-    states, places = Dict{Symbol, typeof(zero_weight)}(), Dict{Tuple{Symbol, String}, typeof(zero_weight)}()
+    states = Dict{Symbol, typeof(zero_weight)}()
+    places = Dict{@NamedTuple{state::Symbol, place::String}, typeof(zero_weight)}()
     for tick in ticks, sample in tick.samples
         states[sample.state] = get(states, sample.state, zero_weight) + tick.weight
         isnothing(sample.place) && continue
-        key = (sample.state, sample.place)
+        key = (; sample.state, sample.place)
         places[key] = get(places, key, zero_weight) + tick.weight
     end
     total = sum(values(states); init = zero_weight)
@@ -308,10 +309,10 @@ function thread_lines(ticks::AbstractVector{<:ThreadTick}, threads::Integer)::Ve
         part("idle", :idle), part("other", :other),
     ], ", ")
     lines = [line]
-    for (title, state) in (("work by file", :work), ("lock waits by caller", :lock))
-        found = [(place, weight) for ((kind, place), weight) in places if kind === state]
-        most = first(sort!(found; by = last, rev = true), TOP_FILES)
-        isempty(most) || push!(lines, "$title: " * join(["$place $(mean_threads(weight))" for (place, weight) in most], ", "))
+    for section in ((; title = "work by file", state = :work), (; title = "lock waits by caller", state = :lock))
+        found = [(; key.place, weight) for (key, weight) in places if key.state === section.state]
+        most = first(sort!(found; by = entry -> (-entry.weight, entry.place)), TOP_FILES)
+        isempty(most) || push!(lines, "$(section.title): " * join(["$(entry.place) $(mean_threads(entry.weight))" for entry in most], ", "))
     end
     return lines
 end

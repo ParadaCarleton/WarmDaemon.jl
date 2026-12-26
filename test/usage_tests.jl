@@ -113,6 +113,11 @@ end
         "work by file: a.jl 4.0, b.jl 2.0",
     ]
     @test only(U.thread_lines(U.ThreadTick[], 8)) == "threads: no default-thread samples"
+    shared_name = "cache.jl"
+    mixed = [U.ThreadSample(:lock, "b (lock.jl)", nothing), U.ThreadSample(:lock, shared_name, nothing),
+             U.ThreadSample(:work, shared_name, U.Stack())]
+    @test U.thread_lines([U.ThreadTick(1, mixed)], 3)[2:end] ==
+          ["work by file: cache.jl 1.0", "lock waits by caller: b (lock.jl) 1.0, cache.jl 1.0"]
     @test U.gpu_line("0, 50\n0, 100\n0, NaN\n0, -1\n0, 101\n") == "GPU: mean box-wide device utilization 75% (2 device samples)"
     @test U.gpu_line("0, 0\n0, 0\n0, 90\n0, 0\n") == "GPU: mean box-wide device utilization 22% (4 device samples), idle in 3 of them, longest idle streak on one device (samples): 2"
     @test U.gpu_line("0, 0\n1, 0\n0, N/A\n1, 10\n0, 0\n1, 0\n") == "GPU: mean box-wide device utilization 2% (5 device samples), idle in 4 of them, longest idle streak on one device (samples): 1"
