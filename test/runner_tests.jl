@@ -244,13 +244,18 @@ end
 end
 
 @testset "a warm suite under the CPU-use floor warns and passes" begin
-    run_once(selection::W.ItemSelection) = (; passed = selection === W.AllItems, cpu_use = 0.25, warm = true)
+    run_once(selection::W.ItemSelection)::NamedTuple =
+        (; passed = selection === W.AllItems, cpu_use = 0.25, warm = true, skipped_by_map = false)
     advised_code, advised_output = captured(() -> W.run_with_cpu_floor(run_once, 0.5))
     @test advised_code == 0
     @test occursin("WARMD-CPU WARNING: use under", advised_output)
     plain_code, plain_output = captured(() -> W.run_with_cpu_floor(run_once, nothing))
     @test plain_code == 0
     @test isempty(plain_output)
+    run_partial(selection::W.ItemSelection)::NamedTuple = merge(run_once(selection), (; skipped_by_map = true))
+    partial_code, partial_output = captured(() -> W.run_with_cpu_floor(run_partial, 0.5))
+    @test partial_code == 0
+    @test isempty(partial_output)
 end
 
 """Run `f` with `packages` as the settings' GPU packages."""
@@ -292,9 +297,9 @@ end
 
 @testset "a whole suite that compiles cold twice warns and passes" begin
     runs = W.ItemSelection[]
-    function run_cold(selection::W.ItemSelection)::@NamedTuple{passed::Bool, cpu_use::Float64, warm::Bool}
+    function run_cold(selection::W.ItemSelection)::@NamedTuple{passed::Bool, cpu_use::Float64, warm::Bool, skipped_by_map::Bool}
         push!(runs, selection)
-        return (; passed = true, cpu_use = 0.1, warm = false)
+        return (; passed = true, cpu_use = 0.1, warm = false, skipped_by_map = false)
     end
     code, printed = captured(() -> W.run_with_cpu_floor(run_cold, 0.5))
     @test code == 0

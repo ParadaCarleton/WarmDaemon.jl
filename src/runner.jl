@@ -487,14 +487,16 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     if isempty(items)
         selection === GpuItems || error("every @testitem in $(join(files, ", ")) loads a GPU package, and this run leaves GPU items out")
         println("WARMD-SUITE FAILED: no @testitem in $(join(files, ", ")) loads a GPU package")
-        return (; passed = false, cpu_use = nothing, warm = false, outcomes)
+        return (; passed = false, cpu_use = nothing, warm = false, outcomes, skipped_by_map = false)
     end
+    skipped_by_map = false
     if !isnothing(chosen)
         total = length(items)
         skipped = skippable_items(chosen)
         items = filter(item -> item.name ∉ skipped, items)
+        skipped_by_map = length(items) < total
         println("WARMD-SKIPS $(total - length(items)) of $total items skipped: no change since the box's map reaches them; `warmd test --all` runs them")
-        isempty(items) && return (; passed = true, cpu_use = nothing, warm = false, outcomes)
+        isempty(items) && return (; passed = true, cpu_use = nothing, warm = false, outcomes, skipped_by_map)
     end
     TestOrder.longest_first!(items, item -> item.name)
     prepared = [prepare(item, setups) for item in items]
@@ -559,7 +561,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     end
     foreach(line -> println("WARMD-USE ", line), profile_lines)
     println("WARMD-MEM daemon peak RSS $(round(Sys.maxrss() / 2^30; digits = 1)) GiB")
-    return (; passed, cpu_use, warm, outcomes = world_held ? progress.outcomes : nothing)
+    return (; passed, cpu_use, warm, outcomes = world_held ? progress.outcomes : nothing, skipped_by_map)
 end
 
 """Return sorted, absolute test and setup candidate paths under `suite.dir`."""
@@ -712,13 +714,13 @@ function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::M
         end
         return finished.passed ? 0 : 1
     end
-    return run_with_cpu_floor(run_once, isempty(request.names) && isnothing(chosen) ? suite.cpu_use_floor : nothing)
+    return run_with_cpu_floor(run_once, isempty(request.names) ? suite.cpu_use_floor : nothing)
 end
 
 """Run the suite and report advisory CPU use when `floor` is set. Return the exit code."""
 function run_with_cpu_floor(run_once::Run, floor::Union{Nothing, Real})::Int where {Run}
     first_run = run_once(AllItems)
-    (isnothing(floor) || isnothing(first_run.cpu_use)) && return first_run.passed ? 0 : 1
+    (isnothing(floor) || isnothing(first_run.cpu_use) || first_run.skipped_by_map) && return first_run.passed ? 0 : 1
     if first_run.warm
         measured_run = first_run
     else

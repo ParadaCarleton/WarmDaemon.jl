@@ -3118,7 +3118,8 @@ end
     files = {name: text for name, text in LIVE_FILES.items() if name.endswith("Project.toml")}
     files |= {"Toy/src/Toy.jl": "module Toy\nend\n", "Toy/test/fixture_tests.jl": tests, fixture: "good",
               "build.jl": "println(Base.GIT_VERSION_INFO.commit_short)\n"}
-    with own_daemon(repo, files, LIVE_CONFIG + 'skip_sources = ["src"]\n') as state:
+    config = LIVE_CONFIG.replace("cpu_use_floor = 0.0", "cpu_use_floor = 0.01") + 'skip_sources = ["src"]\n'
+    with own_daemon(repo, files, config) as state:
         build = live_client((state, repo), "run", "build.jl")
         assert build.returncode == 0, build.stdout + build.stderr
         installed = state / "toy/skips" / build.stdout.split()[0]
@@ -3130,6 +3131,7 @@ end
         edited = live_client((state, repo), "test")
         assert edited.returncode == 1, edited.stdout + edited.stderr
         assert f"a fixture in the tests directory changed: {fixture}" in edited.stdout
+        assert "WARMD-CPU passed: use at least" in edited.stdout or "WARMD-CPU WARNING" in edited.stdout
 
 
 DEP_UUID = "0c9d6a1e-8b2f-4f57-9f6e-5a4b3c2d1e0f"
