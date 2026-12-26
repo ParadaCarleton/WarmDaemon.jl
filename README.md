@@ -220,6 +220,7 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - A lost race between the wait check and the interrupt can end the daemon, as every stop did before.
 - Revise redefines structs, constants and types in the running daemon. A source edit that applies never restarts it.
 - A run fails when Revise cannot apply an edit, or when it leaves an extension failed to load.
+- After an edit applies, or after a run's methods for other modules are deleted, the daemon calls each function in `WarmDaemon.CODE_CHANGE_HOOKS`. The Mooncake extension drops Mooncake's derived rules there: they can hold code from before the change.
 - A revision that fails after it began applying edits leaves definitions half-applied. The next request restarts the daemon cold.
 - Before applying edits, warmd parses changed tracked sources and follows top-level includes with literal paths.
 - The check also lowers each statement whose macros only rewrite code, such as `@inbounds`. It leaves package macros, `@enum`, `@static` and new modules to Revise.

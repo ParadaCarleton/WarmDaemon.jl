@@ -2,7 +2,7 @@
 
 julia_version = "1.13.5"
 manifest_format = "2.1"
-project_hash = "0f339cf8d1ac1dacd6f0b7c236e59044ae48cd11"
+project_hash = "ca613995b8a578a41740828fe9b9eb5a7e02430d"
 
 [[deps.ArgTools]]
 uuid = "0dad84c5-d112-42e6-8d28-ef12dabb789f"
@@ -301,9 +301,11 @@ version = "0.1.0"
 
     [deps.WarmDaemon.extensions]
     WarmDaemonCUDAExt = "CUDACore"
+    WarmDaemonMooncakeExt = "Mooncake"
 
     [deps.WarmDaemon.weakdeps]
     CUDACore = "bd0ed864-bdfe-4181-a5ed-ce625a5fdea2"
+    Mooncake = "da2b9cff-9c12-43a0-ae48-6db2b0edb7d6"
 
 [[deps.Zlib_jll]]
 deps = ["Libdl"]

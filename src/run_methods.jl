@@ -130,6 +130,7 @@ end
 """
 Delete the methods that `script_run` gave to other modules (`given_methods`), also those that a newer method hides. Julia
 then calls the methods they replaced again, so a script's stand-in for a package's function ends with its run.
+Call `CODE_CHANGE_HOOKS` after a deletion.
 If warmd cannot tell the run's methods from those of other code, delete nothing and return the reason to restart the daemon.
 Call it in the latest world (`Base.invokelatest`): the methods are newer than the request.
 """
@@ -146,5 +147,6 @@ function delete_lent_methods!(script_run::ScriptRun)::Union{Nothing, String}
             problem isa ErrorException && occursin("already disabled", problem.msg) || rethrow()
         end
     end
+    isempty(lent) || announce_code_change!()
     return nothing
 end

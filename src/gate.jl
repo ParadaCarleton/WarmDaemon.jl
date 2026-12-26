@@ -284,7 +284,7 @@ end
 Check changed sources before applying revisions.
 Install a changed environment and apply the edits in `tree`.
 Return the reason to fail the run, or `nothing` on success.
-Discard cached setups after a revision. Send Revise's log records to the journal.
+Discard cached setups after a revision and call `CODE_CHANGE_HOOKS`. Send Revise's log records to the journal.
 """
 function apply_edits(tree::AbstractString)::Union{Nothing, String}
     Revise.active[] || return "Revise is inactive. Enable it before running warmd."
@@ -297,7 +297,10 @@ function apply_edits(tree::AbstractString)::Union{Nothing, String}
             changed = stamp_and_queue!(sources, edited) > 0
             changed |= follow_environment!(tree)
             problem = revise_pending!()
-            (changed || !isnothing(problem)) && forget_setups!()
+            if changed || !isnothing(problem)
+                forget_setups!()
+                announce_code_change!()
+            end
             isnothing(problem) || return problem
             deferred = @lock Revise.revise_lock [joinpath(Revise.basedir(data), file)
                 for (data, file) in Revise.revision_queue if haskey(Revise.missing_file_times, (data, file))]
@@ -309,6 +312,19 @@ function apply_edits(tree::AbstractString)::Union{Nothing, String}
             "Revise failed:\n" * sprint(showerror, problem, catch_backtrace())
         end
     end
+end
+
+"""
+Functions without arguments that warmd calls after it changed the loaded code: an applied edit, or the deletion of the
+methods a run gave to other modules. A package extension adds one for a library that keeps compiled code across such a
+change without a check of everything the code calls.
+"""
+const CODE_CHANGE_HOOKS = Function[]
+
+"""Call every hook of `CODE_CHANGE_HOOKS` in the latest world."""
+function announce_code_change!()::Nothing
+    foreach(Base.invokelatest, CODE_CHANGE_HOOKS)
+    return nothing
 end
 
 """

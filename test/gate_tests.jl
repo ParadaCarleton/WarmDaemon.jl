@@ -403,6 +403,27 @@ end
     @test W.dependency_problem(installed, manifest) == "loaded dependencies changed: TOML"
 end
 
+@testset "the gate calls the code change hooks after an edit, and only then" begin
+    # Regression: Mooncake kept a rule whose pullback called an edited function, so a gradient ran the old code.
+    tree = mktempdir()
+    source, gate_module = load_gate_package(tree, "GateHook")
+    W.record_stamps!(tree)
+    seen = Int[]
+    see_answer() = push!(seen, gate_module.answer())
+    push!(W.CODE_CHANGE_HOOKS, see_answer)
+    try
+        @test W.apply_edits(tree) === nothing
+        @test isempty(seen)
+        replace_file(source, "module GateHook\nanswer() = 2\nend\n")
+        @test W.apply_edits(tree) === nothing
+        @test seen == [2]  # the hook sees the new code
+    finally
+        filter!(!==(see_answer), W.CODE_CHANGE_HOOKS)
+    end
+    # Without Mooncake loaded, the core registers no hook.
+    @test isempty(W.CODE_CHANGE_HOOKS)
+end
+
 @testset "a device probe reports its problem" begin
     # Regression: a daemon whose CUDA context held a sticky error (code 999) failed the next job at its first CUDA call.
     @test W.device_problem(Function[() -> nothing, () -> "context broken"]) == "context broken"

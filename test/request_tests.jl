@@ -281,7 +281,18 @@ end
     @test Base.invokelatest(Core.kwcall, (warmd_probe = true,)) === :raw_keyword
     @test called(:keyword, 1) == -5 && called(:keyword, 1; scale = 2) == -2 && called(:Point, "abc").a == 3
     @test all(isempty, W.given_methods(W.ScriptRun(script_module, Base.get_world_counter(), script_run.files)))
-    @test Base.invokelatest(W.delete_lent_methods!, script_run) === nothing
+    # Regression: a rule compiled against a run's method outlived the method.
+    seen = String[]
+    see_caller() = push!(seen, package.caller(1))
+    push!(W.CODE_CHANGE_HOOKS, see_caller)
+    try
+        @test Base.invokelatest(W.delete_lent_methods!, script_run) === nothing
+        @test seen == ["package"]
+        @test Base.invokelatest(W.delete_lent_methods!, W.ScriptRun(Module(:Idle))) === nothing
+        @test length(seen) == 1  # a run that gave no method changes no code
+    finally
+        filter!(!==(see_caller), W.CODE_CHANGE_HOOKS)
+    end
     @test all(called(name, 1) == "package" for name in (:caller, :evaluated, :patched, :twice, :deleted))
     @test called(:keyword, 1) == 1 && called(:keyword, 1; scale = 2) == 2
     @test_throws MethodError called(:Point, "abc")

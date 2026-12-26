@@ -18,6 +18,7 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [weakdeps]
 CUDACore = "bd0ed864-bdfe-4181-a5ed-ce625a5fdea2"
+Mooncake = "da2b9cff-9c12-43a0-ae48-6db2b0edb7d6"
 
 [sources]
 DaemonMode = {rev = "warmd", url = "https://github.com/ParadaCarleton/DaemonMode.jl"}
@@ -25,11 +26,13 @@ Revise = {rev = "20545bc56bcee151553b9e11e7430eb584260a6c", url = "https://githu
 
 [extensions]
 WarmDaemonCUDAExt = "CUDACore"
+WarmDaemonMooncakeExt = "Mooncake"
 
 [compat]
 CUDACore = "6"
 DaemonMode = "0.1.10"
 Logging = "1"
+Mooncake = "0.5"
 Pkg = "1"
 Profile = "1"
 Random = "1"
