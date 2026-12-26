@@ -729,14 +729,15 @@ def image_manifest_paths(stamped: Path, julia: str, projects: dict[Path, dict[st
         """Find the first manifest that Julia would select in this directory."""
         return next((directory / name for name in names if (directory / name).is_file()), None)
 
-    paths = {selected(stamped.parent) or stamped}
+    primary = (selected(stamped.parent) or stamped).resolve()
+    paths = set()
     for project, definition in projects.items():
         explicit = definition.get("manifest")
         override = project.parent / explicit if isinstance(explicit, str) else None
         manifest = override if override is not None and override.is_file() else selected(project.parent)
         if manifest is not None:
             paths.add(manifest.resolve())
-    return sorted({path.resolve() for path in paths})
+    return [primary, *sorted(paths - {primary})]
 
 
 def image_mismatch(tree: Path, manifest: str, julia: str, sources: dict[str, str]) -> str:
@@ -759,17 +760,18 @@ def image_mismatch(tree: Path, manifest: str, julia: str, sources: dict[str, str
                     continue
                 break
         manifests = [image_manifest_entries(path) for path in image_manifest_paths(tree / manifest, julia, projects)]
-        packages = (entry for listed in manifests for entries in listed.values() for entry in entries)
-        triggers = image_extension_triggers((*packages, *projects.values()))
+        extra = image_extension_triggers(projects.values()) & (sources.keys() - manifests[0].keys())
+        for listed in manifests:
+            packages = (entry for entries in listed.values() for entry in entries)
+            extra.update(image_extension_triggers(packages) & (sources.keys() - listed.keys()))
     except (OSError, ValueError, ConfigError) as problem:
         return f"the tree's environment cannot be read: {problem}"
     moved = sorted({name for listed in manifests for name, source in sources.items()
                     if any(entry.get("git-tree-sha1", entry.get("path", "")) != source for entry in listed.get(name, []))})
     if moved:
         return f"the image holds other versions of {', '.join(moved)}"
-    present = {name for listed in manifests for name in listed}
-    if extra := sorted(triggers & (sources.keys() - present)):
-        return f"the tree lacks {', '.join(extra)}, and the image activates extensions with them"
+    if extra:
+        return f"the tree lacks {', '.join(sorted(extra))}, and the image activates extensions with them"
     if chosen := sorted(preferences & sources.keys()):
         return f"the tree sets preferences of {', '.join(chosen)}, which an image ignores"
     return ""

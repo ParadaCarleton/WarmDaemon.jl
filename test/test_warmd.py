@@ -938,6 +938,7 @@ def test_an_image_declines_a_tree_that_lacks_a_trigger_of_an_extension(state: Pa
     (tree / "Toy" / "Manifest.toml").write_text(extended)
     assert warmd.find_image(home, tree).path is not None
     (tree / "Toy" / "Manifest.toml").write_text(extended.replace("[[deps.Dep]]", "[[deps.Renamed]]"))
+    (tree / "Toy/test/Manifest.toml").write_text(IMAGE_MANIFEST)
     assert warmd.find_image(home, tree).problem == "the tree lacks Dep, and the image activates extensions with them"
 
 
