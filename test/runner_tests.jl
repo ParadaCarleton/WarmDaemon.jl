@@ -430,10 +430,19 @@ end
     end
     end
     """ * join(item.(SubString.(["first", "second", "third"])))
-    path = joinpath(mktempdir(), "items_tests.jl")
-    write(path, source)
-    outcome, _ = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages = ["LinearAlgebra"], selection = W.GpuItems, start_profile = W.no_profile, gpu_workers = 2))
-    @test outcome.passed && Base.invokelatest(() -> Main.Together.most[]) == 2
+    tree = mktempdir()
+    write(joinpath(tree, "Project.toml"), "name = \"Test\"\n")
+    write(joinpath(tree, "items_tests.jl"), source)
+    config = joinpath(tree, "warmd.toml")
+    settings = "package = \".\"\ngpu_packages = [\"LinearAlgebra\"]\n[test]\nmode = \"testitems\"\ndir = \".\"\n"
+    write(config, settings)
+    @test W.read_settings(tree).suite.gpu_workers == 1
+    write(config, settings * "gpu_workers = 2\n")
+    configured = W.read_settings(tree)
+    code, _ = with_gpu_packages(configured.gpu_packages) do
+        captured(() -> W.run_tests(configured.suite, ["--gpu-only"], Module(:ConfiguredGpuWorkers)))
+    end
+    @test code == 0 && Base.invokelatest(() -> Main.Together.most[]) == 2
 end
 
 @testset "the GPU worker claims shared work after its lane ends" begin
