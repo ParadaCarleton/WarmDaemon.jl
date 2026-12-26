@@ -564,3 +564,42 @@ end
     # Without CUDACore loaded, the core registers no probe.
     @test isempty(W.DEVICE_PROBES)
 end
+
+@testset "a process with its own system image installs without it" begin
+    # Regression: an image loads each package that it holds, and an artifact selector fails when its own package is loaded.
+    # Julia resolves a symbolic link to its image, so a hard link beside the depot stands in for another image.
+    mktempdir(first(DEPOT_PATH)) do directory
+        image = joinpath(directory, "image." * Base.Libc.Libdl.dlext)
+        stock = realpath(unsafe_string(Base.JLOptions().image_file))
+        # Some Julia builds keep the image's heap in a second file.
+        for ending in filter(ending -> isfile(stock * ending), ["", ".ji"])
+            try
+                hardlink(stock * ending, image * ending)
+            catch problem
+                problem isa Base.IOError || rethrow()
+                cp(stock * ending, image * ending)  # another filesystem
+            end
+        end
+        package = joinpath(directory, "Selecting")
+        mkpath(joinpath(package, "src"))
+        mkpath(joinpath(package, ".pkg"))
+        write(joinpath(package, "Project.toml"), "name = \"Selecting\"\nuuid = \"0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a11\"\nversion = \"0.1.0\"\n")
+        write(joinpath(package, "src", "Selecting.jl"), "module Selecting end\n")
+        write(joinpath(package, "Artifacts.toml"), "")
+        seen = joinpath(directory, "seen")
+        write(joinpath(package, ".pkg", "select_artifacts.jl"), "println(open($(repr(seen)); append = true), unsafe_string(Base.JLOptions().image_file))\n")
+        project = joinpath(directory, "Project.toml")
+        write(project, "[deps]\nSelecting = \"0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a11\"\n\n[sources]\nSelecting = {path = \"Selecting\"}\n")
+        """Run `code` on Julia with `flags` in the project; return its images' names, one for each selector run."""
+        function images(flags::Cmd, code::AbstractString)::Vector{String}
+            rm(seen; force = true)
+            load_path = join(["@", dirname(@__DIR__), "@stdlib"], Sys.iswindows() ? ';' : ':')
+            run(addenv(`$(joinpath(Sys.BINDIR, Base.julia_exename())) $flags --startup-file=no --project=$project -e $code`, "JULIA_LOAD_PATH" => load_path))
+            return basename.(readlines(seen))
+        end
+        images(``, "using Pkg; Pkg.resolve(io = devnull)")
+        @test basename(image) in images(`--sysimage=$image`, "using Pkg; Pkg.instantiate(io = devnull)")
+        installed = images(`--sysimage=$image`, "using WarmDaemon; WarmDaemon.install_environment!(devnull)")
+        @test !isempty(installed) && basename(image) ∉ installed
+    end
+end

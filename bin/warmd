@@ -824,7 +824,10 @@ let (daemon_lock, sync_lock) = (parse(Cint, pop!(ENV, name)) for name in ("WARMD
         Base.systemerror("mark a lock close-on-exec", result != 0)
     end
     Pkg.activate(ENV["WARMD_CODE"]; io = devnull); Pkg.instantiate()
-    Pkg.activate(ENV["WARMD_PROJECT"]; io = devnull); Pkg.instantiate(; allow_autoprecomp = false, workspace = true)
+    # A process with the image fails the artifact selector of each package that the image holds, so one without it installs.
+    install = "using Pkg; Pkg.instantiate(; allow_autoprecomp = false, workspace = true)"
+    run(`$(joinpath(Sys.BINDIR, Base.julia_exename())) --startup-file=no --project=$(ENV["WARMD_PROJECT"]) -e $install`)
+    Pkg.activate(ENV["WARMD_PROJECT"]; io = devnull)
     @eval using WarmDaemon
     # warmd's own dependencies and the image's packages are loaded now, for this tree: the first run compares against it.
     @eval WarmDaemon.record_environment!(ENV["WARMD_TREE"])

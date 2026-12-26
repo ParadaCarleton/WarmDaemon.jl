@@ -100,10 +100,10 @@ Revise already tracks packages loaded here.
 The daemon loads and keeps each GPU package at its first use.
 """
 function load!()::Nothing
-    Pkg.instantiate(; workspace = true)
+    install_environment!(stderr)
     record_environment!(ENV["WARMD_TREE"])
     # `Pkg.precompile()` with no names drops every package's error; the errors of named packages throw.
-    Pkg.precompile(collect(keys(Pkg.project().dependencies)))
+    Pkg.precompile(collect(keys(Pkg.project().dependencies)); already_instantiated = true)
     settings = SETTINGS[] = read_settings(ENV["WARMD_TREE"])
     load_tree!(settings)
     # The lock kept the tree as the loads read it; the first gate compares each tracked file against these stamps.

@@ -281,12 +281,25 @@ function dependency_problem(installed::AbstractDict, manifest::Union{Nothing, Ab
 end
 
 """
+Install the active project and its workspace, then precompile them for this process. Send Pkg's output to `io`.
+The install runs in a Julia without this process's system image: a package's artifact selector fails in a process that
+has loaded the package, and an image loads every package that it holds.
+"""
+function install_environment!(io::IO)::Nothing
+    julia = joinpath(Sys.BINDIR, Base.julia_exename())
+    install = "using Pkg; Pkg.instantiate(; allow_autoprecomp = false, workspace = true)"
+    run(pipeline(`$julia --startup-file=no --project=$(Base.active_project()) -e $install`; stdin = devnull, stdout = io, stderr = io))
+    Pkg.precompile(; workspace = true, already_instantiated = true, io)
+    return nothing
+end
+
+"""
 Install the environment after a Project or Manifest file of `tree` changed; return whether it installed. Each loaded
 package keeps its source here: `dependency_problem` restarts the process for one that moved.
 """
 function follow_environment!(tree::AbstractString)::Bool
     read.(environment_files(tree), String) == INSTALLED && return false
-    Pkg.instantiate(; workspace = true, io = JOURNAL[])
+    install_environment!(JOURNAL[])
     record_environment!(tree)
     return true
 end
