@@ -1,7 +1,9 @@
 module UnwindCacheTests
 
 using Base.Libc: Libdl
+using Profile: Profile
 using Test
+using WarmDaemon: JOURNAL
 using WarmDaemon: UnwindCache
 
 @testset "use the cache symbols from Julia's own runtime" begin
@@ -21,6 +23,36 @@ using WarmDaemon: UnwindCache
                 @test Libdl.dlsym(duplicate, "_UL$(stem)_set_cache_size") != cache.resize
                 @test UnwindCache.cache_api() == cache
             end
+        end
+    end
+end
+
+@testset "a failed profiler timer reports the fault and lets startup continue" begin
+    if Sys.islinux()
+        Profile.clear()
+        previous_journal = JOURNAL[]
+        report = IOBuffer()
+        try
+            JOURNAL[] = report
+            @test UnwindCache.prime_profiler!(() -> error("cannot create the timer for profiling")) === nothing
+            @test occursin("could not warm the profiler's unwind cache: cannot create the timer", String(take!(report)))
+        finally
+            JOURNAL[] = previous_journal
+        end
+    end
+end
+
+@testset "cache warm-up leaves an active profiler alone" begin
+    if Sys.islinux()
+        words, delay = Profile.init()
+        Profile.init(; n = words, delay = 60.0)
+        Profile.start_timer()
+        try
+            @test UnwindCache.prime_profiler!(() -> throw(ArgumentError("timer already running"))) === nothing
+            @test Profile.is_running()
+        finally
+            Profile.stop_timer()
+            Profile.init(; n = words, delay)
         end
     end
 end

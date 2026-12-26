@@ -50,6 +50,26 @@ function set_size!(cache::CacheAPI, entries::Integer)::Nothing
     return nothing
 end
 
+"""Take one sample to initialize the listener's cache. Leave an existing profile alone."""
+function prime_profiler!(start_timer::F = Profile.start_timer)::Nothing where {F <: Function}
+    (Profile.is_running() || Profile.len_data() > 0) && return nothing
+    try
+        start_timer()
+    catch problem
+        problem isa ErrorException || rethrow()
+        journal_or_drop("warmd: could not warm the profiler's unwind cache: ", sprint(showerror, problem))
+        return nothing
+    end
+    try
+        sampled = timedwait(() -> Profile.len_data() > 0, 10; pollint = 0.01)
+        sampled === :ok || journal_or_drop("warmd: could not warm the profiler's unwind cache: no sample in 10 s")
+    finally
+        Profile.stop_timer()
+        Profile.clear()
+    end
+    return nothing
+end
+
 """
 Give the threads that exist now caches of `2^LOG2_ENTRIES` addresses. Call it before the first job, from the root task.
 
@@ -66,14 +86,11 @@ function grow!()::Nothing
     Threads.@threads :static for _ in 1:Threads.nthreads()
         seconds_per_stack(1)
     end
-    Profile.start_timer()
-    sampled = try
-        timedwait(() -> Profile.len_data() > 0, 10; pollint = 0.01)
-    finally
-        Profile.stop_timer()
-        Profile.clear()
+    prime_profiler!()
+    if Profile.is_running()
+        journal_or_drop("warmd: kept the current unwind cache while the profiler was running")
+        return nothing
     end
-    sampled === :ok || error("the profiler took no sample in 10 s")
     set_size!(cache, 2^(LOG2_ENTRIES - 1))
     set_size!(cache, 2^LOG2_ENTRIES)
     return nothing
