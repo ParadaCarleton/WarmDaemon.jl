@@ -709,6 +709,21 @@ def test_sync_tree_drops_resolved_manifests_when_a_file_they_were_resolved_for_c
     assert (tree / "docs/Manifest.toml").read_text() == "old", "the sync dropped a manifest that the repository tracks"
 
 
+def test_sync_tree_drops_a_resolution_when_its_project_file_is_removed(tmp_path: Path) -> None:
+    root, tree = tmp_path / "job", tmp_path / "tree"
+    root.mkdir()
+    (root / "Project.toml").write_text("[deps]\n")
+    (root / "JuliaProject.toml").write_text('[compat]\njulia = "1.14"\n')
+    warmd.sync_tree(tree, "Project.toml\nJuliaProject.toml\n", root)
+    resolved = tree / "JuliaManifest.toml"
+    resolved.write_text("resolved for JuliaProject.toml")
+
+    (root / "JuliaProject.toml").unlink()
+    warmd.sync_tree(tree, "Project.toml\n", root)
+    assert not (tree / "JuliaProject.toml").exists()
+    assert not resolved.exists()
+
+
 def test_sync_tree_accepts_a_resolution_input_changed_to_a_dangling_link(tmp_path: Path) -> None:
     root, tree = tmp_path / "job", tmp_path / "tree"
     root.mkdir()

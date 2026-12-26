@@ -391,11 +391,14 @@ def sync_tree(tree: Path, files: str, root: Path) -> None:
     repository that tracks no manifest loads every package its start did not load through them. Remove these manifests when a file they were
     resolved for changes: Julia then resolves them again, where it would load an outdated one with only a warning."""
     listed = set(files.splitlines())
+    existing = list(tree.rglob("*"))
     outdated = any(Path(name).name in RESOLVED_FOR and not unchanged_resolution_input(root / name, tree / name)
                    for name in listed)
+    outdated |= any(path.name in RESOLVED_FOR and path.relative_to(tree).as_posix() not in listed
+                    and (path.is_symlink() or path.is_file()) for path in existing)
     links = {name for name in listed if (root / name).is_symlink()}
     folders = {parent.as_posix() for name in listed for parent in Path(name).parents}
-    for path in list(tree.rglob("*")):  # remove each path that the job lacks or holds as another kind
+    for path in existing:  # remove each path that the job lacks or holds as another kind
         name, link = path.relative_to(tree).as_posix(), path.is_symlink()
         folder = not link and path.is_dir()  # reads no link target
         if name in listed:
