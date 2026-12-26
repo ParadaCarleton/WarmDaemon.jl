@@ -516,6 +516,9 @@ def test_the_client_rejects_unknown_commands(state: Path, tmp_path: Path) -> Non
     (lambda text: text.replace('dir = "test"\n', ""), "test lacks dir"),
     (lambda text: text.replace('dir = "test"', 'dir = "test"\nentry = "runtests.jl"'), "unknown keys entry"),
     (lambda text: text + 'cpu_use_floor = "high"\n', "cpu_use_floor must be a float"),
+    (lambda text: text + 'gpu_workers = 2.5\n', "gpu_workers must be a int"),
+    (lambda text: text + 'gpu_workers = 0\n', "gpu_workers must be at least 1"),
+    (lambda text: text + 'gpu_workers = true\n', "gpu_workers must be at least 1"),
 ])
 def test_the_client_refuses_a_wrong_warmd_toml(state: Path, tmp_path: Path, edit, message: str) -> None:
     done = client(state, make_repo(tmp_path, edit(CONFIG)), "test")

@@ -1,6 +1,6 @@
 # Item modules say `using Test, <package>`; Test stands in for the package.
 const TREE = mktempdir()
-W.SETTINGS[] = W.Settings(TREE, TREE, "Test", String[], String[], "", W.ItemSuite(TREE, ["_tests.jl"], ["_testsetup.jl"], nothing))
+W.SETTINGS[] = W.Settings(TREE, TREE, "Test", String[], String[], "", W.ItemSuite(TREE, ["_tests.jl"], ["_testsetup.jl"], nothing, 1))
 W.make_skip_module!()
 
 """Run `f` with stdout in a file; return its result and what it printed."""
@@ -208,7 +208,7 @@ end
 """Write `source` as the only test file of a suite in `dir`; run it whole under `floor` with `run_tests`; return the code and output."""
 function run_gated(dir::String, source::String; floor::Float64 = 0.0)::Tuple{Int, String}
     write(joinpath(dir, "gated_tests.jl"), source)
-    return captured(() -> W.run_tests(W.ItemSuite(dir, ["_tests.jl"], ["_testsetup.jl"], floor), String[], Module(:Gated)))
+    return captured(() -> W.run_tests(W.ItemSuite(dir, ["_tests.jl"], ["_testsetup.jl"], floor, 1), String[], Module(:Gated)))
 end
 
 @testset "a file that a suite's items or setups include is the suite's; a file that other code includes meanwhile is not" begin
@@ -399,6 +399,27 @@ end
     @test events[(end - 1):end] == ["alone on the CPU", "alone on the GPU"]
 end
 
+@testset "`gpu_workers` items of the GPU lane run at once" begin
+    # Three items on two workers: the first two meet, and the third runs after one of them ends.
+    item(name::String) = "@testitem \"$name\" setup = [Together] begin\n    using LinearAlgebra: LinearAlgebra\n    @test Together.enter() <= 2\nend\n"
+    source = """
+    @testsetup module Together
+    const inside, most = Threads.Atomic{Int}(0), Threads.Atomic{Int}(0)
+    function enter()::Int
+        count = Threads.atomic_add!(inside, 1) + 1
+        Threads.atomic_max!(most, count)
+        timedwait(() -> most[] >= 2, 30) === :ok || error("no GPU item ran beside this one")
+        Threads.atomic_sub!(inside, 1)
+        return count
+    end
+    end
+    """ * join(item.(["first", "second", "third"]))
+    path = joinpath(mktempdir(), "items_tests.jl")
+    write(path, source)
+    outcome, _ = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages = ["LinearAlgebra"], selection = W.GpuItems, start_profile = W.no_profile, gpu_workers = 2))
+    @test outcome.passed && Base.invokelatest(() -> Main.Together.most[]) == 2
+end
+
 @testset "the GPU worker claims shared work after its lane ends" begin
     cpu_workers = Threads.nthreads() - 1
     setup = """
@@ -500,7 +521,7 @@ end
         @test true
     end
     """)
-    suite = W.ItemSuite(suite_dir, ["_tests.jl"], ["_testsetup.jl"], nothing)
+    suite = W.ItemSuite(suite_dir, ["_tests.jl"], ["_testsetup.jl"], nothing, 1)
     code, printed = with_gpu_packages(["LinearAlgebra"]) do
         captured(() -> W.run_tests(suite, ["--gpu-only", relpath(path, TREE)], Module(:GpuOnlyOutsideSuite)))
     end

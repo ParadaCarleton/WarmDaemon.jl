@@ -4,6 +4,7 @@ struct ItemSuite
     test_suffixes::Vector{String}
     setup_suffixes::Vector{String}
     cpu_use_floor::Union{Nothing, Float64}
+    gpu_workers::Int
 end
 
 """A suite that one script runs, such as `test/runtests.jl` with plain `@testset`s, in a fresh module per run."""
@@ -30,7 +31,8 @@ function read_settings(tree::AbstractString)::Settings
     suite = if test["mode"] == "testitems"
         floor = get(test, "cpu_use_floor", nothing)
         ItemSuite(joinpath(package, test["dir"]), get(test, "test_suffixes", ["_test.jl", "_tests.jl"]),
-                  get(test, "setup_suffixes", ["_testsetup.jl", "_testsetups.jl"]), isnothing(floor) ? nothing : Float64(floor))
+                  get(test, "setup_suffixes", ["_testsetup.jl", "_testsetups.jl"]), isnothing(floor) ? nothing : Float64(floor),
+                  get(test, "gpu_workers", 1))
     else
         test["mode"] == "script" || error("warmd.toml: test mode $(repr(test["mode"])) is neither \"testitems\" nor \"script\"")
         ScriptSuite(joinpath(package, test["entry"]))

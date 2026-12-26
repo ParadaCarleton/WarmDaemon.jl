@@ -78,7 +78,7 @@ class Config:
 
 
 TOP_KEYS = {"name": str, "package": str, "project": str, "julia": str, "hashed": list, "preload": list, "image_ignores": list, "gpu_packages": list, "startup": str, "test": dict}
-MODE_KEYS = {"testitems": ({"dir"}, {"dir": str, "cpu_use_floor": float, "test_suffixes": list, "setup_suffixes": list}),
+MODE_KEYS = {"testitems": ({"dir"}, {"dir": str, "cpu_use_floor": float, "gpu_workers": int, "test_suffixes": list, "setup_suffixes": list}),
              "script": ({"entry"}, {"entry": str})}
 
 
@@ -110,6 +110,8 @@ def read_config(root: Path) -> Config:
         raise ConfigError(f"{CONFIG_FILE} test.mode must be one of {', '.join(MODE_KEYS)}")
     required, types = MODE_KEYS[mode]
     check_keys(test, {**types, "mode": str}, required | {"mode"}, f"{CONFIG_FILE} test")
+    if (workers := test.get("gpu_workers", 1)) is True or workers < 1:
+        raise ConfigError(f"{CONFIG_FILE} test.gpu_workers must be at least 1")
     if table["name"].endswith(LANES["side"]):
         raise ConfigError(f"{CONFIG_FILE} name {table['name']!r} must not end with {LANES['side']!r}: that daemon name is the side lane's")
     if not NAME.fullmatch(table["name"]):

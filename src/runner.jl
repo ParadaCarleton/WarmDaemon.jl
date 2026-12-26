@@ -377,16 +377,15 @@ seconds_before(timing::ItemTiming, cutoff::Real)::Float64 = max(0, min(timing.st
 
 """
 Start one worker per available thread and take shared items in priority order.
-Use one worker for a nonempty GPU lane, then let it take shared CPU items.
+Let `gpu_workers` of them take the items of the GPU lane first, then shared CPU items.
 Stop assigning work after an interrupt or worker failure.
 Return counters and item seconds through the end of the shared CPU items.
 """
-function run_together!(progress::Progress, lane::AbstractVector{Prepared}, shared::AbstractVector{Prepared})::@NamedTuple{ended::SharedEnd, item_seconds::Float64}
-    next_shared = Threads.Atomic{Int}(firstindex(shared))
+function run_together!(progress::Progress, lane::AbstractVector{Prepared}, shared::AbstractVector{Prepared}, gpu_workers::Integer)::@NamedTuple{ended::SharedEnd, item_seconds::Float64}
+    next_shared, next_lane = Threads.Atomic{Int}(firstindex(shared)), Threads.Atomic{Int}(firstindex(lane))
     last_shared = lastindex(shared)
     stopping = Threads.Atomic{Bool}(false)
     left, ended = Threads.Atomic{Int}(length(shared)), Ref(shared_end_counters())
-    lane_timings = ItemTiming[]
     """Run an item. Stop every worker from taking another when it throws."""
     function run_claimed!(each::Prepared)::ItemTiming
         try
@@ -396,13 +395,15 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
             rethrow()
         end
     end
-    """Run the GPU lane in order."""
-    function run_lane()::Nothing
-        for each in lane
-            stopping[] && return nothing
-            push!(lane_timings, run_claimed!(each))
+    """Run items of the GPU lane until none is left or a worker stops the run."""
+    function take_lane()::Vector{ItemTiming}
+        timings = ItemTiming[]
+        while !stopping[]
+            index = Threads.atomic_add!(next_lane, 1)
+            (index > lastindex(lane) || stopping[]) && break
+            push!(timings, run_claimed!(lane[index]))
         end
-        return nothing
+        return timings
     end
     """Run shared items until none is left or a worker stops the run."""
     function take_shared()::Float64
@@ -416,8 +417,11 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
         end
         return seconds
     end
-    lane_worker = isempty(lane) ? Task[] : [Threads.@spawn (run_lane(); take_shared())]
-    workers = [lane_worker; [Threads.@spawn(take_shared()) for _ in 1:min(Threads.nthreads() - length(lane_worker), length(shared))]]
+    # At least one thread stays with the shared items, whose CPU use the suite measures.
+    lane_count = min(gpu_workers, length(lane), isempty(shared) ? Threads.nthreads() : max(1, Threads.nthreads() - 1))
+    lane_workers = [Threads.@spawn((; lane = take_lane(), shared = take_shared())) for _ in 1:lane_count]
+    shared_workers = [Threads.@spawn((; lane = ItemTiming[], shared = take_shared())) for _ in 1:min(Threads.nthreads() - lane_count, length(shared))]
+    workers = [lane_workers; shared_workers]
     try
         foreach(wait, workers)
     catch
@@ -432,7 +436,9 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
         rethrow()
     end
     cutoff = ended[].wall
-    item_seconds = sum(fetch, workers; init = 0.0) + sum(timing -> seconds_before(timing, cutoff), lane_timings; init = 0.0)
+    done = fetch.(workers)
+    lane_seconds = sum(worker -> sum(timing -> seconds_before(timing, cutoff), worker.lane; init = 0.0), done; init = 0.0)
+    item_seconds = sum(worker -> worker.shared, done; init = 0.0) + lane_seconds
     return (; ended = ended[], item_seconds)
 end
 
@@ -445,7 +451,7 @@ no_profile()::Returns = Returns(())
 """
 Build all items in `files` before they run to hold the world age steady during concurrent execution.
 Run shared CPU items in order of longest previous duration first.
-Run shared GPU items in a serial lane on one thread.
+Run shared GPU items beside them, `gpu_workers` at a time and one thread each.
 Run alone items in series after the shared items, with CPU items first.
 Use `selection` to run all items, CPU items, or GPU items.
 Fail when all selected items skip and report their skip reasons.
@@ -458,7 +464,8 @@ Run the `:alone` items after profiling stops.
 Mark a measured run cold when compile time exceeds both `COLD_COMPILE_SECONDS` and `COLD_COMPILE_SHARE` of measured item time.
 """
 function run_suite(files::AbstractVector{<:AbstractString}; setup_files::AbstractVector{<:AbstractString},
-                   gpu_packages::AbstractVector{<:AbstractString}, selection::ItemSelection, start_profile::StartProfile)::NamedTuple where {StartProfile}
+                   gpu_packages::AbstractVector{<:AbstractString}, selection::ItemSelection, start_profile::StartProfile,
+                   gpu_workers::Integer = 1)::NamedTuple where {StartProfile}
     # Measure from discovery on: the serial build counts against the CPU-use gate.
     Base.cumulative_compile_timing(true)
     compile_start, wall_start, cpu_start = Base.cumulative_compile_time_ns()[1], time(), process_cpu_seconds()
@@ -495,7 +502,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     try
         finish_profile = start_profile()
         try
-            window = run_together!(progress, kind(true, false), shared)
+            window = run_together!(progress, kind(true, false), shared, gpu_workers)
             world_held = Base.get_world_counter() == world  # `:alone` items may define methods
         finally
             append!(profile_lines, finish_profile())
@@ -505,7 +512,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
         TestOrder.save()
     end
     shared_compile_seconds = (window.ended.compile_ns - compile_start) / 1.0e9
-    # The CPU-use gate ends with the last shared item; a lane that runs on keeps one thread busy while the device works.
+    # The CPU-use gate ends with the last shared item; a lane that runs on keeps `gpu_workers` threads busy while the device works.
     cpu_wall, cpu_seconds = window.ended.wall - wall_start, window.ended.cpu - cpu_start
     measured_cpu = cpu_wall > 0 && window.item_seconds > 0 && any(each -> !isnothing(each.body), shared)
     cpu_use = measured_cpu ? cpu_seconds / (cpu_wall * Threads.nthreads()) : nothing
@@ -579,7 +586,7 @@ function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::M
     end
     """Run the selected items with the configured profile hook."""
     run_once(selection::ItemSelection)::NamedTuple =
-        run_suite(files; setup_files, SETTINGS[].gpu_packages, selection, start_profile = profile(selection))
+        run_suite(files; setup_files, SETTINGS[].gpu_packages, selection, start_profile = profile(selection), suite.gpu_workers)
     gpu_only && return run_once(GpuItems).passed ? 0 : 1
     return run_with_cpu_floor(run_once, isempty(names) ? suite.cpu_use_floor : nothing)
 end
