@@ -424,6 +424,29 @@ end
     @test isempty(W.CODE_CHANGE_HOOKS)
 end
 
+@testset "the gate calls the hooks for a revised dependency outside the tree" begin
+    tree, dependency = mktempdir(), mktempdir()
+    write(joinpath(tree, "warmd.toml"), "hashed = []\n")
+    source, gate_module = load_gate_package(dependency, "GateExternalHook")
+    W.record_stamps!(tree)
+    seen = Int[]
+    """Read the dependency after Revise applies the change."""
+    see_answer()::Nothing = (push!(seen, gate_module.answer()); nothing)
+    push!(W.CODE_CHANGE_HOOKS, see_answer)
+    try
+        @lock W.Revise.revise_lock begin
+            @test isempty(W.source_stamps(tree))
+            data, file, _ = only(W.tracked_files(dependency))
+            replace_file(source, "module GateExternalHook\nanswer() = 2\nend\n")
+            push!(W.Revise.revision_queue, (data, file))
+            @test W.apply_edits(tree) === nothing
+        end
+        @test seen == [2]
+    finally
+        filter!(Base.Fix2(!==, see_answer), W.CODE_CHANGE_HOOKS)
+    end
+end
+
 @testset "a failed code change hook retires the daemon" begin
     tree = mktempdir()
     source, gate_module = load_gate_package(tree, "GateFailedHook")

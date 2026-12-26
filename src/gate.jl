@@ -294,19 +294,24 @@ function apply_edits(tree::AbstractString)::Union{Nothing, String}
             edited = changed_sources(sources)
             broken = syntax_problems(sources, edited)
             isempty(broken) || return "Syntax errors, so no edit was applied:\n" * join(broken, "\n")
+            world = Base.get_world_counter()
             changed = stamp_and_queue!(sources, edited) > 0
             changed |= follow_environment!(tree)
             problem = revise_pending!()
-            if changed || !isnothing(problem)
-                forget_setups!()
-                announce_code_change!()
+            if isnothing(problem)
+                deferred = @lock Revise.revise_lock [joinpath(Revise.basedir(data), file)
+                    for (data, file) in Revise.revision_queue if haskey(Revise.missing_file_times, (data, file))]
+                if isempty(deferred)
+                    failed = retried_extension_problems()
+                    problem = isempty(failed) ? nothing : join(failed, "\n")
+                else
+                    problem = "Revise deferred missing source files:\n" * join(sort!(deferred), "\n")
+                end
             end
-            isnothing(problem) || return problem
-            deferred = @lock Revise.revise_lock [joinpath(Revise.basedir(data), file)
-                for (data, file) in Revise.revision_queue if haskey(Revise.missing_file_times, (data, file))]
-            isempty(deferred) || return "Revise deferred missing source files:\n" * join(sort!(deferred), "\n")
-            failed = retried_extension_problems()
-            isempty(failed) ? nothing : join(failed, "\n")
+            changed |= Base.get_world_counter() != world
+            (changed || !isnothing(problem)) && forget_setups!()
+            changed && announce_code_change!()
+            return problem
         catch problem
             forget_setups!()
             "Revise failed:\n" * sprint(showerror, problem, catch_backtrace())
