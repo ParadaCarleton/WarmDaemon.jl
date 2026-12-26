@@ -46,44 +46,36 @@ function included_file(statement::Expr, path::AbstractString)::Union{Nothing, St
     return named ? normpath(joinpath(dirname(path), statement.args[2])) : nothing
 end
 
-"""What a check of source files found: the files it read, their errors by the step that found them, and whether one defines a macro."""
-@kwdef mutable struct SyntaxCheck
-    const checked::Set{String}
-    const parsing::Vector{String} = String[]
-    const lowering::Vector{String} = String[]
-    defines_macro::Bool = false
-end
+"""Detect macro calls anywhere in a statement before lowering can expand them."""
+has_macro_call(statement::Any)::Bool = false
+has_macro_call(statement::Expr)::Bool = statement.head === :macrocall || any(has_macro_call, statement.args)
 
 """
-Add the syntax errors of the source file at `path`, whose code belongs to `mod` in the package `root`, to `check`.
-A macro that is missing or throws is no syntax error: Revise may be about to define it. Follow an `include` to a file
-outside `check.checked`, since Revise does not track a new file yet.
+Add syntax errors in `path` to `problems`. Its code belongs to `mod` in package `root`.
+Follow literal includes to unvisited files. Leave macro expansion to Revise.
 """
-function check_file!(check::SyntaxCheck, path::AbstractString, mod::Module, root::Module)::Nothing
-    (path in check.checked || !isfile(path)) && return nothing
-    push!(check.checked, path)
-    visit(statement, mod::Module)::Nothing = nothing
-    function visit(statement::Expr, mod::Module)::Nothing
+function check_file!(problems::AbstractVector{String}, checked::AbstractSet{String},
+                     path::AbstractString, mod::Module, root::Module)::Nothing
+    (path in checked || !isfile(path)) && return nothing
+    push!(checked, path)
+    function visit(statement::Any, mod::Module)::Nothing
+        statement isa Expr || return nothing
         if Meta.isexpr(statement, (:error, :incomplete))
-            push!(check.parsing, "$path: $(sprint(showerror, first(statement.args)))")
+            push!(problems, "$path: $(sprint(showerror, first(statement.args)))")
         elseif Meta.isexpr(statement, :toplevel)
             foreach(part -> visit(part, mod), statement.args)
         elseif Meta.isexpr(statement, :module)
             name = statement.args[end - 1]
             inner = name === nameof(root) ? root : isdefined(mod, name) ? getglobal(mod, name) : mod
             foreach(part -> visit(part, inner isa Module ? inner : mod), statement.args[end].args)
-        elseif Meta.isexpr(statement, :macrocall) && Meta.isexpr(statement.args[end], (:module, :macro))
-            visit(statement.args[end], mod)  # one with a docstring
+        elseif Meta.isexpr(statement, :macrocall) && first(statement.args) == GlobalRef(Core, Symbol("@doc"))
+            visit(last(statement.args), mod)
         else
             file = included_file(statement, path)
-            isnothing(file) || return check_file!(check, file, mod, root)
-            check.defines_macro |= Meta.isexpr(statement, :macro)
-            lowered = try
-                Meta.lower(mod, statement)
-            catch
-                nothing
-            end
-            Meta.isexpr(lowered, :error) && push!(check.lowering, "$path: $(first(lowered.args))")
+            isnothing(file) || return check_file!(problems, checked, file, mod, root)
+            has_macro_call(statement) && return nothing
+            lowered = Meta.lower(mod, statement)
+            Meta.isexpr(lowered, :error) && push!(problems, "$path: $(first(lowered.args))")
         end
         return nothing
     end
@@ -92,19 +84,19 @@ function check_file!(check::SyntaxCheck, path::AbstractString, mod::Module, root
 end
 
 """
-The syntax errors in the files of `tree` that changed since `READ_STAMPS`. Revise deletes a changed method before it
-lowers the new one, so only a check of every file before Revise starts keeps the daemon's code whole.
-Lowering expands macros as the daemon knows them now, so once a changed file defines a macro, only parse errors count.
+Find parse errors and errors lowering statements free of macro calls.
+Check files in `tree` that changed since `READ_STAMPS`.
 """
 function syntax_problems(tree::AbstractString)::Vector{String}
     tracked = tracked_files(tree)
-    check = SyntaxCheck(; checked = Set{String}(full for (_, _, full) in tracked if get(READ_STAMPS, full, nothing) == file_stamp(full)))
+    checked = Set{String}(full for (_, _, full) in tracked if get(READ_STAMPS, full, nothing) == file_stamp(full))
+    problems = String[]
     for (data, file, full) in tracked
         modules = keys(Revise.fileinfo(data, file).mod_exs_infos)
         root = Base.root_module(data.info.id)
-        check_file!(check, full, isempty(modules) ? root : first(modules), root)
+        check_file!(problems, checked, full, isempty(modules) ? root : first(modules), root)
     end
-    return check.defines_macro ? check.parsing : vcat(check.parsing, check.lowering)
+    return problems
 end
 
 """Contents of the tree's Project and Manifest files at the last install."""

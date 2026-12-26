@@ -252,6 +252,34 @@ end
     @test Base.invokelatest(gate_module.other) == 5
 end
 
+@testset "syntax preflight rejects a bad edit without expanding macros" begin
+    tree = mktempdir()
+    name = "GateMacroEffect"
+    original = """
+    module $name
+    const EXPANSIONS = Ref(0)
+    macro count_expansion(ex)
+        EXPANSIONS[] += 1
+        esc(ex)
+    end
+    answer() = 1
+    end
+    """
+    source, gate_module = load_gate_package(tree, name, original)
+    W.record_stamps!(tree)
+    proposed = replace(original, "answer() = 1" => "answer() = @count_expansion 2\nother() = (1 = 2)")
+    broken = @lock W.Revise.revise_lock begin
+        replace_file(source, proposed)
+        W.apply_edits(tree)
+    end
+    @test startswith(broken, "Syntax errors")
+    @test Base.invokelatest(() -> gate_module.EXPANSIONS[]) == 0
+    @test Base.invokelatest(gate_module.answer) == 1
+    @test W.RESTART_REASON[] === nothing
+    replace_file(source, original)
+    @test W.apply_edits(tree) === nothing
+end
+
 @testset "a revision that throws while it evaluates code marks the daemon half-revised" begin
     tree = mktempdir()
     source, _ = load_gate_package(tree, "GateHalf")
