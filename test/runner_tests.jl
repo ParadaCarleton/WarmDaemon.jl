@@ -899,3 +899,15 @@ end
     @test isnothing(W.Skips.select(store))
     @test !isdir(W.Skips.git_folder(store))
 end
+
+@testset "skip sources must be existing directories inside the tree" begin
+    tree = mktempdir()
+    source = mkpath(joinpath(tree, "Toy", "src"))
+    test = Dict{String, Any}("dir" => "test", "skip_sources" => ["src"])
+    settings = Dict("package" => "Toy", "test" => test, "project" => "test")
+    @test W.skip_paths(settings, tree).sources == [joinpath("Toy", "src")]
+    for invalid in (String[], ["scr"], [source], ["../.."])
+        test["skip_sources"] = invalid
+        @test_throws "test.skip_sources" W.skip_paths(settings, tree)
+    end
+end

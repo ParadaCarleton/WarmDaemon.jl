@@ -25,11 +25,18 @@ struct Settings
 end
 
 """The paths, relative to the tree, that decide which items a run skips; `nothing` without `test.skip_sources`."""
-function skip_paths(table::AbstractDict{String})::Union{Nothing, Skips.Paths}
+function skip_paths(table::AbstractDict{<:AbstractString}, tree::AbstractString)::Union{Nothing, Skips.Paths}
     haskey(table["test"], "skip_sources") || return nothing
     package = table["package"]
     inside(path::AbstractString)::String = String(rstrip(normpath(package, path), '/'))
-    return Skips.Paths(inside(table["test"]["dir"]), inside.(table["test"]["skip_sources"]), "warmd.toml", inside(table["project"]))
+    sources = table["test"]["skip_sources"]
+    isempty(sources) && error("warmd.toml: test.skip_sources needs at least one source directory")
+    for source in sources
+        path = inside(source)
+        (isabspath(source) || isabspath(path) || first(splitpath(path)) == ".." || !isdir(joinpath(tree, path))) &&
+            error("warmd.toml: test.skip_sources entry $(repr(source)) must name a directory inside the tree")
+    end
+    return Skips.Paths(inside(table["test"]["dir"]), inside.(sources), "warmd.toml", inside(table["project"]))
 end
 
 """Settings of the tree at `tree`. The `warmd` client checks every key and type before a daemon starts."""
@@ -40,7 +47,7 @@ function read_settings(tree::AbstractString)::Settings
     suite = if test["mode"] == "testitems"
         floor = get(test, "cpu_use_floor", nothing)
         ItemSuite(joinpath(package, test["dir"]), get(test, "test_suffixes", ["_test.jl", "_tests.jl"]),
-                  get(test, "setup_suffixes", ["_testsetup.jl", "_testsetups.jl"]), isnothing(floor) ? nothing : Float64(floor), skip_paths(table))
+                  get(test, "setup_suffixes", ["_testsetup.jl", "_testsetups.jl"]), isnothing(floor) ? nothing : Float64(floor), skip_paths(table, tree))
     else
         test["mode"] == "script" || error("warmd.toml: test mode $(repr(test["mode"])) is neither \"testitems\" nor \"script\"")
         ScriptSuite(joinpath(package, test["entry"]))
