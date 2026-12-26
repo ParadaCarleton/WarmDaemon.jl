@@ -312,13 +312,59 @@ shared_end_counters()::SharedEnd = (; wall = time(), cpu = process_cpu_seconds()
 """Return the seconds of `timing` before `cutoff`."""
 seconds_before(timing::ItemTiming, cutoff::Real)::Float64 = max(0, min(timing.stopped, cutoff) - timing.started)
 
+"""Seconds between looks for an idle thread. Each look may start one more item."""
+const FILL_SECONDS = 1.0
+
+"""The most extra items that run at once, per thread: each open item holds memory."""
+const FILL_SHARE = 1
+
+"""Check for half a thread's worth of spare CPU time between readings."""
+left_thread_idle(before::NamedTuple, after::NamedTuple, threads::Integer)::Bool =
+    after.cpu - before.cpu < (threads - 0.5) * (after.wall - before.wall)
+
+"""Read CPU seconds and a monotonic elapsed-time clock."""
+fill_counters()::NamedTuple = (; wall = time_ns() / 1e9, cpu = process_cpu_seconds())
+
+"""
+Start one more item after a polling window with spare CPU and memory.
+Stop admitting work when `drained()` or a failed worker reports the end.
+Return total item seconds after all the started tasks end.
+"""
+function fill_idle_threads(start_item::Start, drained::Drained; threads::Integer = Threads.nthreads(),
+                           has_headroom::Headroom = Governor.has_headroom)::Real where {Start, Drained, Headroom}
+    tasks = Task[]
+    seconds = 0.0
+    before = fill_counters()
+    try
+        while timedwait(drained, FILL_SECONDS; pollint = 0.05) === :timed_out
+            filter!(tasks) do task
+                (!istaskdone(task) || istaskfailed(task)) && return true
+                seconds += fetch(task)
+                return false
+            end
+            any(istaskfailed, tasks) && break
+            after = fill_counters()
+            idle = left_thread_idle(before, after, threads)
+            before = after
+            idle && length(tasks) < FILL_SHARE * threads && has_headroom() && push!(tasks, start_item())
+        end
+        isempty(tasks) || waitall(tasks; failfast = false)
+    catch
+        waitall(tasks; failfast = false, throw = false)
+        rethrow()
+    end
+    return seconds + sum(fetch, tasks; init = 0.0)
+end
+
 """
 Start one worker per available thread and take shared items in priority order.
 Use one worker for a nonempty GPU lane, then let it take shared CPU items.
+Start more items while threads stay idle (`fill_idle_threads`).
 Stop assigning work after an interrupt or worker failure.
 Return counters and item seconds through the end of the shared CPU items.
 """
-function run_together!(progress::Progress, lane::AbstractVector{Prepared}, shared::AbstractVector{Prepared})::@NamedTuple{ended::SharedEnd, item_seconds::Float64}
+function run_together!(progress::Progress, lane::AbstractVector{Prepared}, shared::AbstractVector{Prepared};
+                       fill::Fill = fill_idle_threads)::@NamedTuple{ended::SharedEnd, item_seconds::Float64} where {Fill}
     next_shared = Threads.Atomic{Int}(firstindex(shared))
     last_shared = lastindex(shared)
     stopping = Threads.Atomic{Bool}(false)
@@ -341,10 +387,11 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
         end
         return nothing
     end
-    """Run shared items until none is left or a worker stops the run."""
-    function take_shared()::Float64
-        seconds = 0.0
-        while !stopping[]
+    """Run shared items until none is left, `most` ran, or a worker stops the run."""
+    function take_shared(most::Real = Inf)::Float64
+        seconds, taken = 0.0, 0
+        while !stopping[] && taken < most
+            taken += 1
             index = Threads.atomic_add!(next_shared, 1)
             (index > last_shared || stopping[]) && break
             timing = run_claimed!(shared[index])
@@ -354,18 +401,19 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
         return seconds
     end
     lane_worker = isempty(lane) ? Task[] : [Threads.@spawn (run_lane(); take_shared())]
-    workers = [lane_worker; [Threads.@spawn(take_shared()) for _ in 1:min(Threads.nthreads() - length(lane_worker), length(shared))]]
+    shared_workers = min(Threads.nthreads() - length(lane_worker), length(shared))
+    workers = [lane_worker; [Threads.@spawn(take_shared()) for _ in 1:shared_workers]]
+    if shared_workers < length(shared)
+        filler = Threads.@spawn :interactive fill(
+            () -> Threads.@spawn(:default, take_shared(1)), () -> stopping[] || next_shared[] > last_shared)
+        push!(workers, filler)
+    end
     try
-        foreach(wait, workers)
+        finished, _ = waitall(workers; failfast = true, throw = false)
+        foreach(wait, finished)
     catch
         stopping[] = true
-        for worker in workers
-            try
-                wait(worker)
-            catch problem
-                problem isa TaskFailedException || rethrow()
-            end
-        end
+        waitall(workers; failfast = false, throw = false)
         rethrow()
     end
     cutoff = ended[].wall

@@ -688,6 +688,13 @@ end
         failed && (saw_failure[] = true)
         return failed
     end
+    # Record admission after the failing worker has exited.
+    function note_pending()::Nothing
+        if isready(failed_worker) && istaskfailed(fetch(failed_worker))
+            pending_started[] = true
+        end
+        return nothing
+    end
     end
     """
     """Build an item on the selected lane. Include the interrupt lane in its timing key."""
@@ -699,11 +706,130 @@ end
     gpu_hold = lane === :cpu ? item("GPU waits", "@test Interrupted.hold()"; gpu = true) : ""
     cpu_holders = Threads.nthreads() - (lane === :cpu ? 2 : 1)
     cpu_hold = join(item("CPU waits $index", "@test Interrupted.hold()") for index in 1:cpu_holders)
-    pending = item("CPU pending", "Interrupted.pending_started[] = true") *
-              item("GPU pending", "Interrupted.pending_started[] = true"; gpu = true)
+    pending = item("CPU pending", "Interrupted.note_pending()") *
+              item("GPU pending", "Interrupted.note_pending()"; gpu = true)
     @test_throws TaskFailedException run_items(setup * interrupt * gpu_hold * cpu_hold * pending; gpu_packages = ["LinearAlgebra"])
     @test Base.invokelatest(() -> Main.Interrupted.saw_failure[])
     @test !Base.invokelatest(() -> Main.Interrupted.pending_started[])
+end
+
+@testset "items that wait leave their threads to more items" begin
+    threads = Threads.nthreads()
+    count = threads + min(threads, 2)
+    source = join("@testitem \"waits $index\" setup = [Meeting] begin\n    @test Meeting.meet($count)\nend\n" for index in 1:count)
+    path = joinpath(mktempdir(), "fill_tests.jl")
+    write(path, meeting("more than the threads") * source)
+    items, setups = W.discover([path])
+    shared = [W.prepare(item, setups) for item in items]
+    progress = W.Progress(Test.DefaultTestSet("overflow"), Ref(0), count, Ref(0.0), ReentrantLock())
+    """Make spare capacity available independently of host load."""
+    function fill(start::Start, drained::Drained)::Real where {Start, Drained}
+        return W.fill_idle_threads(start, drained; threads = 1000, has_headroom = Returns(true))
+    end
+    _, printed = captured(() -> W.run_together!(progress, W.Prepared[], shared; fill))
+    counts = Test.get_test_counts(progress.results)
+    @test counts.cumulative_passes == count
+    @test occursin("DONE ($count/$count)", printed)
+end
+
+@testset "a failed extra item reaches the caller after the other extra items end" begin
+    started, ended = Ref(0), Ref(false)
+    second_started = Channel{Nothing}(1)
+    """Start the failed worker and a second worker that releases it."""
+    function start_item()::Task
+        started[] += 1
+        if started[] == 1
+            return Threads.@spawn begin
+                take!(second_started)
+                error("the extra item failed")
+            end
+        end
+        return @async begin
+            put!(second_started, nothing)
+            sleep(0.1)
+            ended[] = true
+            1.0
+        end
+    end
+    @test_throws CompositeException W.fill_idle_threads(start_item, () -> started[] == 2; threads = 1000, has_headroom = Returns(true))
+    @test ended[]
+end
+
+@testset "the filler counts tasks that finish before the next admission" begin
+    started = Ref(0)
+    """Complete each extra item before the next admission check."""
+    function start_item()::Task
+        started[] += 1
+        return @async 2.0
+    end
+    @test W.fill_idle_threads(start_item, () -> started[] == 3; threads = 1000, has_headroom = Returns(true)) == 6
+end
+
+@testset "a failed filler stops admissions while an original worker waits" begin
+    count = Threads.nthreads()
+    source = """
+    @testsetup module FillFailure
+    const release = Channel{Nothing}(1)
+    const pending_started = Threads.Atomic{Bool}(false)
+    end
+    """ * join("@testitem \"hold $index\" setup = [FillFailure] begin\n    fetch(FillFailure.release)\nend\n" for index in 1:count) *
+         "@testitem \"pending after fill failure\" setup = [FillFailure] begin\n    FillFailure.pending_started[] = true\nend\n"
+    path = joinpath(mktempdir(), "fill_failure_tests.jl")
+    write(path, source)
+    items, setups = W.discover([path])
+    shared = [W.prepare(item, setups) for item in items]
+    progress = W.Progress(Test.DefaultTestSet("fill failure"), Ref(0), count + 1, Ref(0.0), ReentrantLock())
+    gate = Base.invokelatest(() -> Main.FillFailure.release)
+    observed = Ref{Task}()
+    """Fail the filler and release the workers after observing the admission stop."""
+    function fill(start::Start, drained::Drained)::Union{} where {Start, Drained}
+        observed[] = Threads.@spawn begin
+            try
+                timedwait(drained, 5)
+            finally
+                put!(gate, nothing)
+            end
+        end
+        error("the filler failed")
+    end
+    @test_throws TaskFailedException captured(() -> W.run_together!(progress, W.Prepared[], shared; fill))
+    @test fetch(observed[]) === :ok
+    @test !Base.invokelatest(() -> Main.FillFailure.pending_started[])
+end
+
+@testset "a failed admission check joins the items it already started" begin
+    checks, ended = Ref(0), Ref(false)
+    """Fail the second headroom read."""
+    function has_headroom()::Bool
+        checks[] += 1
+        checks[] == 2 && error("headroom read failed")
+        return true
+    end
+    """Keep the first extra item alive through the next admission check."""
+    function start_item()::Task
+        return @async begin
+            timedwait(() -> checks[] >= 2, 10) === :ok || error("the second check did not run")
+            yield()
+            ended[] = true
+            1.0
+        end
+    end
+    # Publish the observation to the worker before throwing, then require the caller to join it.
+    @test_throws "headroom read failed" W.fill_idle_threads(start_item, Returns(false); threads = 1000, has_headroom)
+    @test ended[]
+end
+
+@testset "the filler tolerates process overhead on a partly idle pool" begin
+    before = (; wall = 10.0, cpu = 5.0)
+    @test W.left_thread_idle(before, (; wall = 12.0, cpu = 11.9), 4)
+    @test !W.left_thread_idle(before, (; wall = 12.0, cpu = 12.1), 4)
+    @test W.left_thread_idle(before, (; wall = 12.0, cpu = 5.25), 1)
+end
+
+@testset "the filler measures time with the monotonic clock" begin
+    before = time_ns() / 1e9
+    reading = W.fill_counters()
+    @test before <= reading.wall <= time_ns() / 1e9
 end
 
 @testset "the runner refuses two items that share a name" begin

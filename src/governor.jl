@@ -392,6 +392,32 @@ function decide(free::Integer, swapping::Bool, memory::NamedTuple, now::Integer,
     return (; step, wanted = :none, memory = (; memory.released, largest, fruitless))
 end
 
+const CGROUP_MOUNT = "/sys/fs/cgroup"
+
+"""Read the process's cgroup v2 path when available."""
+memory_group()::String = isfile("/proc/self/cgroup") ? cgroup_path(read("/proc/self/cgroup", String)) : ""
+
+"""Find the remaining memory after the host guard and the process's cgroup limits."""
+function memory_headroom(mount::AbstractString, group::AbstractString, available::Integer, limits::Limits)::Int
+    # Without a v2 path, retain libuv's cgroup v1 bound.
+    process_available = Sys.islinux() && isempty(group) ? Int(Sys.free_memory()) : typemax(Int)
+    guarded = above_guard(available, Sys.total_physical_memory(), limits; process_available)
+    return free_bytes(mount, group, guarded)
+end
+
+"""
+Allow another item when the headroom covers `limits.reserve`, the free memory that the governor leaves alone.
+An item can allocate more than the pressure line before the next reading.
+"""
+has_headroom(mount::AbstractString, group::AbstractString, available::Integer, limits::Limits)::Bool =
+    memory_headroom(mount, group, available, limits) >= limits.reserve
+
+"""Check whether the process has headroom for another item."""
+function has_headroom()::Bool
+    available = Sys.islinux() ? Int(Sys.free_physical_memory()) : host_memory().available
+    return has_headroom(CGROUP_MOUNT, memory_group(), available, LIMITS[])
+end
+
 """Ignore a reading: the default `report` of a turn."""
 discard(::NamedTuple)::Nothing = nothing
 
@@ -405,10 +431,7 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     host = host_memory()
     now = time_ns()
     (; swapping, swapped, read_at, swapped_at) = swap_reading(memory, host.swapped, started, now)
-    # Without a v2 path, retain libuv's cgroup v1 bound.
-    process_available = Sys.islinux() && isempty(group) ? Int(Sys.free_memory()) : typemax(Int)
-    available = above_guard(host.available, Sys.total_physical_memory(), limits; process_available)
-    headroom = free_bytes(mount, group, available)
+    headroom = memory_headroom(mount, group, host.available, limits)
     live = ccall(:jl_gc_live_bytes, Int64, ())
     held = reusable(live)::Int
     free = headroom + held
@@ -545,7 +568,7 @@ end
 """Govern this process's collector from the host's memory until `timer` closes. A Julia without the option throws."""
 function govern_host(timer::Timer, limits::Limits)::Nothing
     store_increment!(0)
-    mount, group = "/sys/fs/cgroup", isfile("/proc/self/cgroup") ? cgroup_path(read("/proc/self/cgroup", String)) : ""
+    mount, group = CGROUP_MOUNT, memory_group()
     path = LOG_PATH[]
     path === nothing && return govern(timer, mount, group, store_increment!, release_host_memory, limits)
     stream = try_log_io(path) do
