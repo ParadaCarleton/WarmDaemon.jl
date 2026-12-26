@@ -923,6 +923,18 @@ def test_an_image_declines_a_tree_that_lacks_a_trigger_of_an_extension(state: Pa
     assert warmd.find_image(home, tree).problem == "the tree lacks Dep, and the image activates extensions with them"
 
 
+def test_an_image_declines_a_tree_that_lacks_a_project_extension_trigger(state: Path, tmp_path: Path) -> None:
+    tree, home = make_repo(tmp_path / "tree"), warmd.Home(state / "toy")
+    install(state, stamp_for(tree))
+    (tree / HASHED[0]).write_text(
+        'name = "Toy"\nuuid = "5564fd29-b046-4bb7-854c-203e6b312139"\n'
+        '[weakdeps]\nDep = "9c6b2d92-5acc-4fc4-be93-d1b43f0ee96b"\n[extensions]\nToyDepExt = "Dep"\n'
+    )
+    assert warmd.find_image(home, tree).path is not None
+    (tree / "Toy" / "Manifest.toml").write_text(IMAGE_MANIFEST.replace("[[deps.Dep]]", "[[deps.Renamed]]"))
+    assert warmd.find_image(home, tree).problem == "the tree lacks Dep, and the image activates extensions with them"
+
+
 @pytest.mark.parametrize(("package", "serves"), [("Dep", False), ("Outside", True)])
 def test_an_image_declines_a_tree_with_preferences_of_an_image_package(state: Path, tmp_path: Path, package: str, serves: bool) -> None:
     tree = make_repo(tmp_path / "tree")

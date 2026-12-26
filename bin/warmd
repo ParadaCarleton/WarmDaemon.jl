@@ -695,8 +695,11 @@ def image_mismatch(tree: Path, manifest: str, sources: dict[str, str]) -> str:
     try:
         listed = tomllib.loads((tree / manifest).read_text()).get("deps", {})
         preferences: set[str] = set()
+        projects = []
         for project in image_project_paths(tree, read_config(tree)):
-            preferences.update(tomllib.loads(project.read_text()).get("preferences", {}))
+            definition = tomllib.loads(project.read_text())
+            projects.append(definition)
+            preferences.update(definition.get("preferences", {}))
             for name in ("JuliaLocalPreferences.toml", "LocalPreferences.toml"):
                 try:
                     preferences.update(tomllib.loads(project.with_name(name).read_text()))
@@ -708,7 +711,8 @@ def image_mismatch(tree: Path, manifest: str, sources: dict[str, str]) -> str:
     moved = sorted(name for name, source in sources.items() if any(entry.get("git-tree-sha1", entry.get("path", "")) != source for entry in listed.get(name, [])))
     if moved:
         return f"the image holds other versions of {', '.join(moved)}"
-    extensions = [triggers for entries in listed.values() for entry in entries for triggers in entry.get("extensions", {}).values()]
+    packages = [entry for entries in listed.values() for entry in entries]
+    extensions = [triggers for entry in packages + projects for triggers in entry.get("extensions", {}).values()]
     triggers = {name for names in extensions for name in ([names] if isinstance(names, str) else names)}
     if extra := sorted(triggers & (sources.keys() - listed.keys())):
         return f"the tree lacks {', '.join(extra)}, and the image activates extensions with them"
