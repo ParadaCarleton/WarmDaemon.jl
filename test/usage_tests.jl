@@ -215,7 +215,7 @@ end
     @test isempty(U.function_lines([tick(U.Stack[]; idle = 1)]))
     slow = [tick([[inner]]; weight = 3.0), tick([[outer]])]
     @test first(U.function_lines(slow)) == "functions (mean threads inside): inner (a.jl) 0.8, outer (a.jl) 0.2"
-    slow_outer = [fill(tick([[inner, outer]]), 20); tick([[outer]]; weight = 80)]
+    slow_outer = [fill(tick([[inner, outer]]; idle = 1), 20); tick([[outer]]; weight = 80, idle = 1)]
     @test first(U.function_lines(slow_outer)) == "functions (mean threads inside): outer (a.jl) 1.0, inner (a.jl) 0.2"
     @test Set(U.serial_lines(slow_outer, 2)) ==
           Set(["serial step: outer (a.jl) held 80% of the run with 1.0 of 2 threads busy",
@@ -224,19 +224,20 @@ end
 
 @testset "serial steps count only the samples with at least half of threads idle" begin
     work = U.Stack([U.FunctionKey("mixed", "mixed.jl")])
-    ticks = [fill(tick([work, U.Stack()]), 6); fill(tick([work]), 4)]
-    weighted = [fill(tick([work, U.Stack()]), 6); fill(tick([work]; weight = 1.5), 4)]
+    ticks = [fill(tick([work, U.Stack()]), 6); fill(tick([work]; idle = 1), 4)]
+    weighted = [fill(tick([work, U.Stack()]), 6); fill(tick([work]; weight = 1.5, idle = 1), 4)]
     @test only(U.serial_lines(weighted, 2)) == "serial step: mixed (mixed.jl) held 50% of the run with 1.0 of 2 threads busy"
     @test only(U.serial_lines(view(ticks, :), 2)) == "serial step: mixed (mixed.jl) held 40% of the run with 1.0 of 2 threads busy"
+    @test isempty(U.serial_lines([tick([work, work]), tick([work]; weight = 3)], 2))
 end
 
 @testset "two steps that overlap are both reported" begin
     key(name::AbstractString)::U.FunctionKey = U.FunctionKey(name, "a.jl")
     # Regression: one step erased the moments that it shared with another. Each step here runs the same helper.
     left, right = [key("helper"), key("left")], [key("helper"), key("right")]
-    ticks = [fill(tick([left]), 4); fill(tick([left, right]), 6); fill(tick([right]), 4)]
+    ticks = [fill(tick([left]; idle = 7), 4); fill(tick([left, right]; idle = 6), 6); fill(tick([right]; idle = 7), 4)]
     @test Set(U.serial_lines(ticks, 8)) == Set("serial step: $name (a.jl) held 71% of the run with 1.6 of 8 threads busy" for name in ("left", "right"))
-    together = fill(tick([left, right]), 10)
+    together = fill(tick([left, right]; idle = 6), 10)
     @test Set(U.serial_lines(together, 8)) == Set("serial step: $name (a.jl) held 100% of the run with 2.0 of 8 threads busy" for name in ("left", "right"))
 end
 

@@ -146,7 +146,8 @@ function serial_lines(ticks::AbstractVector{ThreadTick}, threads::Integer)::Vect
     (threads < 2 || isempty(ticks)) && return String[]
     weights, active = [tick.weight for tick in ticks], map(busy_samples, ticks)
     duration = sum(weights)
-    stacks = [(; moment, sample.stack) for (moment, samples) in enumerate(active) if length(samples) <= threads ÷ 2 for sample in samples]
+    stacks = [(; moment, sample.stack) for (moment, samples) in enumerate(active)
+              if length(ticks[moment].samples) == threads && length(samples) <= threads ÷ 2 for sample in samples]
     stack_weights = [weights[occurrence.moment] for occurrence in stacks]
     sets, calls = incidence(enumerate(occurrence.stack for occurrence in stacks), stack_weights)
     held(moments::BitSet)::Float64 = weight_of(moments, weights)
