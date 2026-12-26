@@ -689,7 +689,10 @@ def test_sync_tree_keeps_resolved_manifests_but_no_old_manifest_in_the_way(tmp_p
 
 @pytest.mark.parametrize("changed", ["warmd.toml", "lib/Toy/Project.toml", "lib/Toy/test/JuliaProject.toml"])
 def test_sync_tree_drops_resolved_manifests_when_a_file_they_were_resolved_for_changes(tmp_path: Path, changed: str) -> None:
-    """Regression: a package gained a dependency, and the daemon kept the manifest that lacked it, so the package failed to load."""
+    """Invalidate the generated manifest when its inputs change.
+
+    A manifest missing a new dependency can prevent the package from loading.
+    """
     root, tree = tmp_path / "job", tmp_path / "tree"
     listed = ["warmd.toml", "lib/Toy/Project.toml", "lib/Toy/test/JuliaProject.toml", "lib/Toy/src/Toy.jl", "docs/Manifest.toml"]
     for name in listed:

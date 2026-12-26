@@ -398,9 +398,11 @@ def julia_channel_changed(root: Path, tree: Path) -> bool:
 
 
 def sync_tree(tree: Path, files: str, root: Path) -> None:
-    """Make the daemon's tree hold exactly `files` from the job directory `root`, and keep the Julia manifests its start resolved: a
-    repository that tracks no manifest loads every package its start did not load through them. Remove these manifests when a file they were
-    resolved for changes: Julia then resolves them again, where it would load an outdated one with only a warning."""
+    """Copy `files` from job directory `root` to the daemon's tree.
+
+    Keep generated Julia manifests so later requests can load dependencies.
+    Drop generated manifests after a project-file change or a Julia channel change.
+    """
     listed = set(files.splitlines())
     existing = list(tree.rglob("*"))
     outdated = CONFIG_FILE in listed and julia_channel_changed(root, tree)
