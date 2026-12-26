@@ -46,6 +46,9 @@ end
     @test state(frame(:multiq_deletemin, "./partr.jl"), spin..., own).state === :idle
     @test state(frame(:ijl_safepoint_wait_gc, "safepoint.c"; from_c = true), spin..., own).state === :collector
     @test state(frame(:lock, "lock.jl"), own).state === :work  # a free lock is taken at once
+    @test state(frame(:slowlock, "/depot/packages/Other/ab1/src/lock.jl"), own).state === :work
+    @test state(frame(:slowlock, "lock.jl"; from_c = true), own).state === :work
+    @test state(frame(:slowlock, "/depot/packages/Other/ab1/src/slow.jl"), spin..., own).place == "compile (src/solve.jl)"
     thread = first(Threads.threadpooltids(:default))
     lookup = Dict(UInt(11) => [spin; own])
     ticks = U.thread_ticks(UInt[11, thread, 1, 1, 1, 0, 0], lookup, view(OWN, :))

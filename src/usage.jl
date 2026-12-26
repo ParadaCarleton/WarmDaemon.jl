@@ -99,6 +99,21 @@ const STOPPED = (:jl_safepoint_wait_gc, :ijl_safepoint_wait_gc)
 """The function in which a thread waits for a `ReentrantLock`. It spins there, in a generated function until it has the lock."""
 const LOCK_WAIT = :slowlock
 
+"""Whether Julia's Base lock implementation owns this frame."""
+function base_lock_frame(frame::StackFrame)::Bool
+    frame.from_c && return false
+    file = string(frame.file)
+    basename(file) == "lock.jl" || return false
+    info = frame.linfo
+    info isa Core.CodeInstance && (info = info.def)
+    info isa Core.MethodInstance && (info = info.def)
+    info isa Method && return info.module === Base
+    return file in ("lock.jl", "./lock.jl", string(which(lock, (ReentrantLock,)).file))
+end
+
+"""Whether this frame is the slow path of Base's `ReentrantLock`."""
+is_lock_wait(frame::StackFrame)::Bool = frame.func === LOCK_WAIT && base_lock_frame(frame)
+
 """`number` with one decimal."""
 tenths(number::Real)::String = string(round(float(number); digits = 1))
 
@@ -173,7 +188,7 @@ in_cuda(frame::StackFrame)::Bool = !frame.from_c && occursin(r"[/\\]CUDA(Core|)[
 
 """The function that asked for the lock on the stack `frames`, innermost first, with its file."""
 function lock_caller(frames::Frames, own::Sources)::String where {Frames}
-    outside = Iterators.drop(Iterators.dropwhile(frame -> frame.func !== LOCK_WAIT, frames), 1)
+    outside = Iterators.drop(Iterators.dropwhile(!is_lock_wait, frames), 1)
     for frame in outside
         (frame.func in (:lock, Symbol("macro expansion")) || basename(string(frame.file)) == "lock.jl") && continue
         return "$(function_name(frame.func)) ($(something(own_file(frame, own), basename(string(frame.file)))))"
@@ -194,7 +209,7 @@ function thread_state(frames::Frames, asleep::Bool, own::Sources)::@NamedTuple{s
         isnothing(owner) || break
         frame.func in STOPPED && return (; state = :collector, place = nothing)
         idle |= frame.func in SCHEDULER
-        locked |= frame.func === LOCK_WAIT
+        locked |= is_lock_wait(frame)
         cuda |= in_cuda(frame)
     end
     idle && return (; state = :idle, place = nothing)
