@@ -237,38 +237,69 @@ end
 """Symbols whose items run alone: they read process-wide allocation or time counters, or change process-wide state."""
 const ALONE_SYMBOLS = Set(Symbol.(["@allocated", "@allocations", "@elapsed", "@timed", "@time", "@timev", "set_num_threads", "redirect_stdout", "redirect_stderr", "ENV", "withenv", "Profile", "@profile"]))
 
-"""Whether `node` is `haskey(ENV, "KEY")` or `get(ENV, "KEY", default)`, with or without `Base.` before it."""
+"""Recognize plain or Base-qualified lookups of a literal environment key."""
 function environment_lookup(node::Expr)::Bool
     node.head === :call && length(node.args) in (3, 4) && node.args[2] === :ENV && node.args[3] isa String || return false
     name = length(node.args) == 3 ? :haskey : :get
-    return first(node.args) in (name, Expr(:., :Base, QuoteNode(name)))
+    callee = first(node.args)
+    return callee === name || (Meta.isexpr(callee, :., 2) && first(callee.args) === :Base && last(callee.args) === QuoteNode(name))
+end
+
+"""Check whether a binding declaration contains an environment lookup name."""
+function names_environment_lookup(node::Any)::Bool
+    node isa Symbol && return node in (:Base, :get, :haskey, :getindex)
+    node isa QuoteNode && return names_environment_lookup(node.value)
+    node isa Expr && !isempty(node.args) || return false
+    node.head in (:(=), :kw, :(::)) && return names_environment_lookup(first(node.args))
+    return any(names_environment_lookup, node.args)
+end
+
+"""Check for visible bindings or methods that can change the meaning of an environment read."""
+function may_shadow_environment_read(node::Any)::Bool
+    node isa Expr && !isempty(node.args) || return false
+    if node.head in (:using, :import, :local, :global, :const, :abstract, :primitive)
+        names_environment_lookup(node) && return true
+    elseif node.head in (:(=), :function, :(->))
+        names_environment_lookup(first(node.args)) && return true
+    elseif node.head === :module
+        names_environment_lookup(setup_name(node)) && return true
+    elseif node.head === :struct
+        any(names_environment_lookup, @view node.args[1:(end - 1)]) && return true
+    elseif node.head === :try && length(node.args) >= 2
+        names_environment_lookup(node.args[2]) && return true
+    end
+    return any(may_shadow_environment_read, node.args)
 end
 
 """Find a serial-only symbol. Ignore the environment operand of a recognized read when allowed."""
-function uses_alone_symbol(node::Any, allow_reads::Bool)::Bool
+function uses_alone_symbol(node::Any, allow_reads::Bool, saw_read::Ref{Bool})::Bool
     node isa Symbol && return node in ALONE_SYMBOLS
-    node isa QuoteNode && return uses_alone_symbol(node.value, false)
+    node isa QuoteNode && return uses_alone_symbol(node.value, false, saw_read)
     node isa Expr && !isempty(node.args) || return false
     allow_reads &= node.head ∉ (:macrocall, :quote, :inert)
     first_child = firstindex(node.args)
     if allow_reads
         if Meta.isexpr(node, :ref, 2) && first(node.args) === :ENV && last(node.args) isa String
+            saw_read[] = true
             first_child += 1
         elseif environment_lookup(node)
+            saw_read[] = true
             first_child += 2
         elseif endswith(String(node.head), "=")
-            uses_alone_symbol(first(node.args), false) && return true
+            uses_alone_symbol(first(node.args), false, saw_read) && return true
             first_child += 1
         end
     end
-    return any(child -> uses_alone_symbol(child, allow_reads), @view node.args[first_child:end])
+    return any(child -> uses_alone_symbol(child, allow_reads, saw_read), @view node.args[first_child:end])
 end
 
 """Check for a serial-only tag or operation in the item and its setups."""
 function runs_alone(item::Item, setups::AbstractDict{Symbol, <:Expr})::Bool
     :alone in item.tags && return true
-    return uses_alone_symbol(item.body, true) ||
-        any(name -> uses_alone_symbol(get(setups, name, nothing), true), item.setups)
+    code = Iterators.flatten(((item.body,), (get(setups, name, nothing) for name in item.setups)))
+    saw_read = Ref(false)
+    any(node -> uses_alone_symbol(node, true, saw_read), code) && return true
+    return saw_read[] && any(may_shadow_environment_read, code)
 end
 
 """An item with its fresh testset, its body (`nothing` when the item skips or its build failed) and whether it skips."""
