@@ -12,10 +12,15 @@ function in_tree(id::Base.PkgId, tree::AbstractString)::Bool
     return !isnothing(folder) && startswith(realpath(folder), joinpath(realpath(tree), ""))
 end
 
-"""Take the extensions that wait or failed, and whose parent lies below `tree`, from Julia into `HELD_EXTENSIONS`."""
+"""
+Hold waiting extensions and failed extensions with no loaded module.
+Keep registered failures in Julia's list for warmd's initializer check.
+"""
 function hold_extensions!(tree::AbstractString)::Nothing
     @lock Base.require_lock for waiting in [collect(values(Base.EXT_DORMITORY)); [Base.EXT_DORMITORY_FAILED]]
-        union!(HELD_EXTENSIONS, filter(extension -> in_tree(extension.parentid, tree), waiting))
+        union!(HELD_EXTENSIONS, filter(waiting) do extension
+            !Base.root_module_exists(extension.id) && in_tree(extension.parentid, tree)
+        end)
         filter!(!in(HELD_EXTENSIONS), waiting)
     end
     return nothing

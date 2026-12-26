@@ -16,6 +16,26 @@ function replace_file(path::String, text::String)::Nothing
     return nothing
 end
 
+@testset "a held extension does not hide a registered initializer failure" begin
+    tree = mktempdir()
+    _, parent = load_gate_package(tree, "GateInitParent")
+    _, extension = load_gate_package(tree, "GateInitExtension")
+    extension_id, parent_id = Base.PkgId(extension), Base.PkgId(parent)
+    failed = Base.ExtensionId(extension_id, parent_id, 1, 0)
+    @lock Base.require_lock try
+        Base.EXT_PRIMED[extension_id] = [parent_id]
+        push!(Base.EXT_DORMITORY_FAILED, failed)
+        W.hold_extensions!(tree)
+        @test failed in Base.EXT_DORMITORY_FAILED
+        @test failed ∉ W.HELD_EXTENSIONS
+    finally
+        delete!(Base.EXT_PRIMED, extension_id)
+        filter!(!=(failed), Base.EXT_DORMITORY_FAILED)
+        filter!(!=(failed), W.HELD_EXTENSIONS)
+        filter!(!=(tree), LOAD_PATH)
+    end
+end
+
 @testset "a file stamp changes when a sync replaces the file" begin
     path = joinpath(mktempdir(), "file.jl")
     write(path, "answer() = 1\n")
