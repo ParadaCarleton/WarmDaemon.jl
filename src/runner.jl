@@ -387,14 +387,18 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
     stopping = Threads.Atomic{Bool}(false)
     left, ended = Threads.Atomic{Int}(length(shared)), Ref(shared_end_counters())
     lane_timings = ItemTiming[]
-    """Run an item. Stop every worker from taking another when it throws."""
+    """
+    Run an item in a task of its own. Stop every worker from taking another when it throws.
+    An `@async` pins the task that calls it to its thread for good. A pinned worker leaves other threads idle.
+    """
     function run_claimed!(each::Prepared)::ItemTiming
-        try
-            return run_recorded!(progress, each)
+        item_task = Threads.@spawn try
+            run_recorded!(progress, each)
         catch
             stopping[] = true
             rethrow()
         end
+        return fetch(item_task)::ItemTiming
     end
     """Run the GPU lane in order."""
     function run_lane()::Nothing
