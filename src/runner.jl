@@ -347,7 +347,7 @@ end
 """Keep the suite's testsets, the outcome of each item, progress counts, and measured seconds. Protect updates with `lock`."""
 struct Progress
     results::DefaultTestSet
-    outcomes::Vector{Skips.Outcome}
+    outcomes::Union{Nothing, Vector{Skips.Outcome}}
     finished::Base.RefValue{Int}
     total::Int
     seconds::Base.RefValue{Float64}
@@ -366,7 +366,9 @@ function run_recorded!(progress::Progress, prepared::Prepared)::ItemTiming
         if !isnothing(prepared.body)
             TestOrder.record!(prepared.item.name, seconds)
             progress.seconds[] += seconds
-            push!(progress.outcomes, (; prepared.item.name, prepared.body, seconds, passed = all_passed(testset)))
+            if !isnothing(progress.outcomes)
+                push!(progress.outcomes, (; prepared.item.name, prepared.body, seconds, passed = all_passed(testset)))
+            end
         end
         Test.record(progress.results, testset)
         progress.finished[] += 1
@@ -467,11 +469,12 @@ Mark a measured run cold when compile time exceeds both `COLD_COMPILE_SECONDS` a
 """
 function run_suite(files::AbstractVector{<:AbstractString}; setup_files::AbstractVector{<:AbstractString},
                    gpu_packages::AbstractVector{<:AbstractString}, selection::ItemSelection, chosen::Union{Nothing, Skips.Selection},
-                   start_profile::StartProfile)::NamedTuple where {StartProfile}
+                   start_profile::StartProfile, collect_outcomes::Bool = false)::NamedTuple where {StartProfile}
     # Measure from discovery on: the serial build counts against the CPU-use gate.
     Base.cumulative_compile_timing(true)
     compile_start, wall_start, cpu_start = Base.cumulative_compile_time_ns()[1], time(), process_cpu_seconds()
     found, _ = discover(files)
+    outcomes = collect_outcomes ? Skips.Outcome[] : nothing
     isempty(found) && selection !== GpuItems && error("no @testitem in $(join(files, ", "))")
     _, setups = discover(union(setup_files, files))
     gpu_names = Set(Symbol.(gpu_packages))
@@ -481,14 +484,14 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     if isempty(items)
         selection === GpuItems || error("every @testitem in $(join(files, ", ")) loads a GPU package, and this run leaves GPU items out")
         println("WARMD-SUITE FAILED: no @testitem in $(join(files, ", ")) loads a GPU package")
-        return (; passed = false, cpu_use = nothing, warm = false, outcomes = Skips.Outcome[])
+        return (; passed = false, cpu_use = nothing, warm = false, outcomes)
     end
     if !isnothing(chosen)
         total = length(items)
         skipped = skippable_items(chosen)
         items = filter(item -> item.name ∉ skipped, items)
         println("WARMD-SKIPS $(total - length(items)) of $total items skipped: no change since the box's map reaches them; `warmd test --all` runs them")
-        isempty(items) && return (; passed = true, cpu_use = nothing, warm = false, outcomes = Skips.Outcome[])
+        isempty(items) && return (; passed = true, cpu_use = nothing, warm = false, outcomes)
     end
     TestOrder.longest_first!(items, item -> item.name)
     prepared = [prepare(item, setups) for item in items]
@@ -502,7 +505,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     isolated = Set{String}(each.item.name for each in prepared if runs_alone(each.item, setups))
     kind(gpu::Bool, alone::Bool)::Vector{Prepared} =
         filter(each -> on_gpu(each.item) == gpu && (each.item.name in isolated) == alone, prepared)
-    progress = Progress(DefaultTestSet(SETTINGS[].package_name), Skips.Outcome[], Ref(0), length(items), Ref(0.0), ReentrantLock())
+    progress = Progress(DefaultTestSet(SETTINGS[].package_name), outcomes, Ref(0), length(items), Ref(0.0), ReentrantLock())
     world = Base.get_world_counter()
     shared = kind(false, false)
     alone = [kind(false, true); kind(true, true)]
@@ -679,7 +682,8 @@ function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::M
     end
     """Run the selected items with the configured profile hook."""
     run_once(selection::ItemSelection)::NamedTuple =
-        run_suite(files; setup_files, SETTINGS[].gpu_packages, selection, chosen, start_profile = profile(selection))
+        run_suite(files; setup_files, SETTINGS[].gpu_packages, selection, chosen, start_profile = profile(selection),
+                  collect_outcomes = !isnothing(request.map_folder))
     request.gpu_only && return run_once(GpuItems).passed ? 0 : 1
     if !isnothing(request.map_folder)
         finished = run_once(AllItems)

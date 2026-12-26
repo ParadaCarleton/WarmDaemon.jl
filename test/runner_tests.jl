@@ -856,3 +856,8 @@ end
     chosen = W.Skips.Selection(["edited" => "changed source"], Set(["untouched", "edited"]))
     @test W.skippable_items(chosen) == Set(["untouched"])
 end
+
+@testset "ordinary suites do not collect map outcomes" begin
+    outcome, _ = run_items("@testitem \"no map outcomes\" begin\n    @test true\nend\n")
+    @test outcome.passed && isnothing(outcome.outcomes)
+end
