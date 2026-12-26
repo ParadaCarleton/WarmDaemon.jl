@@ -387,12 +387,15 @@ end
     loaded = Base.PkgId(W.TOML)
     unloaded = Base.PkgId(Base.UUID(rand(UInt128)), "Absent")
     manifest = tempname()
-    entry(id::Base.PkgId, line::String)::String = "[[deps.$(id.name)]]\n$line\nuuid = \"$(id.uuid)\"\n"
-    write_manifest(pairs::Pair{Base.PkgId, String}...)::Int = write(manifest, "manifest_format = \"2.0\"\n" * join((entry(id, line) for (id, line) in pairs)))
+    """Format a manifest entry for `id` with the given source line."""
+    entry(id::Base.PkgId, line::AbstractString)::String = "[[deps.$(id.name)]]\n$line\nuuid = \"$(id.uuid)\"\n"
+    """Write the manifest with the supplied package sources."""
+    write_manifest(pairs::Pair{Base.PkgId, <:AbstractString}...)::Int =
+        write(manifest, "manifest_format = \"2.0\"\n" * join((entry(id, line) for (id, line) in pairs)))
     write_manifest(loaded => "git-tree-sha1 = \"a\"", unloaded => "path = \"one\"")
     installed = W.package_sources(manifest)
     @test W.dependency_problem(installed, manifest) === nothing
-    write_manifest(loaded => "git-tree-sha1 = \"a\"", unloaded => "path = \"two\"")
+    write_manifest(loaded => "git-tree-sha1 = \"a\"", unloaded => SubString("path = \"two\""))
     @test W.dependency_problem(installed, manifest) === nothing
     write_manifest(loaded => "git-tree-sha1 = \"b\"")
     @test W.dependency_problem(installed, manifest) == "loaded dependencies changed: TOML"
@@ -404,6 +407,8 @@ end
     @test W.dependency_problem(installed, manifest) === nothing
     W.keep_loaded_sources!(installed, W.package_sources(manifest))
     @test installed == Dict(loaded => "a")
+    W.keep_loaded_sources!(installed, Dict(unloaded => SubString("dev")))
+    @test installed == Dict(loaded => "a", unloaded => "dev")
     write_manifest(loaded => "git-tree-sha1 = \"a\"")
     @test W.dependency_problem(installed, manifest) === nothing
     write_manifest(loaded => "git-tree-sha1 = \"b\"")

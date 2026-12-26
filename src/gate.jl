@@ -189,7 +189,8 @@ function record_environment!(tree::AbstractString)::Nothing
 end
 
 """Replace the entries of `installed` by `current`, but keep those of loaded packages that `current` lacks."""
-function keep_loaded_sources!(installed::AbstractDict{Base.PkgId, String}, current::AbstractDict{Base.PkgId, String})::Nothing
+function keep_loaded_sources!(installed::AbstractDict{Base.PkgId, <:AbstractString},
+                              current::AbstractDict{Base.PkgId, <:AbstractString})::Nothing
     filter!(((id, _),) -> Base.root_module_exists(id), installed)
     merge!(installed, current)
     return nothing
