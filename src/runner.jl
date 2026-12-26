@@ -439,7 +439,7 @@ end
 """A suite's `start_profile` that profiles nothing."""
 no_profile()::Returns = Returns(())
 
-"""Whether this run is a HyperQueue job that reserved no GPU. Its items leave the devices alone, whatever packages they load."""
+"""Whether the job reserved CPUs without a GPU through HyperQueue."""
 job_without_gpu()::Bool = haskey(ENV, "HQ_JOB_ID") && !haskey(ENV, "HQ_RESOURCE_REQUEST_gpus")
 
 """Select all test items, only CPU items, or only GPU items."""
@@ -448,8 +448,7 @@ job_without_gpu()::Bool = haskey(ENV, "HQ_JOB_ID") && !haskey(ENV, "HQ_RESOURCE_
 """
 Build all items in `files` before they run to hold the world age steady during concurrent execution.
 Run shared CPU items in order of longest previous duration first.
-Run shared GPU items in a serial lane on one thread.
-In a job without a GPU, treat each item as a CPU item, except when `selection` asks for the GPU items.
+Run shared GPU items in a serial lane on one thread when `gpu_lane` is true.
 Run alone items in series after the shared items, with CPU items first.
 Use `selection` to run all items, CPU items, or GPU items.
 Fail when all selected items skip and report their skip reasons.
@@ -462,18 +461,17 @@ Run the `:alone` items after profiling stops.
 Mark a measured run cold when compile time exceeds both `COLD_COMPILE_SECONDS` and `COLD_COMPILE_SHARE` of measured item time.
 """
 function run_suite(files::AbstractVector{<:AbstractString}; setup_files::AbstractVector{<:AbstractString},
-                   gpu_packages::AbstractVector{<:AbstractString}, selection::ItemSelection, start_profile::StartProfile)::NamedTuple where {StartProfile}
+                   gpu_packages::AbstractVector{<:AbstractString}, selection::ItemSelection, start_profile::StartProfile,
+                   gpu_lane::Bool = true)::NamedTuple where {StartProfile}
     # Measure from discovery on: the serial build counts against the CPU-use gate.
     Base.cumulative_compile_timing(true)
     compile_start, wall_start, cpu_start = Base.cumulative_compile_time_ns()[1], time(), process_cpu_seconds()
     found, _ = discover(files)
     isempty(found) && selection !== GpuItems && error("no @testitem in $(join(files, ", "))")
     _, setups = discover(union(setup_files, files))
-    gpu_names = Set(Symbol.(gpu_packages))
-    gpu_required = IdDict(item => needs_gpu(item, setups, gpu_names) for item in found)
-    no_device = selection !== GpuItems && job_without_gpu()
-    on_gpu(item::Item)::Bool = !no_device && gpu_required[item]
-    items = selection === AllItems ? found : filter(item -> on_gpu(item) == (selection === GpuItems), found)
+    gpu_names = gpu_lane || selection !== AllItems ? Set(Symbol.(gpu_packages)) : Set{Symbol}()
+    gpu_required = Set(item.name for item in found if needs_gpu(item, setups, gpu_names))
+    items = selection === AllItems ? found : filter(item -> (item.name in gpu_required) == (selection === GpuItems), found)
     if isempty(items)
         selection === GpuItems || error("every @testitem in $(join(files, ", ")) loads a GPU package, and this run leaves GPU items out")
         println("WARMD-SUITE FAILED: no @testitem in $(join(files, ", ")) loads a GPU package")
@@ -489,6 +487,9 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     end
     foreach(reason -> println("WARMD-SKIP $(count(==(reason), reasons)) of $(length(items)) items: $reason"), unique(reasons))
     isolated = Set{String}(each.item.name for each in prepared if runs_alone(each.item, setups))
+    """Use the GPU lane only for scheduling. Item selection has already finished."""
+    on_gpu(item::Item)::Bool = gpu_lane && item.name in gpu_required
+    """Find the items for one lane with the requested isolation."""
     kind(gpu::Bool, alone::Bool)::Vector{Prepared} =
         filter(each -> on_gpu(each.item) == gpu && (each.item.name in isolated) == alone, prepared)
     progress = Progress(DefaultTestSet(SETTINGS[].package_name), Ref(0), length(items), Ref(0.0), ReentrantLock())
@@ -570,6 +571,7 @@ Return a failed exit code when either run fails.
 """
 function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::Module)::Int
     gpu_only = GPU_ONLY in args
+    gpu_lane = gpu_only || !job_without_gpu()
     names = gpu_only ? filter(!=(GPU_ONLY), args) : args
     (; test_files, setup_files) = suite_files(suite)
     files = isempty(names) ? test_files : joinpath.(SETTINGS[].tree, names)
@@ -582,9 +584,11 @@ function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::M
     else
         Returns(no_profile)
     end
-    """Run the selected items with the configured profile hook."""
-    run_once(selection::ItemSelection)::NamedTuple =
-        run_suite(files; setup_files, SETTINGS[].gpu_packages, selection, start_profile = profile(selection))
+    """Run the selected items. Measure all items again when they share the CPU lane."""
+    function run_once(selection::ItemSelection)::NamedTuple
+        selected = gpu_lane ? selection : AllItems
+        return run_suite(files; setup_files, SETTINGS[].gpu_packages, selection = selected, start_profile = profile(selection), gpu_lane)
+    end
     gpu_only && return run_once(GpuItems).passed ? 0 : 1
     return run_with_cpu_floor(run_once, isempty(names) ? suite.cpu_use_floor : nothing)
 end

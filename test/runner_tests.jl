@@ -415,7 +415,9 @@ end
     function run_as_job(selection::W.ItemSelection, job::Union{Nothing, String}, gpus::Union{Nothing, String})::Tuple{NamedTuple, String, Bool}
         foreach(mark -> rm(mark; force = true), [marks; marks .* "_met"])
         outcome, printed = withenv("HQ_JOB_ID" => job, "HQ_RESOURCE_REQUEST_gpus" => gpus) do
-            captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages = ["LinearAlgebra"], selection, start_profile = W.no_profile))
+            captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages = ["LinearAlgebra"],
+                                       selection = selection === W.CpuItems ? W.AllItems : selection,
+                                       start_profile = W.no_profile, gpu_lane = selection === W.GpuItems || !W.job_without_gpu()))
         end
         return outcome, printed, all(isfile, marks .* "_met")
     end
@@ -703,7 +705,7 @@ end
     previous_load_path = copy(LOAD_PATH)
     try
         write(items, passing)
-        @test W.run_tree(tree)
+        @test withenv(() -> W.run_tree(tree), "HQ_JOB_ID" => "1", "HQ_RESOURCE_REQUEST_gpus" => nothing)
         @test Base.invokelatest(() -> Main.StandaloneStartup.ITEMS_RUN[]) == 1
         script_run = W.ScriptRun(Module(:StandaloneRunner))
         @test Base.ScopedValues.with(() -> W.run_tree(tree), W.SCRIPT_RUN => script_run)
