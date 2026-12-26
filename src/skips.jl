@@ -119,8 +119,15 @@ function select(store::Store)::Union{Nothing, Selection}
     map = installed_map(store, path)
     environment = map_environment(store, map.sources, map.project)
     chomp(git(store, "show", "-s", "--format=%s", map.commit)) == environment || return nothing
-    chosen = withenv(() -> Fallout.select_testsets(store.tree, map, map.commit, ""), git_variables(store)...)
     covered = Set{String}(name for (name, entry) in map.testsets if entry.status == "ok")
+    test_changes = split(git(store, "--literal-pathspecs", "diff", "--cached", "--name-only", "--no-renames", "-z",
+                             map.commit, "--", map.layout.tests), '\0'; keepempty = false)
+    fixture = findfirst(file -> !endswith(file, ".jl"), test_changes)
+    if !isnothing(fixture)
+        reason = "a fixture in the tests directory changed: $(test_changes[fixture])"
+        return Selection([name => reason for name in sort!(collect(covered))], covered)
+    end
+    chosen = withenv(() -> Fallout.select_testsets(store.tree, map, map.commit, ""), git_variables(store)...)
     return Selection(chosen.reasons, covered)
 end
 

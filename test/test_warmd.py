@@ -3100,6 +3100,33 @@ end
         assert not (repo / "map/map.toml").exists()
 
 
+@JULIA_TESTS
+def test_a_live_suite_runs_after_a_change_to_a_fixture_found_by_readdir(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    fixture = "Toy/test/fixtures/input.txt"
+    tests = '''
+@testitem "discovers fixtures" begin
+    files = readdir(joinpath(@__DIR__, "fixtures"); join = true)
+    @test all(file -> read(file, String) == "good", files)
+end
+'''
+    files = {name: text for name, text in LIVE_FILES.items() if name.endswith("Project.toml")}
+    files |= {"Toy/src/Toy.jl": "module Toy\nend\n", "Toy/test/fixture_tests.jl": tests, fixture: "good",
+              "build.jl": "println(Base.GIT_VERSION_INFO.commit_short)\n"}
+    with own_daemon(repo, files, LIVE_CONFIG + 'skip_sources = ["src"]\n') as state:
+        build = live_client((state, repo), "run", "build.jl")
+        assert build.returncode == 0, build.stdout + build.stderr
+        installed = state / "toy/skips" / build.stdout.split()[0]
+        mapped = live_client((state, repo), "test", "--write-map", str(installed))
+        assert mapped.returncode == 0, mapped.stdout + mapped.stderr
+        unchanged = live_client((state, repo), "test")
+        assert unchanged.returncode == 0 and "1 of 1 items skipped" in unchanged.stdout
+        (repo / fixture).write_text("bad")
+        edited = live_client((state, repo), "test")
+        assert edited.returncode == 1, edited.stdout + edited.stderr
+        assert f"a fixture in the tests directory changed: {fixture}" in edited.stdout
+
+
 DEP_UUID = "0c9d6a1e-8b2f-4f57-9f6e-5a4b3c2d1e0f"
 
 
