@@ -174,16 +174,18 @@ end
 @testset "a call chain reads outermost first, although stacks start at different heights" begin
     key(name::AbstractString)::U.FunctionKey = U.FunctionKey(name, "a.jl")
     stacks = [[key("search"), key("searches")], [key("searches"), key("program")], [key("search"), key("program")]]
-    sets, calls = U.incidence([(1, stack) for stack in stacks])
-    @test U.label(only(U.grouped(sets, calls))) == "program > searches > search (a.jl)"
+    weights = [1]
+    sets, calls = U.incidence([(1, stack) for stack in stacks], weights)
+    @test U.label(only(U.grouped(sets, calls, weights))) == "program > searches > search (a.jl)"
 end
 
 @testset "a grouped chain reports the innermost function's samples" begin
     outer = U.FunctionKey("outer", "step.jl")
     inner = U.FunctionKey("inner", "step.jl")
     stacks = [fill([inner, outer], 19); [[outer]]]
-    sets, calls = U.incidence(enumerate(stacks))
-    group = only(U.grouped(sets, calls))
+    weights = ones(Int, length(stacks))
+    sets, calls = U.incidence(enumerate(stacks), weights)
+    group = only(U.grouped(sets, calls, weights))
     @test group.functions == [outer, inner]
     @test group.samples == BitSet(1:19)
 end
@@ -191,8 +193,9 @@ end
 @testset "functions in different files with the same basename stay separate" begin
     source = U.own_functions((frame(:solve, "$TREE/src/solve.jl"),), OWN)
     helper = U.own_functions((frame(:solve, "$TREE/test/solve.jl"),), OWN)
-    sets, calls = U.incidence(enumerate([source, helper]))
-    @test Set(U.label.(U.grouped(sets, calls))) == Set(["solve (src/solve.jl)", "solve (test/solve.jl)"])
+    weights = [1, 1]
+    sets, calls = U.incidence(enumerate([source, helper]), weights)
+    @test Set(U.label.(U.grouped(sets, calls, weights))) == Set(["solve (src/solve.jl)", "solve (test/solve.jl)"])
 end
 
 @testset "an anonymous function counts as the named function outside it" begin
@@ -212,6 +215,11 @@ end
     @test isempty(U.function_lines([tick(U.Stack[]; idle = 1)]))
     slow = [tick([[inner]]; weight = 3.0), tick([[outer]])]
     @test first(U.function_lines(slow)) == "functions (mean threads inside): inner (a.jl) 0.8, outer (a.jl) 0.2"
+    slow_outer = [fill(tick([[inner, outer]]), 20); tick([[outer]]; weight = 80)]
+    @test first(U.function_lines(slow_outer)) == "functions (mean threads inside): outer (a.jl) 1.0, inner (a.jl) 0.2"
+    @test Set(U.serial_lines(slow_outer, 2)) ==
+          Set(["serial step: outer (a.jl) held 80% of the run with 1.0 of 2 threads busy",
+               "serial step: inner (a.jl) held 20% of the run with 1.0 of 2 threads busy"])
 end
 
 @testset "serial steps count only the samples with at least half of threads idle" begin

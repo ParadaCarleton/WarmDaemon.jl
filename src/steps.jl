@@ -58,18 +58,20 @@ function own_functions(frames::Frames, own::Sources)::Stack where {Frames}
     return all(key -> key.name == "top-level", named) ? found : named
 end
 
-"""Counts of the stacks on which the first function was outside the second."""
-const Calls = Dict{Tuple{FunctionKey, FunctionKey}, Int}
+"""Weights of the stacks on which the first function was outside the second."""
+const Calls{Weight} = Dict{Tuple{FunctionKey, FunctionKey}, Weight}
 
 """The samples in which each function was on a stack, and which function was outside which. `samples` pairs a sample's number with a stack."""
-function incidence(samples::Samples)::Tuple{Dict{FunctionKey, BitSet}, Calls} where {Samples}
-    sets, calls = Dict{FunctionKey, BitSet}(), Calls()
+function incidence(samples::Samples, weights::AbstractVector{Weight})::Tuple{Dict{FunctionKey, BitSet}, Calls{Weight}} where {Samples, Weight <: Real}
+    sets, calls = Dict{FunctionKey, BitSet}(), Calls{Weight}()
     for (number, stack) in samples
+        weight = weights[number]
+        iszero(weight) && continue
         for (position, key) in enumerate(stack)
             push!(get!(BitSet, sets, key), number)
             # A stack is innermost first.
             for inner in view(stack, 1:position - 1)
-                calls[(key, inner)] = get(calls, (key, inner), 0) + 1
+                calls[(key, inner)] = get(calls, (key, inner), zero(weight)) + weight
             end
         end
     end
@@ -77,7 +79,9 @@ function incidence(samples::Samples)::Tuple{Dict{FunctionKey, BitSet}, Calls} wh
 end
 
 """The summed weight of the samples numbered `numbers`."""
-weight_of(numbers::BitSet, weights::AbstractVector{Float64})::Float64 = sum(number -> weights[number], numbers; init = 0.0)
+function weight_of(numbers::AbstractSet{<:Integer}, weights::AbstractVector{Weight})::Weight where {Weight <: Real}
+    return sum(number -> weights[number], numbers; init = zero(Weight))
+end
 
 """Functions whose samples are nearly the same, outermost first, and the samples of the innermost one."""
 struct Group
@@ -86,14 +90,16 @@ struct Group
 end
 
 """`sets` as groups, the largest first."""
-function grouped(sets::AbstractDict{FunctionKey, BitSet}, calls::AbstractDict{Tuple{FunctionKey, FunctionKey}, Int})::Vector{Group}
+function grouped(sets::AbstractDict{FunctionKey, BitSet}, calls::AbstractDict{Tuple{FunctionKey, FunctionKey}, <:Real},
+                 weights::AbstractVector{<:Real})::Vector{Group}
     groups = Group[]
-    order = sort!(collect(keys(sets)); by = key -> (-length(sets[key]), key.name, key.file))
+    totals = Dict(key => weight_of(samples, weights) for (key, samples) in sets)
+    order = sort!(collect(keys(sets)); by = key -> (-totals[key], key.name, key.file))
     for key in order
         samples = sets[key]
         found = findfirst(groups) do group
-            common = length(intersect(group.samples, samples))
-            common >= SAME_GROUP * (length(group.samples) + length(samples) - common)
+            common = weight_of(intersect(group.samples, samples), weights)
+            common >= SAME_GROUP * (totals[first(group.functions)] + totals[key] - common)
         end
         isnothing(found) ? push!(groups, Group([key], samples)) : push!(groups[found].functions, key)
     end
@@ -121,7 +127,7 @@ function function_lines(ticks::AbstractVector{ThreadTick})::Vector{String}
     weights, duration = [sample.weight for sample in samples], sum(tick -> tick.weight, ticks)
     mean(weight::Real)::String = tenths(weight / duration)
     inside(group::Group)::Float64 = weight_of(group.samples, weights)
-    groups = sort!(grouped(incidence(enumerate(sample.stack for sample in samples))...); by = inside, rev = true)
+    groups = sort!(grouped(incidence(enumerate(sample.stack for sample in samples), weights)..., weights); by = inside, rev = true)
     own = Dict{FunctionKey, Float64}()
     foreach(sample -> own[first(sample.stack)] = get(own, first(sample.stack), 0.0) + sample.weight, samples)
     order = sort!(collect(keys(own)); by = key -> (-own[key], key.name, key.file))
@@ -141,11 +147,12 @@ function serial_lines(ticks::AbstractVector{ThreadTick}, threads::Integer)::Vect
     weights, active = [tick.weight for tick in ticks], map(busy_samples, ticks)
     duration = sum(weights)
     stacks = [(; moment, sample.stack) for (moment, samples) in enumerate(active) if length(samples) <= threads ÷ 2 for sample in samples]
-    sets, calls = incidence((number, occurrence.stack) for (number, occurrence) in enumerate(stacks))
+    stack_weights = [weights[occurrence.moment] for occurrence in stacks]
+    sets, calls = incidence(enumerate(occurrence.stack for occurrence in stacks), stack_weights)
     held(moments::BitSet)::Float64 = weight_of(moments, weights)
     busy(moments::BitSet)::Float64 = sum(moment -> weights[moment] * length(active[moment]), moments; init = 0.0) / held(moments)
     claimed, steps = BitSet(), Group[]
-    for group in sort!(grouped(sets, calls); by = group -> length(group.samples))
+    for group in sort!(grouped(sets, calls, stack_weights); by = group -> weight_of(group.samples, stack_weights))
         rest = BitSet(stacks[number].moment for number in group.samples if number ∉ claimed)
         held(rest) >= SERIAL_SHARE * duration || continue
         push!(steps, Group(group.functions, rest))
