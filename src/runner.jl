@@ -377,7 +377,8 @@ seconds_before(timing::ItemTiming, cutoff::Real)::Float64 = max(0, min(timing.st
 
 """
 Start one worker per available thread and take shared items in priority order.
-Let `gpu_workers` of them take the items of the GPU lane first, then shared CPU items.
+Give up to `gpu_workers` the GPU items first, then let them take shared CPU items.
+Reserve a worker for shared CPU items when at least two threads are available.
 Stop assigning work after an interrupt or worker failure.
 Return counters and item seconds through the end of the shared CPU items.
 """
@@ -417,7 +418,6 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
         end
         return seconds
     end
-    # At least one thread stays with the shared items, whose CPU use the suite measures.
     lane_count = min(gpu_workers, length(lane), isempty(shared) ? Threads.nthreads() : max(1, Threads.nthreads() - 1))
     lane_workers = [Threads.@spawn((; lane = take_lane(), shared = take_shared())) for _ in 1:lane_count]
     shared_workers = [Threads.@spawn(take_shared()) for _ in 1:min(Threads.nthreads() - lane_count, length(shared))]
@@ -454,7 +454,7 @@ no_profile()::Returns = Returns(())
 """
 Build all items in `files` before they run to hold the world age steady during concurrent execution.
 Run shared CPU items in order of longest previous duration first.
-Run shared GPU items beside them, `gpu_workers` at a time and one thread each.
+Run shared GPU items beside them, up to `gpu_workers` at a time.
 Run alone items in series after the shared items, with CPU items first.
 Use `selection` to run all items, CPU items, or GPU items.
 Fail when all selected items skip and report their skip reasons.
@@ -516,7 +516,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
         TestOrder.save()
     end
     shared_compile_seconds = (window.ended.compile_ns - compile_start) / 1.0e9
-    # The CPU-use gate ends with the last shared item; a lane that runs on keeps `gpu_workers` threads busy while the device works.
+    # The CPU-use window ends with the last shared CPU item.
     cpu_wall, cpu_seconds = window.ended.wall - wall_start, window.ended.cpu - cpu_start
     measured_cpu = cpu_wall > 0 && window.item_seconds > 0 && any(each -> !isnothing(each.body), shared)
     cpu_use = measured_cpu ? cpu_seconds / (cpu_wall * Threads.nthreads()) : nothing

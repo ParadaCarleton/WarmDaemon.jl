@@ -445,6 +445,30 @@ end
     @test code == 0 && Base.invokelatest(() -> Main.Together.most[]) == 2
 end
 
+@testset "GPU concurrency reserves a worker for shared CPU items" begin
+    source = """
+    @testsetup module SharedGpuLane
+    const gpu_started = Threads.Atomic{Bool}(false)
+    const cpu_started = Threads.Atomic{Bool}(false)
+    end
+    @testitem "CPU starts beside the GPU lane" setup = [SharedGpuLane] begin
+        @test timedwait(() -> SharedGpuLane.gpu_started[], 10) === :ok
+        SharedGpuLane.cpu_started[] = true
+    end
+    """ * join("""
+        @testitem "GPU item $index waits for CPU" setup = [SharedGpuLane] begin
+            using LinearAlgebra: LinearAlgebra
+            SharedGpuLane.gpu_started[] = true
+            @test timedwait(() -> SharedGpuLane.cpu_started[], 10) === :ok
+        end
+        """ for index in 1:Threads.nthreads())
+    path = joinpath(mktempdir(), "mixed_lane_tests.jl")
+    write(path, source)
+    outcome, _ = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages = ["LinearAlgebra"],
+                                              selection = W.AllItems, start_profile = W.no_profile, gpu_workers = Threads.nthreads()))
+    @test outcome.passed
+end
+
 @testset "the GPU worker claims shared work after its lane ends" begin
     cpu_workers = Threads.nthreads() - 1
     setup = """

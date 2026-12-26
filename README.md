@@ -58,14 +58,19 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 | `hashed` | Project and Manifest files to check for environment changes |
 | `image_ignores` | Optional packages whose Project and Manifest entries a system image's stamp ignores, as `image_digest` in `bin/warmd` states |
 | `preload` | Optional environments, from `package`, whose packages load at the first run; a load that fails fails that run |
-| `gpu_packages` | Optional packages that load only in GPU items; those items run beside the CPU items, `test.gpu_workers` at a time |
+| `gpu_packages` | Optional packages that load only in GPU items |
 | `startup` | Optional Julia code that runs in `Main` after the packages load |
 | `test.mode` | `testitems` (needs `dir`) or `script` (needs `entry`) |
 | `test.dir` | Directory of `@testitem` files, from `package` |
 | `test.entry` | Script that runs the suite, from `package` |
 | `test.cpu_use_floor` | Optional CPU use below which a warm whole-suite run prints a warning; a cold run reruns its CPU items to measure it |
-| `test.gpu_workers` | Optional count of GPU items that run at once; 1 unless set. They share the card and the host memory. Tag an item `:alone` if it counts or times what others change |
+| `test.gpu_workers` | Maximum number of shared GPU items that can run at once. The default is 1. |
 | `test.test_suffixes`, `test.setup_suffixes` | Optional file suffixes of test and setup files |
+
+The runner starts at most one worker per Julia thread.
+If shared CPU items are selected and at least two threads are available, reserve one worker for CPU items.
+Concurrent GPU items share the device and host memory.
+Tag a GPU item `:alone` if it measures resources other items use.
 
 ## Side lane
 
