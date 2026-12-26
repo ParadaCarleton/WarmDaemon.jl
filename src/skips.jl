@@ -47,9 +47,9 @@ const BUNDLE = "tree.bundle"
 """The folder of the maps for the running Julia: another build can compile other code."""
 map_folder(store::Store)::String = joinpath(store.folder, Base.GIT_VERSION_INFO.commit_short)
 
-"""Record the platform, thread count and project environment of the compiled bodies."""
+"""Record the platform and the project environment of the compiled bodies. The thread count stays out: boxes with other counts compile the same calls."""
 function map_environment(store::Store, sources::AbstractVector{<:AbstractString}, project::AbstractString)::String
-    return string(Sys.MACHINE, ' ', Threads.nthreads(), ' ', Fallout.environment_digest(store.tree, sources, project))
+    return string(Sys.MACHINE, ' ', Fallout.environment_digest(store.tree, sources, project))
 end
 
 """Keep the Git repository beside the lane's index."""
@@ -118,11 +118,11 @@ function select(store::Store)::Union{Nothing, Selection}
 end
 
 """
-Write the map of a whole run into `folder`.
+Write the map of a whole run into `folder`. The run started at the world age `world`.
 Include a bundle with the map's tree.
 Keep items without passing coverage eligible for later runs.
 """
-function write_map(store::Store, folder::AbstractString, paths::Paths, package::Module, setups::AbstractVector{Module}, outcomes::AbstractVector{Outcome})::Nothing
+function write_map(store::Store, folder::AbstractString, paths::Paths, package::Module, setups::AbstractVector{Module}, outcomes::AbstractVector{Outcome}, world::UInt)::Nothing
     mkpath(folder)
     index_tree!(store)
     environment = map_environment(store, paths.sources, paths.project)
@@ -133,7 +133,7 @@ function write_map(store::Store, folder::AbstractString, paths::Paths, package::
     withenv(git_variables(store)...) do
         Fallout.CompiledMap.build(
             store.tree, abspath(folder, MAP), Dict{String, Function}(outcome.name => outcome.body for outcome in passed);
-            package, setups, milliseconds = Dict(outcome.name => round(Int, 1000 * outcome.seconds) for outcome in passed),
+            package, setups, milliseconds = Dict(outcome.name => round(Int, 1000 * outcome.seconds) for outcome in passed), world,
             paths.tests, paths.sources, runner = paths.settings, paths.project, commit,
         )
     end

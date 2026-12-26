@@ -906,10 +906,10 @@ end
     @test !isdir(W.Skips.git_folder(store))
 end
 
-@testset "coverage maps identify the platform and CPU count that compiled them" begin
+@testset "coverage maps identify the platform that compiled them" begin
     state = mktempdir()
     store = W.Skips.Store(state, state, joinpath(state, "tree.files"), joinpath(state, "tree.index"))
-    @test startswith(W.Skips.map_environment(store, String[], "."), "$(Sys.MACHINE) $(Threads.nthreads()) ")
+    @test startswith(W.Skips.map_environment(store, String[], "."), "$(Sys.MACHINE) ")
 end
 
 @testset "skip sources must be existing directories inside the tree" begin

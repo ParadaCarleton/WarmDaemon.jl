@@ -23,7 +23,7 @@ Mooncake = "da2b9cff-9c12-43a0-ae48-6db2b0edb7d6"
 
 [sources]
 DaemonMode = {rev = "warmd", url = "https://github.com/ParadaCarleton/DaemonMode.jl"}
-Fallout = {rev = "d5f41ae9d15e82a68193bc23eb89fca0b6684f21", url = "https://github.com/ParadaCarleton/Fallout.jl"}
+Fallout = {rev = "9bb95c6d7d1c763650612dfed596025d5ff89fbf", url = "https://github.com/ParadaCarleton/Fallout.jl"}
 Revise = {rev = "20545bc56bcee151553b9e11e7430eb584260a6c", url = "https://github.com/ParadaCarleton/Revise.jl"}
 
 [extensions]

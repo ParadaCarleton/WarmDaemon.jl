@@ -93,13 +93,14 @@ Items without passing coverage in the map also run.
 The change is the difference between the job's files and the files of the box's map.
 The run prints the number of skipped items and the selection rules.
 Use `warmd test --all` to bypass selection by change.
+Use it also after a change that no file shows, such as an environment variable that a test reads.
 
 A map holds the functions that each item's compiled code reaches.
 Install Git before using a map or generating one.
 `warmd test --write-map DIR` runs the whole suite and writes its map into `DIR`.
-Copy the files of `DIR` to `STATE/NAME/skips/JULIA` on each matching box.
-Use the Julia build's short commit for `JULIA`.
-A box runs every item if its Julia build, platform, thread count or project environment differs from the map's.
+Copy `DIR` to `STATE/NAME/skips/JULIA` on each matching box. Use the Julia build's short commit for `JULIA`.
+Copy it beside its place first, then rename it, so that no run reads half a map.
+A box runs every item if its Julia build, platform or project environment differs from the map's.
 
 Write a map at regular times, for instance each night.
 That run also names each failed item that the previous map would have skipped (`WARMD-SKIPS MISSED`).
