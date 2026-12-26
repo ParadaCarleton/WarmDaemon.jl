@@ -982,6 +982,21 @@ def test_an_image_declines_a_tree_without_a_readable_manifest(state: Path, tmp_p
     assert found.path is None and "the tree's environment cannot be read" in found.problem
 
 
+@pytest.mark.parametrize(("name", "contents"), [
+    ("Toy/Manifest.toml", 'manifest_format = "2.0"\ndeps = 42\n'),
+    ("Toy/Manifest.toml", 'manifest_format = "2.0"\n[deps]\nDep = 42\n'),
+    ("Toy/Manifest.toml", 'manifest_format = "2.0"\n[[deps.Dep]]\nextensions = 42\n'),
+    ("Toy/Manifest.toml", 'manifest_format = "2.0"\n[[deps.Dep]]\n[deps.Dep.extensions]\nDepExt = 42\n'),
+    ("Toy/Project.toml", "preferences = 42\n"),
+])
+def test_an_image_rejects_invalid_environment_tables(state: Path, tmp_path: Path, name: str, contents: str) -> None:
+    tree = make_repo(tmp_path / "tree")
+    install(state, stamp_for(tree))
+    (tree / name).write_text(contents)
+    found = warmd.find_image(warmd.Home(state / "toy"), tree)
+    assert found.path is None and "the tree's environment cannot be read" in found.problem
+
+
 @pytest.mark.parametrize("stamp", ['julia = 1\nmanifest = "m"\n[sources]\n', 'manifest = "m"\n[sources]\n', 'julia = "x"\nmanifest = "m"\n[sources]\na = 1\n', 'julia = "x"\n[files]\n', "not toml =", "\xff"])
 def test_a_malformed_stamp_serves_no_tree(state: Path, tmp_path: Path, stamp: str) -> None:
     tree = make_repo(tmp_path / "tree")
