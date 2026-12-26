@@ -95,15 +95,23 @@ function has_other_macro(statement::Expr, mod::Module)::Bool
     return any(part -> has_other_macro(part, mod), statement.args)
 end
 
+"""The loaded module that `module name` inside `mod` defines again, or `nothing` for a new one."""
+function loaded_module(name::Symbol, mod::Union{Module, Nothing}, root::Module)::Union{Module, Nothing}
+    name === nameof(root) && return root
+    child = isnothing(mod) ? nothing : named_object(name, mod)
+    return child isa Module ? child : nothing
+end
+
 """
 Add syntax errors in `path` to `problems`. Its code belongs to `mod` in package `root`.
+Find only parse errors when `mod` is `nothing`: a new module can give any name a new meaning.
 Follow literal includes to unvisited files. Leave every macro outside `REWRITING_MACROS` to Revise.
 """
 function check_file!(problems::AbstractVector{String}, checked::AbstractSet{String},
-                     path::AbstractString, mod::Module, root::Module)::Nothing
+                     path::AbstractString, mod::Union{Module, Nothing}, root::Module)::Nothing
     (path in checked || !isfile(path)) && return nothing
     push!(checked, path)
-    function visit(statement::Any, mod::Module, line::Integer)::Nothing
+    function visit(statement::Any, mod::Union{Module, Nothing}, line::Integer)::Nothing
         statement isa Expr || return nothing
         if Meta.isexpr(statement, (:error, :incomplete))
             push!(problems, "$path: $(sprint(showerror, first(statement.args)))")
@@ -116,16 +124,14 @@ function check_file!(problems::AbstractVector{String}, checked::AbstractSet{Stri
                 end
             end
         elseif Meta.isexpr(statement, :module)
-            name = statement.args[end - 1]
-            inner = name === nameof(root) ? root : isdefined(mod, name) ? getglobal(mod, name) : mod
-            visit(statement.args[end], inner isa Module ? inner : mod, line)
+            visit(statement.args[end], loaded_module(statement.args[end - 1], mod, root), line)
         elseif Meta.isexpr(statement, :macrocall) && first(statement.args) == GlobalRef(Core, Symbol("@doc"))
             source = statement.args[2]
             visit(last(statement.args), mod, source isa LineNumberNode ? source.line : line)
         else
             file = included_file(statement, path)
             isnothing(file) || return check_file!(problems, checked, file, mod, root)
-            has_other_macro(statement, mod) && return nothing
+            (isnothing(mod) || has_other_macro(statement, mod)) && return nothing
             lowered = Meta.lower(mod, statement)
             Meta.isexpr(lowered, :error) && push!(problems, "$path:$line: $(first(lowered.args))")
         end
