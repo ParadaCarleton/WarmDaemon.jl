@@ -593,8 +593,11 @@ function test_request(args::AbstractVector{<:AbstractString})::Union{TestRequest
         elseif argument == EVERY_ITEM
             every_item = true
         elseif argument == WRITE_MAP
+            isnothing(map_folder) || return "$WRITE_MAP takes one folder"
             isempty(remaining) && return "$WRITE_MAP needs a folder"
-            map_folder = String(popfirst!(remaining))
+            folder = popfirst!(remaining)
+            (isempty(folder) || startswith(folder, "--")) && return "$WRITE_MAP needs a folder"
+            map_folder = String(folder)
         else
             startswith(argument, "--") && return "unknown option $argument"
             push!(names, argument)

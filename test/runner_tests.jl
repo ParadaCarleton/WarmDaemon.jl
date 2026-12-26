@@ -842,6 +842,9 @@ end
     mapped = W.test_request(["--write-map", "out/map"])
     @test (mapped.names, mapped.every_item, mapped.map_folder) == (String[], true, "out/map")
     @test W.test_request(["--write-map"]) == "--write-map needs a folder"
+    @test W.test_request(["--write-map", "--gpu-only"]) == "--write-map needs a folder"
+    @test W.test_request(["--write-map", ""]) == "--write-map needs a folder"
+    @test W.test_request(["--write-map", "first", "--write-map", "second"]) == "--write-map takes one folder"
     @test occursin("neither", W.test_request(["--write-map", "out", "a_tests.jl"]))
     @test W.test_request(["--fast"]) == "unknown option --fast"
     # Without a daemon or `test.skip_sources`, a map has no place to come from.
