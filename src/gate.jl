@@ -71,7 +71,7 @@ function check_file!(problems::AbstractVector{String}, checked::AbstractSet{Stri
         statement isa Expr || return nothing
         if Meta.isexpr(statement, (:error, :incomplete))
             push!(problems, "$path: $(sprint(showerror, first(statement.args)))")
-        elseif Meta.isexpr(statement, :toplevel)
+        elseif Meta.isexpr(statement, (:toplevel, :block))
             foreach(part -> visit(part, mod), statement.args)
         elseif Meta.isexpr(statement, :module)
             name = statement.args[end - 1]

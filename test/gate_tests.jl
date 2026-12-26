@@ -225,13 +225,15 @@ end
     @test Base.invokelatest(gate_module.other) == 2
 end
 
-@testset "the syntax check reads a new file that a changed file includes" begin
+@testset "the syntax check reads a new file included $placement" for (placement, statement) in (
+        "directly" => "include(\"third.jl\")", "in a top-level block" => "begin\ninclude(\"third.jl\")\nend")
     tree = mktempdir()
-    source, _, gate_module = load_two_files(tree, "GateNewFile")
+    name = placement == "directly" ? "GateNewFile" : "GateNewFileBlock"
+    source, _, gate_module = load_two_files(tree, name)
     third = joinpath(dirname(source), "third.jl")
     broken = @lock W.Revise.revise_lock begin
         write(third, "third() = (1 = 2)\n")
-        replace_file(source, "module GateNewFile\nanswer() = 2\ninclude(\"second.jl\")\ninclude(\"third.jl\")\nend\n")
+        replace_file(source, "module $name\nanswer() = 2\ninclude(\"second.jl\")\n$statement\nend\n")
         W.apply_edits(tree)
     end
     @test occursin("third.jl:1", broken)
