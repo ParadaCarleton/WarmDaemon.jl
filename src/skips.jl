@@ -127,6 +127,18 @@ function snapshot!(store::Store, paths::Paths)::String
     return commit_tree!(store, environment)
 end
 
+"""Build the map and bundle in a temporary directory. Publish the complete map after its bundle."""
+function publish_map(build::Build, folder::AbstractString, commit::AbstractString)::Nothing where {Build}
+    destination = abspath(folder)
+    mkpath(destination)
+    mktempdir(destination) do staging
+        build(staging)
+        Base.Filesystem.rename(bundle_path(staging, commit), bundle_path(destination, commit))
+        Base.Filesystem.rename(joinpath(staging, MAP), joinpath(destination, MAP))
+    end
+    return nothing
+end
+
 """
 Write the map of a whole run into `folder`. The run started from `commit` at world age `world`.
 Include a bundle with the map's tree.
@@ -134,16 +146,17 @@ Keep items without passing coverage eligible for later runs.
 """
 function write_map(store::Store, folder::AbstractString, paths::Paths, package::Module, setups::AbstractVector{Module}, outcomes::AbstractVector{Outcome}, commit::AbstractString, world::UInt)::Nothing
     snapshot!(store, paths) == commit || error("warmd: the test run changed the listed tree or project environment; no map written")
-    mkpath(folder)
     git(store, "update-ref", "refs/heads/map", commit)
-    git(store, "bundle", "create", "--quiet", bundle_path(abspath(folder), commit), "refs/heads/map")
     passed = filter(outcome -> outcome.passed && !isnothing(outcome.body), outcomes)
-    withenv(git_variables(store)...) do
-        Fallout.CompiledMap.build(
-            store.tree, abspath(folder, MAP), Dict{String, Function}(outcome.name => outcome.body for outcome in passed);
-            package, setups, milliseconds = Dict(outcome.name => round(Int, 1000 * outcome.seconds) for outcome in passed), world,
-            paths.tests, paths.sources, runner = paths.settings, paths.project, commit,
-        )
+    publish_map(folder, commit) do staging
+        git(store, "bundle", "create", "--quiet", bundle_path(staging, commit), "refs/heads/map")
+        withenv(git_variables(store)...) do
+            Fallout.CompiledMap.build(
+                store.tree, joinpath(staging, MAP), Dict{String, Function}(outcome.name => outcome.body for outcome in passed);
+                package, setups, milliseconds = Dict(outcome.name => round(Int, 1000 * outcome.seconds) for outcome in passed), world,
+                paths.tests, paths.sources, runner = paths.settings, paths.project, commit,
+            )
+        end
     end
     return nothing
 end

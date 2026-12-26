@@ -906,6 +906,28 @@ end
     @test !isdir(W.Skips.git_folder(store))
 end
 
+@testset "publishing coverage keeps the previous map until the new map is complete" begin
+    folder = mktempdir()
+    map_path = joinpath(folder, "map.toml")
+    bundle = joinpath(folder, "next.bundle")
+    write(map_path, "old map")
+    @test_throws "interrupted write" W.Skips.publish_map(folder, "next") do staging
+        write(joinpath(staging, "next.bundle"), "new bundle")
+        write(joinpath(staging, "map.toml"), "partial map")
+        @test read(map_path, String) == "old map"
+        @test !ispath(bundle)
+        error("interrupted write")
+    end
+    @test read(map_path, String) == "old map"
+    @test !ispath(bundle)
+    W.Skips.publish_map(folder, "next") do staging
+        write(joinpath(staging, "next.bundle"), "new bundle")
+        write(joinpath(staging, "map.toml"), "new map")
+    end
+    @test read(map_path, String) == "new map"
+    @test read(bundle, String) == "new bundle"
+end
+
 @testset "coverage maps identify the platform that compiled them" begin
     state = mktempdir()
     store = W.Skips.Store(state, state, joinpath(state, "tree.files"), joinpath(state, "tree.index"))
