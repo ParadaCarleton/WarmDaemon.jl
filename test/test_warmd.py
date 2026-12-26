@@ -808,10 +808,19 @@ def test_the_daemon_runs_and_precompiles_on_every_core_unless_told(state: Path, 
     assert not (state / "toy" / "status").exists(), "the start left the status of a daemon that exited"
 
 
-def test_the_daemon_runs_the_configured_julia_channel(state: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("platform", ["linux", "darwin"])
+def test_the_daemon_runs_the_configured_julia_channel(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                    platform: str) -> None:
     make_repo(state / "toy" / "tree", 'julia = "fork"\n' + CONFIG)
     path = fake_julia(tmp_path, f'echo "$1" >> {tmp_path / "calls"}\n[[ $* == *serve* ]] && touch "$WARMD_STATUS"\nexit 0')
-    assert start(state, WARMD_THREADS="2", PATH=path).returncode == 0
+    monkeypatch.setattr(warmd, "STATE", state)
+    monkeypatch.setattr(warmd.sys, "platform", platform)
+    monkeypatch.setattr(warmd, "memory_budget", lambda: 16 * 2**30)
+    monkeypatch.setenv("WARMD_SUPERVISED", "1")
+    monkeypatch.setenv("WARMD_THREADS", "2")
+    monkeypatch.setenv("PATH", path)
+
+    assert warmd.daemon("toy") == 0
     assert (tmp_path / "calls").read_text().split() == ["+fork"]
 
 
