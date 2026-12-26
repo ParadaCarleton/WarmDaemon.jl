@@ -520,7 +520,7 @@ def test_the_client_rejects_unknown_commands(state: Path, tmp_path: Path) -> Non
     (lambda text: text + 'gpu_workers = 0\n', "gpu_workers must be at least 1"),
     (lambda text: text + 'gpu_workers = true\n', "gpu_workers must be at least 1"),
 ])
-def test_the_client_refuses_a_wrong_warmd_toml(state: Path, tmp_path: Path, edit, message: str) -> None:
+def test_the_client_refuses_a_wrong_warmd_toml(state: Path, tmp_path: Path, edit: Callable[[str], str], message: str) -> None:
     done = client(state, make_repo(tmp_path, edit(CONFIG)), "test")
     assert done.returncode == 64 and message in done.stderr, done.stderr
 

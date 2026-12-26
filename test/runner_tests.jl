@@ -206,9 +206,9 @@ end
 end
 
 """Write `source` as the only test file of a suite in `dir`; run it whole under `floor` with `run_tests`; return the code and output."""
-function run_gated(dir::String, source::String; floor::Float64 = 0.0)::Tuple{Int, String}
+function run_gated(dir::AbstractString, source::AbstractString; floor::Real = 0.0)::Tuple{Int, String}
     write(joinpath(dir, "gated_tests.jl"), source)
-    return captured(() -> W.run_tests(W.ItemSuite(dir, ["_tests.jl"], ["_testsetup.jl"], floor, 1), String[], Module(:Gated)))
+    return captured(() -> W.run_tests(W.ItemSuite(dir, ["_tests.jl"], ["_testsetup.jl"], Float64(floor), 1), String[], Module(:Gated)))
 end
 
 @testset "a file that a suite's items or setups include is the suite's; a file that other code includes meanwhile is not" begin
@@ -415,8 +415,9 @@ end
 end
 
 @testset "`gpu_workers` items of the GPU lane run at once" begin
-    # Three items on two workers: the first two meet, and the third runs after one of them ends.
-    item(name::String) = "@testitem \"$name\" setup = [Together] begin\n    using LinearAlgebra: LinearAlgebra\n    @test Together.enter() <= 2\nend\n"
+    """Build a GPU item for a three-item fixture with two workers."""
+    item(name::AbstractString)::String =
+        "@testitem \"$name\" setup = [Together] begin\n    using LinearAlgebra: LinearAlgebra\n    @test Together.enter() <= 2\nend\n"
     source = """
     @testsetup module Together
     const inside, most = Threads.Atomic{Int}(0), Threads.Atomic{Int}(0)
@@ -428,7 +429,7 @@ end
         return count
     end
     end
-    """ * join(item.(["first", "second", "third"]))
+    """ * join(item.(SubString.(["first", "second", "third"])))
     path = joinpath(mktempdir(), "items_tests.jl")
     write(path, source)
     outcome, _ = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages = ["LinearAlgebra"], selection = W.GpuItems, start_profile = W.no_profile, gpu_workers = 2))
