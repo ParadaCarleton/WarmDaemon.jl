@@ -709,6 +709,23 @@ def test_sync_tree_drops_resolved_manifests_when_a_file_they_were_resolved_for_c
     assert (tree / "docs/Manifest.toml").read_text() == "old", "the sync dropped a manifest that the repository tracks"
 
 
+def test_sync_tree_accepts_a_resolution_input_changed_to_a_dangling_link(tmp_path: Path) -> None:
+    root, tree = tmp_path / "job", tmp_path / "tree"
+    root.mkdir()
+    tree.mkdir()
+    (root / "Project.toml").symlink_to("missing")
+    (tree / "Project.toml").write_text("old project")
+    resolved = tree / "Manifest.toml"
+    resolved.write_text("old resolution")
+    warmd.sync_tree(tree, "Project.toml\n", root)
+    assert not resolved.exists()
+    assert os.readlink(tree / "Project.toml") == "missing"
+
+    resolved.write_text("another resolution")
+    warmd.sync_tree(tree, "Project.toml\n", root)
+    assert resolved.read_text() == "another resolution"
+
+
 def test_a_floor_may_be_an_integer(tmp_path: Path) -> None:
     assert warmd.read_config(make_repo(tmp_path, CONFIG + "cpu_use_floor = 1\n")).name == "toy"
 

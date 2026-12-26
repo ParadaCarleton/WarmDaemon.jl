@@ -373,12 +373,25 @@ def script_request(script: str, files: str, root: Path) -> tuple[str, str]:
     return name, files if name in files.splitlines() else f"{files.rstrip(chr(10))}\n{name}\n".lstrip("\n")
 
 
+def unchanged_resolution_input(source: Path, copy: Path) -> bool:
+    """Compare a resolution input's kind and contents. Keep an unchanged dangling link."""
+    source_is_link, copy_is_link = source.is_symlink(), copy.is_symlink()
+    if source_is_link != copy_is_link:
+        return False
+    if source_is_link and os.readlink(source) != os.readlink(copy):
+        return False
+    source_is_file, copy_is_file = source.is_file(), copy.is_file()
+    if source_is_file and copy_is_file:
+        return filecmp.cmp(source, copy, shallow=False)
+    return source_is_link and not source_is_file and not copy_is_file
+
+
 def sync_tree(tree: Path, files: str, root: Path) -> None:
     """Make the daemon's tree hold exactly `files` from the job directory `root`, and keep the Julia manifests its start resolved: a
     repository that tracks no manifest loads every package its start did not load through them. Remove these manifests when a file they were
     resolved for changes: Julia then resolves them again, where it would load an outdated one with only a warning."""
     listed = set(files.splitlines())
-    outdated = any(Path(name).name in RESOLVED_FOR and not ((tree / name).is_file() and filecmp.cmp(root / name, tree / name, shallow=False))
+    outdated = any(Path(name).name in RESOLVED_FOR and not unchanged_resolution_input(root / name, tree / name)
                    for name in listed)
     links = {name for name in listed if (root / name).is_symlink()}
     folders = {parent.as_posix() for name in listed for parent in Path(name).parents}
