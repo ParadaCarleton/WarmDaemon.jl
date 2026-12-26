@@ -2746,6 +2746,24 @@ def test_a_live_dependency_edit_uses_the_daemons_project(tmp_path: Path) -> None
 
 
 @JULIA_TESTS
+def test_a_live_daemon_resolves_a_removed_manifest_after_a_project_edit(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    files = {**LIVE_FILES, "dates.jl": 'using Dates\nprintln("DATE ", Date(2026, 12, 25))\n'}
+    with own_daemon(repo, files, LIVE_CONFIG) as state:
+        live = (state, repo)
+        first = live_client(live, "run", "args.jl")
+        assert first.returncode == 0, first.stdout + first.stderr
+        pid = daemon_pid(state)
+        project = repo / "Toy" / "test" / "Project.toml"
+        project.write_text(project.read_text().replace(
+            "[deps]\n", '[deps]\nDates = "ade2ca70-3891-5945-98fb-dc099432e06a"\n',
+        ))
+        changed = live_client(live, "run", "dates.jl")
+        assert changed.returncode == 0 and "DATE 2026-12-25" in changed.stdout, changed.stdout + changed.stderr
+        assert daemon_pid(state) != pid and "the active manifest is missing" in changed.stderr, changed.stderr
+
+
+@JULIA_TESTS
 def test_a_live_daemon_restarts_for_a_new_version_of_a_loaded_dependency(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     dependency = {f"Dep{n}/Project.toml": f'name = "Dep"\nuuid = "{DEP_UUID}"\nversion = "{n}.0.0"\n' for n in (1, 2)}

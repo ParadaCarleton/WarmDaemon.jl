@@ -194,7 +194,8 @@ Why this process cannot follow `manifest`: a loaded package has another source t
 lacks it. Revise cannot
 apply every change between two releases, and a failed one leaves the package half updated.
 """
-function dependency_problem(installed::AbstractDict, manifest::AbstractString)::Union{Nothing, String}
+function dependency_problem(installed::AbstractDict, manifest::Union{Nothing, AbstractString})::Union{Nothing, String}
+    (isnothing(manifest) || !isfile(manifest)) && return "the active manifest is missing and needs to be resolved again"
     current = package_sources(manifest)
     moved = sort!([id.name for id in union(keys(installed), keys(current))
                    if get(installed, id, nothing) != get(current, id, nothing) && Base.root_module_exists(id)])
