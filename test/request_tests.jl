@@ -63,7 +63,7 @@ function spin_for_interrupt_test(stop::Threads.Atomic{Bool})::Nothing
 end
 
 @testset "a job that waits takes an interrupt; one that computes does not" begin
-    waiting = Threads.@spawn wait(Condition())
+    waiting = Threads.@spawn take!(Channel{Int}(0))
     @test timedwait(() -> waiting.queue !== nothing, 10) === :ok
     @test W.interrupt_job!(waiting)
     @test timedwait(() -> istaskdone(waiting), 10) === :ok
@@ -86,10 +86,13 @@ end
 @testset "a job that computes takes the interrupt when it next waits" begin
     if Threads.nthreads() > 1
         stop, busy = Threads.Atomic{Bool}(false), Threads.Atomic{Bool}(true)
-        job = Threads.@spawn (spin_for_interrupt_test(stop); wait(Condition()))
+        # A `Condition` rejects a job that wakes on another thread than it slept on. A timer takes any thread.
+        job = Threads.@spawn (spin_for_interrupt_test(stop); sleep(60))
         @test timedwait(() -> istaskstarted(job), 5) === :ok
         @test !W.interrupt_when_waiting!(() -> job, busy, time_ns(); seconds = 0.2)
-        interrupt = Threads.@spawn W.interrupt_when_waiting!(() -> job, busy, time_ns(); seconds = 10)
+        polls = Threads.Atomic{Int}(0)
+        interrupt = Threads.@spawn W.interrupt_when_waiting!(() -> (Threads.atomic_add!(polls, 1); job), busy, time_ns(); seconds = 10)
+        @test timedwait(() -> polls[] > 0, 5; pollint = 0.001) === :ok
         stop[] = true
         @test fetch(interrupt)
         @test timedwait(() -> istaskdone(job), 10) === :ok && job.result isa InterruptException
@@ -129,7 +132,7 @@ end
     W.JOURNAL[] = log
     W.CLIENT_LEFT[] = true
     try
-        waiting = Threads.@spawn wait(Condition())
+        waiting = Threads.@spawn take!(Channel{Int}(0))
         @test timedwait(() -> waiting.queue !== nothing, 10) === :ok
         @test W.interrupt_job!(waiting)
         errors = tempname()
@@ -150,7 +153,7 @@ end
     if Sys.islinux()
         saved_journal, saved_job, left_at, client_left = W.JOURNAL[], W.JOB[], W.LEFT_AT[], W.CLIENT_LEFT[]
         full = open("/dev/full", "w")
-        waiting = Threads.@spawn wait(Condition())
+        waiting = Threads.@spawn take!(Channel{Int}(0))
         busy = Threads.Atomic{Bool}(true)
         monitor = nothing
         try
