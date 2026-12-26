@@ -409,7 +409,11 @@ end
     source, gate_module = load_gate_package(tree, "GateHook")
     W.record_stamps!(tree)
     seen = Int[]
-    see_answer() = push!(seen, gate_module.answer())
+    """Record the answer in the hook's world."""
+    function see_answer()::Nothing
+        push!(seen, gate_module.answer())
+        return nothing
+    end
     push!(W.CODE_CHANGE_HOOKS, see_answer)
     try
         @test W.apply_edits(tree) === nothing
@@ -431,7 +435,10 @@ end
     W.record_stamps!(tree)
     seen = Int[]
     """Read the dependency after Revise applies the change."""
-    see_answer()::Nothing = (push!(seen, gate_module.answer()); nothing)
+    function see_answer()::Nothing
+        push!(seen, gate_module.answer())
+        return nothing
+    end
     push!(W.CODE_CHANGE_HOOKS, see_answer)
     try
         @lock W.Revise.revise_lock begin

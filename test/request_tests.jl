@@ -283,7 +283,11 @@ end
     @test all(isempty, W.given_methods(W.ScriptRun(script_module, Base.get_world_counter(), script_run.files)))
     # Regression: a rule compiled against a run's method outlived the method.
     seen = String[]
-    see_caller() = push!(seen, package.caller(1))
+    """Record the caller's result after cleanup."""
+    function see_caller()::Nothing
+        push!(seen, package.caller(1))
+        return nothing
+    end
     previous_hooks = copy(W.CODE_CHANGE_HOOKS)
     push!(W.CODE_CHANGE_HOOKS, see_caller)
     try
