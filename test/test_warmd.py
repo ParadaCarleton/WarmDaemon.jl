@@ -2644,6 +2644,29 @@ def test_a_client_that_leaves_a_waiting_job_interrupts_it_and_the_daemon_stays(l
 
 
 @JULIA_TESTS
+def test_a_client_that_leaves_during_revision_does_not_start_its_script(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    files = {**LIVE_FILES, "write_marker.jl": 'write("abandoned-script-ran", "ran")\n'}
+    with own_daemon(repo, files, LIVE_CONFIG) as state:
+        live = (state, repo)
+        first = live_client(live, "run", "args.jl")
+        assert first.returncode == 0, first.stdout + first.stderr
+        source = repo / "Toy" / "src" / "Toy.jl"
+        source.write_text(source.read_text().replace("module Toy\n", """module Toy
+const ABANDONED_REQUEST = let
+    println("WAITING")
+    flush(stdout)
+    timedwait(() -> Main.WarmDaemon.CLIENT_LEFT[], 30) === :ok || error("the client stayed")
+end
+""", 1))
+        pid, log = leave_a_running_job(live, "write_marker.jl")
+        assert "the job ended; the daemon stays" in log, log
+        after = live_client(live, "run", "args.jl")
+        assert after.returncode == 0 and daemon_pid(state) == pid, after.stdout + after.stderr + log
+        assert not (repo / "abandoned-script-ran").exists()
+
+
+@JULIA_TESTS
 def test_a_cancelled_request_with_failed_cleanup_retires_the_daemon(live: tuple[Path, Path]) -> None:
     state, repo = live
     (repo / "failed_cleanup_after_wait.jl").write_text("ARGS = nothing\n" + LIVE_FILES["wait.jl"])

@@ -352,6 +352,11 @@ function serve_request(request::Request, script_module::Module)::Int
     else
         nothing
     end
+    if CLIENT_LEFT[]
+        busy[] = false
+        isnothing(problem) || journal("warmd: the abandoned request failed before the job: ", problem)
+        return INTERRUPTED_CODE
+    end
     if !isnothing(problem)
         println(stderr, "warmd: the run fails: ", problem)
         flush(stderr)
@@ -368,7 +373,11 @@ function serve_request(request::Request, script_module::Module)::Int
         merge!(ENV, request.environment)
         set_arguments!(script_module, request.args)
         Governor.governed() do
-            JOB[] = Base.ScopedValues.with(() -> Threads.@spawn(:default, perform(request, script_module)), SCRIPT_RUN => script_run)
+            JOB[] = Base.ScopedValues.with(SCRIPT_RUN => script_run) do
+                Threads.@spawn :default begin
+                    CLIENT_LEFT[] ? INTERRUPTED_CODE : perform(request, script_module)
+                end
+            end
             job_exit_code(JOB[])
         end
     finally
