@@ -892,3 +892,10 @@ end
     W.Skips.git(side, "update-ref", "refs/heads/map", side_commit)
     @test chomp(W.Skips.git(main, "rev-parse", "refs/heads/map")) == main_commit != side_commit
 end
+
+@testset "a box with no map needs no Git index for selection" begin
+    state = mktempdir()
+    store = W.Skips.Store(joinpath(state, "maps"), state, joinpath(state, "missing.files"), joinpath(state, "tree.index"))
+    @test isnothing(W.Skips.select(store))
+    @test !isdir(W.Skips.git_folder(store))
+end

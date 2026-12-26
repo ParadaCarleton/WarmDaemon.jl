@@ -86,10 +86,8 @@ function commit_tree!(store::Store)::String
     return withenv(() -> String(chomp(git(store, "commit-tree", tree, "-m", "tree of a test map"))), identity...)
 end
 
-"""Read the map for the running Julia, with its tree in the private repository; `nothing` when this box has none."""
-function installed_map(store::Store)::Union{Nothing, Fallout.CoverageMap}
-    path = joinpath(map_folder(store), MAP)
-    isfile(path) || return nothing
+"""Read the map at `path` and import its tree into the private repository."""
+function installed_map(store::Store, path::AbstractString)::Fallout.CoverageMap
     map = Fallout.read_map(path)
     known = success(pipeline(addenv(`git cat-file -e $(map.commit)`, git_variables(store)...); stderr = devnull))
     known || git(store, "fetch", "--quiet", joinpath(map_folder(store), BUNDLE), "+refs/heads/map:refs/heads/map")
@@ -98,9 +96,10 @@ end
 
 """Select the items that the tree's changes since the map can reach; `nothing` when this box has no map."""
 function select(store::Store)::Union{Nothing, Selection}
+    path = joinpath(map_folder(store), MAP)
+    isfile(path) || return nothing
     index_tree!(store)
-    map = installed_map(store)
-    isnothing(map) && return nothing
+    map = installed_map(store, path)
     chosen = withenv(() -> Fallout.select_testsets(store.tree, map, map.commit, ""), git_variables(store)...)
     covered = Set{String}(name for (name, entry) in map.testsets if entry.status == "ok")
     return Selection(chosen.reasons, covered)
