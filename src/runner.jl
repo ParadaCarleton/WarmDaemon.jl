@@ -611,7 +611,7 @@ function test_request(args::AbstractVector{<:AbstractString})::Union{TestRequest
         end
     end
     !isnothing(map_folder) && (gpu_only || !isempty(names)) && return "$WRITE_MAP runs the whole suite, so it takes neither $GPU_ONLY nor files"
-    return TestRequest(names, gpu_only, every_item || !isnothing(map_folder), map_folder)
+    return TestRequest(names, gpu_only, every_item, map_folder)
 end
 
 """The files that `Skips` works on in this daemon; `serve` sets them, and a run outside a daemon skips no item."""
@@ -686,7 +686,7 @@ function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::M
     (; test_files, setup_files) = suite_files(suite)
     files = isempty(request.names) ? test_files : joinpath.(SETTINGS[].tree, request.names)
     add_run_files!([setup_files; files])
-    chosen = skipping && !request.every_item ? chosen_items() : nothing
+    chosen = skipping && !request.every_item && isnothing(map_folder) ? chosen_items() : nothing
     profile = if Usage.sampling_chosen()
         own = Usage.sources(SETTINGS[].tree, Base.active_project(), nothing)
         state = dirname(something(Usage.REPORT_PATH[], joinpath(tempdir(), "usage")))
@@ -701,7 +701,7 @@ function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::M
                   collect_outcomes = !isnothing(map_folder))
     request.gpu_only && return run_once(GpuItems).passed ? 0 : 1
     if !isnothing(map_folder)
-        previous = chosen_items()
+        previous = request.every_item ? nothing : chosen_items()
         commit = Skips.snapshot!(SKIP_STORE[], suite.skip_paths)
         world = Base.get_world_counter()
         finished = run_once(AllItems)

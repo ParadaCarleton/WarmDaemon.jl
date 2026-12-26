@@ -3061,6 +3061,11 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
         generated.write_text('manifest_format = "2.0"\n')
         names, resolved = ran()
         assert names == everything and "no map for this Julia build and project environment" in resolved.stdout, resolved.stdout + resolved.stderr
+        replaced = installed / "map.toml"
+        replaced.write_text("[incomplete")
+        names, rebuilt = ran("--all", "--write-map", str(installed))
+        assert names == everything and "wrote the map" in rebuilt.stdout, rebuilt.stdout + rebuilt.stderr
+        assert tomllib.loads(replaced.read_text())["meta"]["compiled"]
 
 
 @JULIA_TESTS

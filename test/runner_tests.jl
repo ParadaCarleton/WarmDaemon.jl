@@ -840,7 +840,8 @@ end
     request = W.test_request(["a_tests.jl", "--gpu-only", "--all"])
     @test (request.names, request.gpu_only, request.every_item, request.map_folder) == (["a_tests.jl"], true, true, nothing)
     mapped = W.test_request(["--write-map", "out/map"])
-    @test (mapped.names, mapped.every_item, mapped.map_folder) == (String[], true, "out/map")
+    @test (mapped.names, mapped.every_item, mapped.map_folder) == (String[], false, "out/map")
+    @test W.test_request(["--all", "--write-map", "out/map"]).every_item
     @test W.test_request(["--write-map"]) == "--write-map needs a folder"
     @test W.test_request(["--write-map", "--gpu-only"]) == "--write-map needs a folder"
     @test W.test_request(["--write-map", ""]) == "--write-map needs a folder"

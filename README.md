@@ -104,6 +104,7 @@ A box runs every item if its Julia build, platform, installed runner or project 
 
 Write a map at regular times, for instance each night.
 That run also names each failed item that the previous map would have skipped (`WARMD-SKIPS MISSED`).
+Use `warmd test --all --write-map DIR` to replace an unreadable map without auditing it.
 
 ## Script globals
 
