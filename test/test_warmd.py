@@ -932,6 +932,16 @@ def test_an_image_declines_a_tree_with_preferences_of_an_image_package(state: Pa
     assert (found.path is not None) == serves and found.problem == ("" if serves else "the tree sets preferences of Dep, which an image ignores")
 
 
+@pytest.mark.parametrize("name", ["LocalPreferences.toml", "JuliaLocalPreferences.toml"])
+def test_an_image_declines_local_preferences_of_an_image_package(state: Path, tmp_path: Path, name: str) -> None:
+    tree = make_repo(tmp_path / "tree", CONFIG.replace(', "Toy/test/Project.toml"', ""))
+    install(state, stamp_for(tree))
+    (tree / HASHED[1]).with_name(name).write_text('[Dep]\nfloattype = "f32"\n')
+    found = warmd.find_image(warmd.Home(state / "toy"), tree)
+    assert found.path is None
+    assert found.problem == "the tree sets preferences of Dep, which an image ignores"
+
+
 @pytest.mark.parametrize("contents", [None, b"\xff", b"not toml ="])
 def test_an_image_declines_a_tree_without_a_readable_manifest(state: Path, tmp_path: Path, contents: bytes | None) -> None:
     tree = make_repo(tmp_path / "tree")

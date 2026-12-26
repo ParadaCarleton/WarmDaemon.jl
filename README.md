@@ -258,7 +258,7 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - The start uses the image when its Julia is that build and the tree's Manifest lists no image package from another source.
 - A tree can add packages, or lack packages of the image, and keep the image. `Base.julia_cmd()` children use it too.
 - The start refuses the image if the tree lacks an image package that triggers an extension of a listed package.
-- The start refuses the image if a hashed Project file sets preferences of an image package, because Julia ignores them there.
+- The start refuses the image if a Project or local preferences file sets preferences of an image package.
 - Otherwise the start runs on Julia's default image and writes one line to stderr with the reason.
 - Install an image in a boxrun job. Rename `sysimage.so` into the image folder. Then rename `stamp.toml` into the same folder.
 - A daemon already using a custom image keeps it until its next start.

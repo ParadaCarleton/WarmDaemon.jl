@@ -676,12 +676,33 @@ class Image:
     problem: str
 
 
+def image_project_paths(tree: Path, config: Config) -> list[Path]:
+    """Find the project files the tree uses and the additional project files it hashes."""
+    names = ("JuliaProject.toml", "Project.toml")
+    projects = {tree / name for name in config.hashed if Path(name).name in names}
+    for env in (".", config.project, *config.preload):
+        directory = tree / config.package / env
+        for name in names:
+            if (project := directory / name).is_file():
+                projects.add(project)
+                break
+    return sorted(projects)
+
+
 def image_mismatch(tree: Path, manifest: str, sources: dict[str, str]) -> str:
     """Why an image whose packages have `sources` cannot serve `tree` ("" when it can). An image package that the Manifest lacks does
     no harm unless it can activate an extension: code of the tree cannot name it. Julia ignores the preferences of an image package."""
     try:
         listed = tomllib.loads((tree / manifest).read_text()).get("deps", {})
-        projects = [tomllib.loads((tree / name).read_text()) for name in read_config(tree).hashed if name.endswith("Project.toml")]
+        preferences: set[str] = set()
+        for project in image_project_paths(tree, read_config(tree)):
+            preferences.update(tomllib.loads(project.read_text()).get("preferences", {}))
+            for name in ("JuliaLocalPreferences.toml", "LocalPreferences.toml"):
+                try:
+                    preferences.update(tomllib.loads(project.with_name(name).read_text()))
+                except FileNotFoundError:
+                    continue
+                break
     except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError, ConfigError) as problem:
         return f"the tree's environment cannot be read: {problem}"
     moved = sorted(name for name, source in sources.items() if any(entry.get("git-tree-sha1", entry.get("path", "")) != source for entry in listed.get(name, [])))
@@ -691,7 +712,7 @@ def image_mismatch(tree: Path, manifest: str, sources: dict[str, str]) -> str:
     triggers = {name for names in extensions for name in ([names] if isinstance(names, str) else names)}
     if extra := sorted(triggers & (sources.keys() - listed.keys())):
         return f"the tree lacks {', '.join(extra)}, and the image activates extensions with them"
-    if chosen := sorted({name for project in projects for name in project.get("preferences", {})} & sources.keys()):
+    if chosen := sorted(preferences & sources.keys()):
         return f"the tree sets preferences of {', '.join(chosen)}, which an image ignores"
     return ""
 
