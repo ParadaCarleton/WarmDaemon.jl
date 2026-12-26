@@ -275,9 +275,10 @@ end
     answer() = 1
     end
     """
+    evaluated = "@enum Kind first_kind = (EXPANSIONS[] += 1)\n@static (EXPANSIONS[] += 1) > 0 ? 1 : 2\n"
     source, gate_module = load_gate_package(tree, name, original)
     W.record_stamps!(tree)
-    proposed = replace(original, "answer() = 1" => "answer() = @count_expansion 2\nother() = (1 = 2)")
+    proposed = replace(original, "answer() = 1" => "answer() = @count_expansion 2\n$(evaluated)other() = (1 = 2)")
     broken = @lock W.Revise.revise_lock begin
         replace_file(source, proposed)
         W.apply_edits(tree)

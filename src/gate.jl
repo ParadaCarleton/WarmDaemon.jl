@@ -76,21 +76,28 @@ function named_object(name::Expr, mod::Module)::Any
 end
 
 """
-Detect a call to a macro that Julia itself does not define. Expansion runs a macro, and a package's macro can keep state
-or be about to change. Julia's own macros, such as `@inbounds`, are safe to expand.
+Macros of Julia whose expansion only rewrites code. `@enum` and `@static` are absent, since they evaluate their arguments,
+and so is every macro of a package: its expansion can keep state, or the same edit can change it.
 """
-has_package_macro(statement::Any, mod::Module)::Bool = false
-function has_package_macro(statement::Expr, mod::Module)::Bool
+const REWRITING_MACROS = Set{Function}(getglobal(owner, Symbol("@", name)) for (owner, names) in (
+    Base => (:NamedTuple, :__DIR__, :__FILE__, :__LINE__, :__MODULE__, :__dot__, :assert, :async, :big_str, :boundscheck,
+             :cmd, :debug, :elapsed, :error, :eval, :fastmath, :generated, :inbounds, :info, :inline, :invokelatest,
+             :isdefined, :kwdef, :lazy_str, :lock, :noinline, :nospecialize, :propagate_inbounds, :r_str, :raw_str, :show,
+             :simd, :something, :sync, :time, :timed, :v_str, :view, :views, :warn),
+    Base.GC => (:preserve,), Threads => (:spawn, :threads)) for name in names)
+
+"""Detect a macro call that the syntax check leaves to Revise: any macro outside `REWRITING_MACROS`."""
+has_other_macro(statement::Any, mod::Module)::Bool = false
+function has_other_macro(statement::Expr, mod::Module)::Bool
     if statement.head === :macrocall
-        called = named_object(first(statement.args), mod)
-        called isa Function && Base.moduleroot(parentmodule(called)) in (Base, Core) || return true
+        named_object(first(statement.args), mod) in REWRITING_MACROS || return true
     end
-    return any(part -> has_package_macro(part, mod), statement.args)
+    return any(part -> has_other_macro(part, mod), statement.args)
 end
 
 """
 Add syntax errors in `path` to `problems`. Its code belongs to `mod` in package `root`.
-Follow literal includes to unvisited files. Leave the expansion of package macros to Revise.
+Follow literal includes to unvisited files. Leave every macro outside `REWRITING_MACROS` to Revise.
 """
 function check_file!(problems::AbstractVector{String}, checked::AbstractSet{String},
                      path::AbstractString, mod::Module, root::Module)::Nothing
@@ -118,12 +125,8 @@ function check_file!(problems::AbstractVector{String}, checked::AbstractSet{Stri
         else
             file = included_file(statement, path)
             isnothing(file) || return check_file!(problems, checked, file, mod, root)
-            has_package_macro(statement, mod) && return nothing
-            lowered = try
-                Meta.lower(mod, statement)
-            catch  # `@enum` and others evaluate their arguments, which may name a constant that this edit adds
-                nothing
-            end
+            has_other_macro(statement, mod) && return nothing
+            lowered = Meta.lower(mod, statement)
             Meta.isexpr(lowered, :error) && push!(problems, "$path:$line: $(first(lowered.args))")
         end
         return nothing
@@ -133,7 +136,7 @@ function check_file!(problems::AbstractVector{String}, checked::AbstractSet{Stri
 end
 
 """
-Find parse errors, and errors lowering the statements that call no package macro.
+Find parse errors, and errors lowering the statements whose macros are all in `REWRITING_MACROS`.
 Check only changed sources and their new includes.
 """
 function syntax_problems(sources::AbstractVector{StampedSource}, changed::AbstractVector{StampedSource})::Vector{String}

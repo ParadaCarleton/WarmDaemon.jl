@@ -200,7 +200,7 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - A run fails when Revise cannot apply an edit, or when it leaves an extension failed to load.
 - A revision that fails after it began applying edits leaves definitions half-applied. The next request restarts the daemon cold.
 - Before applying edits, warmd parses changed tracked sources and follows top-level includes with literal paths.
-- The check also lowers each statement whose macros are all Julia's own. It leaves a package's macros to Revise.
+- The check also lowers each statement whose macros only rewrite code, such as `@inbounds`. It leaves package macros, `@enum` and `@static` to Revise.
 - A syntax error found by this check fails the run before Revise changes definitions.
 - The gate queues each tracked file whose inode, mtime or size changed since the last gate stamped it. It stamps before Revise reads and does not wait for Revise's file watcher.
 - A change to a hashed Project or Manifest file installs in the running daemon.
