@@ -47,9 +47,12 @@ const BUNDLE = "tree.bundle"
 """The folder of the maps for the running Julia: another build can compile other code."""
 map_folder(store::Store)::String = joinpath(store.folder, Base.GIT_VERSION_INFO.commit_short)
 
+"""Keep the Git repository beside the lane's index."""
+git_folder(store::Store)::String = joinpath(dirname(store.index), "tree.git")
+
 """The variables that point Git at the private repository, for this process and its children."""
 git_variables(store::Store)::Vector{Pair{String, String}} =
-    ["GIT_DIR" => joinpath(store.folder, "tree.git"), "GIT_WORK_TREE" => store.tree, "GIT_INDEX_FILE" => store.index]
+    ["GIT_DIR" => git_folder(store), "GIT_WORK_TREE" => store.tree, "GIT_INDEX_FILE" => store.index]
 
 """Run Git on the private repository and return its output; `input` goes to its standard input."""
 function git(store::Store, arguments::AbstractString...; input::AbstractString = "")::String
@@ -62,11 +65,11 @@ Make the index hold the listed files of the tree as they are now, and nothing el
 Git reads only the files whose times changed since the last call.
 """
 function index_tree!(store::Store)::Nothing
-    if !isdir(joinpath(store.folder, "tree.git"))
-        mkpath(store.folder)
+    repository = git_folder(store)
+    if !isdir(repository)
         git(store, "init", "--quiet")
         # The daemon's tree also holds generated files. Only the listed ones count.
-        write(joinpath(store.folder, "tree.git", "info", "exclude"), "*\n")
+        write(joinpath(repository, "info", "exclude"), "*\n")
     end
     listed = filter(path -> islink(joinpath(store.tree, path)) || isfile(joinpath(store.tree, path)), readlines(store.listing))
     dropped = setdiff(split(git(store, "ls-files", "-z"), '\0'; keepempty = false), listed)

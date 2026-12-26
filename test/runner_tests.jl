@@ -871,3 +871,24 @@ end
     failed = only(outcome.outcomes)
     @test !outcome.passed && failed.name == "cannot prepare" && !failed.passed && isnothing(failed.body)
 end
+
+@testset "each lane has its own map Git reference" begin
+    root = mktempdir()
+    folder = joinpath(root, "maps")
+    lanes = map(("main", "side")) do name
+        state = joinpath(root, name)
+        tree = mkpath(joinpath(state, "tree"))
+        listing = joinpath(state, "tree.files")
+        write(joinpath(tree, "source.jl"), "# $name\n")
+        write(listing, "source.jl\n")
+        W.Skips.Store(folder, tree, listing, joinpath(state, "tree.index"))
+    end
+    main, side = lanes
+    W.Skips.index_tree!(main)
+    W.Skips.index_tree!(side)
+    main_commit = W.Skips.commit_tree!(main)
+    side_commit = W.Skips.commit_tree!(side)
+    W.Skips.git(main, "update-ref", "refs/heads/map", main_commit)
+    W.Skips.git(side, "update-ref", "refs/heads/map", side_commit)
+    @test chomp(W.Skips.git(main, "rev-parse", "refs/heads/map")) == main_commit != side_commit
+end
