@@ -321,7 +321,14 @@ function serve_request(request::Request, script_module::Module)::Int
     watch_client(client, busy)
     # The load reads the daemon's environment: a client's would set what every later run's packages saw at their start.
     loaded || load_for_first_run()
-    problem = loaded ? apply_edits(SETTINGS[].tree) : nothing
+    problem = if loaded
+        open(ENV["WARMD_SYNC_LOCK"], "a") do sync_lock
+            flock_exclusive(sync_lock)
+            apply_edits(SETTINGS[].tree)
+        end
+    else
+        nothing
+    end
     if !isnothing(problem)
         println(stderr, "warmd: the run fails: ", problem)
         flush(stderr)

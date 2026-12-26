@@ -2787,6 +2787,28 @@ def test_a_live_daemon_fails_a_run_with_a_syntax_error_and_stays(live: tuple[Pat
 
 
 @JULIA_TESTS
+def test_a_live_revision_holds_the_sync_lock(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    source_name = "Toy/src/Toy.jl"
+    source = "module Toy\nanswer() = 1\nend\n"
+    files = {**LIVE_FILES, source_name: source, "answer.jl": "using Toy\nprintln(Toy.answer())\n"}
+    with own_daemon(repo, files, LIVE_CONFIG) as state:
+        live = (state, repo)
+        first = live_client(live, "run", "answer.jl")
+        assert first.returncode == 0 and first.stdout.strip() == "1", first.stdout + first.stderr
+        (repo / source_name).write_text("""module Toy
+const CHECK_SYNC_LOCK = open(ENV["WARMD_SYNC_LOCK"], "a") do sync_lock
+    fd_number = reinterpret(Cint, fd(sync_lock))
+    ccall(:flock, Cint, (Cint, Cint), fd_number, Cint(2 | 4)) != 0 || error("sync lock is free during revision")
+end
+answer() = 2
+end
+""")
+        revised = live_client(live, "run", "answer.jl")
+        assert revised.returncode == 0 and revised.stdout.strip() == "2", revised.stdout + revised.stderr
+
+
+@JULIA_TESTS
 def test_a_live_daemon_restarts_after_a_revision_throws_while_evaluating(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     source = repo / "Toy" / "src" / "Toy.jl"
