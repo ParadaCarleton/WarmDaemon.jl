@@ -244,9 +244,10 @@ function revise_pending!()::Union{Nothing, String}
 end
 
 """
-Install a changed environment and apply every pending edit of `tree`; return why the run must fail, or `nothing`. A
-syntax error in a changed file fails the run before any edit applies, so the daemon needs no restart. Cached
-test setups hold values of the old code, so they build again after a change. Revise's log records go to the journal.
+Check changed sources before applying revisions.
+Install a changed environment and apply the edits in `tree`.
+Return the reason to fail the run, or `nothing` on success.
+Discard cached setups after a revision. Send Revise's log records to the journal.
 """
 function apply_edits(tree::AbstractString)::Union{Nothing, String}
     Revise.active[] || return "Revise is inactive. Enable it before running warmd."

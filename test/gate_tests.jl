@@ -189,8 +189,8 @@ end
 end
 
 """
-A package `name` of two files: `answer() = 1` in the first and `other() = 1` in the second. Return the paths of both and
-the module.
+Load package `name` with `answer() = 1` and `other() = 1` in separate files.
+Return the file paths and the loaded module.
 """
 function load_two_files(tree::AbstractString, name::AbstractString)::Tuple{String, String, Module}
     mkpath(joinpath(tree, name, "src"))
