@@ -10,6 +10,13 @@ Threads.nthreads() >= 2 || error("run the tests on at least 2 threads: items mus
     @test W.Pkg.is_manifest_current(pkgdir(W)) === true
 end
 
+@testset "Mooncake compatibility requires the cache reset API" begin
+    project = W.TOML.parsefile(joinpath(pkgdir(W), "Project.toml"))
+    compatible = W.Pkg.Types.semver_spec(project["compat"]["Mooncake"])
+    @test v"0.5.26" ∉ compatible
+    @test v"0.5.27" ∈ compatible
+end
+
 include("test_order_tests.jl")
 include("runner_tests.jl")
 include("request_tests.jl")
