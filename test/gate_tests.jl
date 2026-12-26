@@ -666,34 +666,54 @@ end
     @test ended(parent, below)
 end
 
-@testset "no installer starts once the exit began" begin
-    # The exiting process asks for an install after its last scan. The installer would leave a mark beside the project.
+@testset "no installer outlives the exit" begin
     mktempdir() do directory
+        # The artifact selector of the project's package runs in the installer's own processes, so it records each start.
         project, mark = joinpath(directory, "Project.toml"), joinpath(directory, "started")
-        write(project, "")
+        package = joinpath(directory, "Selecting")
+        mkpath(joinpath(package, "src"))
+        mkpath(joinpath(package, ".pkg"))
+        write(joinpath(package, "Project.toml"), "name = \"Selecting\"\nuuid = \"0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a11\"\nversion = \"0.1.0\"\n")
+        write(joinpath(package, "src", "Selecting.jl"), "module Selecting end\n")
+        write(joinpath(package, "Artifacts.toml"), "")
+        write(joinpath(package, ".pkg", "select_artifacts.jl"), "write($(repr(mark)), \"started\")\n")
+        write(project, "[deps]\nSelecting = \"0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a11\"\n\n[sources]\nSelecting = {path = \"Selecting\"}\n")
+        run(`$(Base.julia_cmd()) --startup-file=no --project=$directory -e "using Pkg; Pkg.resolve(io = devnull)"`)
+        """Run `code` in a process that has loaded warmd; return its exit code and output."""
+        function finished(code::AbstractString)::@NamedTuple{exitcode::Int, output::String}
+            output = IOBuffer()
+            process = run(pipeline(ignorestatus(`$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$(dirname(@__DIR__)) -e $("using WarmDaemon\n" * code)`); stdout = output, stderr = devnull))
+            return (; process.exitcode, output = String(take!(output)))
+        end
+        rm(mark; force = true)
         install = "WarmDaemon.instantiate_project!($(repr(project)), devnull)"
-        run_code(code::AbstractString)::Base.Process =
-            run(pipeline(ignorestatus(`$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$(dirname(@__DIR__)) -e $("using WarmDaemon\n" * code)`); stderr = devnull))
-        # The install itself works, so the second case tests the lock.
-        @test success(run_code("$install; write($(repr(mark)), \"installed\")"))
-        @test isfile(mark)
+        @test finished(install).exitcode == 0
+        @test isfile(mark)  # an installer that starts leaves the mark
         rm(mark)
-        # The scan starts the install on another thread, waits, and lets the exit go on.
+
+        # The last scan is over when another task asks for an install.
         late = """
-            late = Ref{Task}()
-            WarmDaemon.eval(quote
-                function kill_children()
-                    Main.late[] = Threads.@spawn begin
-                        \$(Main).WarmDaemon.instantiate_project!($(repr(project)), devnull)
-                        write($(repr(mark)), "installed")
-                    end
-                    sleep(3)
-                end
-            end)
+            WarmDaemon.eval(:(kill_children() = (Threads.@spawn(instantiate_project!($(repr(project)), devnull)); sleep(4))))
             Base.invokelatest(WarmDaemon.hard_exit, 7)
             """
-        done = run_code(late)
-        @test done.exitcode == 7
+        @test finished(late).exitcode == 7
         @test !isfile(mark)
+
+        # A launch holds the lock when the exit begins. The exit waits for it, then ends what it launched.
+        launching = """
+            held = Channel{Nothing}(1)
+            Threads.@spawn @lock WarmDaemon.INSTALLER_LAUNCH begin
+                put!(held, nothing)
+                sleep(3)
+                println(getpid(run(`sleep 300`; wait = false)))
+                flush(stdout)
+            end
+            take!(held)
+            WarmDaemon.hard_exit(7)
+            """
+        ended = finished(launching)
+        @test ended.exitcode == 7
+        launched = parse(Int, ended.output)
+        @test timedwait(() -> ccall(:kill, Cint, (Cint, Cint), launched, 0) != 0, 30) === :ok
     end
 end
