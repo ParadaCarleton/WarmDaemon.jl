@@ -19,6 +19,7 @@ struct Store
     tree::String
     listing::String
     index::String
+    code_hash::String
 end
 
 """The paths of the suite, relative to the tree: the tests, the sources that the map covers, the settings file and the test project."""
@@ -50,9 +51,12 @@ bundle_path(folder::AbstractString, commit::AbstractString)::String = joinpath(f
 """The folder of the maps for the running Julia: another build can compile other code."""
 map_folder(store::Store)::String = joinpath(store.folder, Base.GIT_VERSION_INFO.commit_short)
 
-"""Record the platform and the project environment of the compiled bodies. The thread count stays out: boxes with other counts compile the same calls."""
+"""
+Identify the platform, installed runner and project environment of the compiled bodies.
+The map covers calls across thread counts.
+"""
 function map_environment(store::Store, sources::AbstractVector{<:AbstractString}, project::AbstractString)::String
-    return string(Sys.MACHINE, ' ', Fallout.environment_digest(store.tree, sources, project))
+    return string(Sys.MACHINE, ' ', store.code_hash, ' ', Fallout.environment_digest(store.tree, sources, project))
 end
 
 """Keep the Git repository beside the lane's index."""

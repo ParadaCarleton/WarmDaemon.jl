@@ -887,7 +887,7 @@ end
         listing = joinpath(state, "tree.files")
         write(joinpath(tree, "source.jl"), "# $name\n")
         write(listing, "source.jl\n")
-        W.Skips.Store(folder, tree, listing, joinpath(state, "tree.index"))
+        W.Skips.Store(folder, tree, listing, joinpath(state, "tree.index"), "runner")
     end
     main, side = lanes
     W.Skips.index_tree!(main)
@@ -901,7 +901,7 @@ end
 
 @testset "a box with no map needs no Git index for selection" begin
     state = mktempdir()
-    store = W.Skips.Store(joinpath(state, "maps"), state, joinpath(state, "missing.files"), joinpath(state, "tree.index"))
+    store = W.Skips.Store(joinpath(state, "maps"), state, joinpath(state, "missing.files"), joinpath(state, "tree.index"), "runner")
     @test isnothing(W.Skips.select(store))
     @test !isdir(W.Skips.git_folder(store))
 end
@@ -928,10 +928,32 @@ end
     @test read(bundle, String) == "new bundle"
 end
 
-@testset "coverage maps identify the platform that compiled them" begin
+@testset "coverage maps identify their platform and runner" begin
     state = mktempdir()
-    store = W.Skips.Store(state, state, joinpath(state, "tree.files"), joinpath(state, "tree.index"))
+    tree = mkpath(joinpath(state, "tree"))
+    folder, listing, index = joinpath(state, "maps"), joinpath(state, "tree.files"), joinpath(state, "tree.index")
+    store = W.Skips.Store(folder, tree, listing, index, "producer")
+    other_runner = W.Skips.Store(folder, tree, listing, index, "consumer")
     @test startswith(W.Skips.map_environment(store, String[], "."), "$(Sys.MACHINE) ")
+    write(joinpath(tree, "tests.jl"), "@testset \"known\" begin\n    @test true\nend\n")
+    write(listing, "tests.jl\n")
+    paths = W.Skips.Paths("tests.jl", String[], "tests.jl", ".")
+    commit = W.Skips.snapshot!(store, paths)
+    write(joinpath(mkpath(W.Skips.map_folder(store)), "map.toml"), """
+    [meta]
+    commit = "$commit"
+    layout = "entry"
+    tests = "tests.jl"
+    runner = "tests.jl"
+    sources = []
+    [definitions]
+    [testsets.known]
+    status = "ok"
+    ms = 1
+    [testsets.known.functions]
+    """)
+    @test W.skippable_items(W.Skips.select(store)) == Set(["known"])
+    @test isnothing(W.Skips.select(other_runner))
 end
 
 @testset "skip sources must be existing directories inside the tree" begin
