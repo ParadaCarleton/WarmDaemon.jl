@@ -330,7 +330,7 @@ end
     @test Base.invokelatest(() -> package.Point(1)()) === :run
     @test Base.invokelatest(Core.kwcall, (warmd_probe = true,)) === :raw_keyword
     @test called(:keyword, 1) == -5 && called(:keyword, 1; scale = 2) == -2 && called(:Point, "abc").a == 3
-    @test all(isempty, W.given_methods(W.ScriptRun(script_module, Base.get_world_counter(), script_run.files)))
+    @test all(isempty, W.given_methods(W.ScriptRun(script_module)))
     # Regression: a rule compiled against a run's method outlived the method.
     seen = String[]
     """Record the caller's result after cleanup."""
@@ -439,12 +439,11 @@ end
             @test occursin("the script or a package defined $name()", Base.invokelatest(W.delete_lent_methods!, script_run))
             @test Base.invokelatest(Base.invokelatest(getglobal, unknown.module, unknown.name)) === :text
         end
-        # The functions of a module in `Main`, such as a test item's, are no package's.
-        script_run = finished_run("const Scratch = Module(:Scratch)\nBase.include_string(Scratch, \"scratch(; level = 1) = level\")")
-        @test all(isempty, W.given_methods(script_run))
-        @test Base.invokelatest(W.delete_lent_methods!, script_run) === nothing
-        scratch = Base.invokelatest(getglobal, script_module, :Scratch)
-        @test Base.invokelatest(Base.invokelatest(getglobal, scratch, :scratch); level = 2) == 2
+        persistent = Core.eval(Main, :(module PersistentSetup; read_setting() = :original; end))
+        script_run = finished_run("Base.include_string(Main.PersistentSetup, \"read_setting() = :override\")")
+        unknown = only(W.given_methods(script_run).unknown)
+        @test unknown.module === persistent && unknown.name === :read_setting
+        @test occursin("read_setting()", Base.invokelatest(W.delete_lent_methods!, script_run))
         # A run loads a package from its image and gives a method to the closure in it.
         script_run = finished_run("using Fresh\nBase.include_string(Fresh, \"(::typeof(callback))() = :text\")")
         fresh = Base.invokelatest(getglobal, script_module, :Fresh)

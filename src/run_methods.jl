@@ -1,12 +1,15 @@
-"""Whether `candidate` is `script_module` or a submodule of it."""
-function in_run(candidate::Module, script_module::Module)::Bool
-    while candidate !== script_module
+"""Check whether `candidate` is in `roots` or is a submodule of one of them."""
+function in_run(candidate::Module, roots::Union{Tuple{Module}, AbstractSet{Module}})::Bool
+    while !(candidate in roots)
         parent = parentmodule(candidate)
         parent === candidate && return false
         candidate = parent
     end
     return true
 end
+
+"""Check whether `candidate` is `root` or one of its submodules."""
+in_run(candidate::Module, root::Module)::Bool = in_run(candidate, (root,))
 
 """The callee's type in a method's `signature`. A method with keywords has a second method, `kwcall(keywords, f, arguments...)`."""
 function callee_type(signature::Type)::Any
@@ -15,9 +18,9 @@ function callee_type(signature::Type)::Any
 end
 
 """Check whether every callee of `signature` belongs to this run."""
-function callee_in_run(signature::Type, script_module::Module)::Bool
+function callee_in_run(signature::Type, modules::AbstractSet{Module})::Bool
     callee = callee_type(signature)
-    return callee isa Union{Type, TypeVar} && type_in_run(callee, script_module)
+    return callee isa Union{Type, TypeVar} && type_in_run(callee, modules)
 end
 
 """Whether `method` is the first of a closure. A new closure's method replaces no other."""
@@ -34,23 +37,28 @@ function described_type(@nospecialize(type::Type))::Union{Type, TypeVar}
 end
 
 """Check whether all types allowed by a callee signature belong to this run."""
-type_in_run(bound::TypeVar, script_module::Module)::Bool = type_in_run(bound.ub, script_module)
-function type_in_run(@nospecialize(type::Type), script_module::Module)::Bool
+type_in_run(bound::TypeVar, modules::AbstractSet{Module})::Bool = type_in_run(bound.ub, modules)
+function type_in_run(@nospecialize(type::Type), modules::AbstractSet{Module})::Bool
     unwrapped = Base.unwrap_unionall(type)
     if unwrapped isa Union
-        return type_in_run(unwrapped.a, script_module) && type_in_run(unwrapped.b, script_module)
+        return type_in_run(unwrapped.a, modules) && type_in_run(unwrapped.b, modules)
     end
-    Base.isType(unwrapped) && return type_in_run(described_type(unwrapped), script_module)
-    return unwrapped isa DataType && in_run(parentmodule(unwrapped), script_module)
+    Base.isType(unwrapped) && return type_in_run(described_type(unwrapped), modules)
+    return unwrapped isa DataType && in_run(parentmodule(unwrapped), modules)
 end
 
-"""One run of a script or of a suite's test items: its module, the world age before it, and its files with those that they include."""
+"""The world age before a run, plus the run's modules and files."""
 struct ScriptRun
     script_module::Module
     world::UInt
     files::Base.Lockable{Set{Symbol}, ReentrantLock}
+    modules::Base.Lockable{Set{Module}, ReentrantLock}
 end
-ScriptRun(script_module::Module) = ScriptRun(script_module, Base.get_world_counter(), Base.Lockable(Set{Symbol}()))
+
+"""Start a method record for `script_module` at the current world age."""
+function ScriptRun(script_module::Module)
+    return ScriptRun(script_module, Base.get_world_counter(), Base.Lockable(Set{Symbol}()), Base.Lockable(Set([script_module])))
+end
 
 """
 The files that packages and other code outside a run included since the daemon started, each with the world age before its
@@ -60,6 +68,13 @@ const OTHER_FILES = Base.Lockable(Dict{Symbol, UInt}())
 
 """The run that the current task belongs to; `nothing` outside a run."""
 const SCRIPT_RUN = Base.ScopedValues.ScopedValue{Union{Nothing, ScriptRun}}(nothing)
+
+"""Record a setup or item module the runner created during this request."""
+function note_run_module!(mod::Module)::Nothing
+    script_run = SCRIPT_RUN[]
+    isnothing(script_run) || @lock script_run.modules push!(script_run.modules[], mod)
+    return nothing
+end
 
 """Count `files` as files of the current run."""
 function add_run_files!(files::AbstractVector{<:AbstractString})::Nothing
@@ -95,21 +110,22 @@ end
 in_image(method::Method)::Bool = ccall(:jl_object_in_image, UInt8, (Any,), method) != 0
 
 """
-The methods that came during `script_run` for functions and types outside it: `lent` by the run, and `unknown`, whose giver
-warmd cannot tell. A lent method stands in the run's module or in one of its files (`@eval Package f() = 1`,
-`Base.include(Package, file)`). Images and the files that other code included during the run explain the other code's
-methods; a new closure in a macro call can carry the macro's file, or none, and needs no explanation. A function of a module
-in `Main`, such as a test item's, needs none either: it replaces no package's method. An unknown one can come from text that the run or a package evaluated (`include_string`).
-One stand-in stays: text that a run evaluates under the name of a file that a package includes during the same run.
+Classify new methods on functions and types outside the run's modules.
+A lent method belongs to the script module or comes from one of the run's files.
+Package images and files included by other code during the run explain methods from outside the run.
+A closure's first method can carry the macro's filename or no filename.
+An unexplained method is unknown, for example from `include_string` into a persistent module.
+Text evaluated under a filename included by a package in the same run can escape classification.
 """
 function given_methods(script_run::ScriptRun)::@NamedTuple{lent::Vector{Method}, unknown::Vector{Method}}
     script_module, lent, unknown = script_run.script_module, Method[], Method[]
     files, others = @lock(script_run.files, copy(script_run.files[])), @lock(OTHER_FILES, copy(OTHER_FILES[]))
+    modules = @lock script_run.modules copy(script_run.modules[])
     Base.visit(Core.methodtable) do method
-        method.primary_world > script_run.world && !callee_in_run(method.sig, script_module) || return
+        method.primary_world > script_run.world && !callee_in_run(method.sig, modules) || return
         if in_run(method.module, script_module) || method.file in files
             push!(lent, method)
-        elseif !(callee_in_run(method.sig, Main) || get(others, method.file, UInt(0)) >= script_run.world || in_image(method) || starts_closure(method))
+        elseif !(get(others, method.file, UInt(0)) >= script_run.world || in_image(method) || starts_closure(method))
             push!(unknown, method)
         end
         return

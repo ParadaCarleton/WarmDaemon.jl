@@ -127,7 +127,13 @@ function setup_module(name::Symbol, setups::Dict{Symbol, Expr})::Module
     haskey(setups, name) || error("no @testsetup named $name")
     source_hash, record = hash(setups[name]), "setup $name"
     current = get(SETUP_HASHES, name, nothing) == source_hash && unchanged(INCLUDES[record])
-    current || (INCLUDES[record] = recorded_includes(() -> Core.eval(Main, setups[name])); SETUP_HASHES[name] = source_hash)
+    if !current
+        INCLUDES[record] = recorded_includes() do
+            Core.eval(Main, setups[name])
+            note_run_module!(Base.invokelatest(getfield, Main, name))
+        end
+        SETUP_HASHES[name] = source_hash
+    end
     return Base.invokelatest(getfield, Main, name)
 end
 
@@ -149,6 +155,7 @@ function item_module(item::Item, setups::Dict{Symbol, Expr})::Module
     key = string(item.name, ":", hash((item.body, [(hash(setups[name]), INCLUDES["setup $name"]) for name in item.setups])))
     haskey(MODULES, key) && unchanged(INCLUDES[key]) && return MODULES[key]
     mod = Module(:WarmItem)
+    note_run_module!(mod)
     included = recorded_includes(() -> build_item!(mod, item))
     for old in [each for each in keys(MODULES) if startswith(each, item.name * ":")]
         delete!(MODULES, old)

@@ -582,10 +582,11 @@ end
         @testsetup module StandaloneStartup
             const RUN = Main.TREE_STARTUP_RUNS
             const ITEMS_RUN = Threads.Atomic{Int}(0)
+            Base.include_string(@__MODULE__, "setting() = 42")
         end
         @testitem "sees the package and the current startup" setup = [StandaloneStartup] begin
             Threads.atomic_add!(StandaloneStartup.ITEMS_RUN, 1)
-            @test TreeUnderTest.answer() == 42
+            @test TreeUnderTest.answer() == StandaloneStartup.setting()
             @test Main.TreePreloadOnly.loaded()
             @test StandaloneStartup.RUN == Main.TREE_STARTUP_RUNS
         end
@@ -608,7 +609,9 @@ end
         write(items, passing)
         @test W.run_tree(tree)
         @test Base.invokelatest(() -> Main.StandaloneStartup.ITEMS_RUN[]) == 1
-        @test W.run_tree(tree)
+        script_run = W.ScriptRun(Module(:StandaloneRunner))
+        @test Base.ScopedValues.with(() -> W.run_tree(tree), W.SCRIPT_RUN => script_run)
+        @test all(isempty, W.given_methods(script_run))
         @test W.SETTINGS[] === previous_settings
         @test W.SKIP_MODULE[] === previous_skip_module
         @test LOAD_PATH == previous_load_path
