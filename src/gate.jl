@@ -26,17 +26,26 @@ function record_stamps!(tree::AbstractString)::Nothing
     return nothing
 end
 
+const StampedSource = @NamedTuple{data::Revise.PkgData, file::String, full::String, stamp::Tuple{UInt64, Float64, Int64}}
+
+"""Snapshot each source and its stamp before any revision reads it."""
+function source_stamps(tree::AbstractString)::Vector{StampedSource}
+    return [(; data, file, full, stamp = file_stamp(full)) for (data, file, full) in tracked_files(tree)]
+end
+
+"""Select sources that differ from the last recorded stamps."""
+function changed_sources(sources::AbstractVector{StampedSource})::Vector{StampedSource}
+    return filter(source -> get(READ_STAMPS, source.full, nothing) != source.stamp, sources)
+end
+
 """
-Stamp each tracked file, and queue for revision each one whose stamp differs from `READ_STAMPS` or has none; return their
-count. The stamps replace `READ_STAMPS` before Revise reads, so a replacement after them queues again at the next gate
-and revises to no change. Revise's file watcher queues the same files, at a time nothing bounds.
+Store the snapshot and queue its changed files. Return the number of queued files.
+A replacement after the snapshot can queue again at the next gate.
 """
-function stamp_and_queue!(tree::AbstractString)::Int
-    tracked = [(data, file, full, file_stamp(full)) for (data, file, full) in tracked_files(tree)]
-    changed = [(data, file) for (data, file, full, stamp) in tracked if get(READ_STAMPS, full, nothing) != stamp]
+function stamp_and_queue!(sources::AbstractVector{StampedSource}, changed::AbstractVector{StampedSource})::Int
     empty!(READ_STAMPS)
-    foreach(((_, _, full, stamp),) -> READ_STAMPS[full] = stamp, tracked)
-    @lock Revise.revise_lock union!(Revise.revision_queue, changed)
+    foreach(source -> READ_STAMPS[source.full] = source.stamp, sources)
+    @lock Revise.revise_lock union!(Revise.revision_queue, ((source.data, source.file) for source in changed))
     return length(changed)
 end
 
@@ -85,16 +94,17 @@ end
 
 """
 Find parse errors and errors lowering statements free of macro calls.
-Check files in `tree` that changed since `READ_STAMPS`.
+Check only changed sources and their new includes.
 """
-function syntax_problems(tree::AbstractString)::Vector{String}
-    tracked = tracked_files(tree)
-    checked = Set{String}(full for (_, _, full) in tracked if get(READ_STAMPS, full, nothing) == file_stamp(full))
+function syntax_problems(sources::AbstractVector{StampedSource}, changed::AbstractVector{StampedSource})::Vector{String}
     problems = String[]
-    for (data, file, full) in tracked
-        modules = keys(Revise.fileinfo(data, file).mod_exs_infos)
-        root = Base.root_module(data.info.id)
-        check_file!(problems, checked, full, isempty(modules) ? root : first(modules), root)
+    isempty(changed) && return problems
+    checked = Set{String}(source.full for source in sources)
+    foreach(source -> delete!(checked, source.full), changed)
+    for source in changed
+        modules = keys(Revise.fileinfo(source.data, source.file).mod_exs_infos)
+        root = Base.root_module(source.data.info.id)
+        check_file!(problems, checked, source.full, isempty(modules) ? root : first(modules), root)
     end
     return problems
 end
@@ -225,9 +235,11 @@ function apply_edits(tree::AbstractString)::Union{Nothing, String}
     Revise.active[] || return "Revise is inactive. Enable it before running warmd."
     with_logger(ConsoleLogger(JOURNAL[])) do
         try
-            broken = syntax_problems(tree)
+            sources = source_stamps(tree)
+            edited = changed_sources(sources)
+            broken = syntax_problems(sources, edited)
             isempty(broken) || return "Syntax errors, so no edit was applied:\n" * join(broken, "\n")
-            changed = stamp_and_queue!(tree) > 0
+            changed = stamp_and_queue!(sources, edited) > 0
             changed |= follow_environment!(tree)
             problem = revise_pending!()
             (changed || !isnothing(problem)) && forget_setups!()

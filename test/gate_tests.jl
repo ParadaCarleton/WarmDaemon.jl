@@ -37,7 +37,7 @@ end
     end
     @test restart === nothing
     @test Base.invokelatest(gate_module.answer) == 2
-    @test W.stamp_and_queue!(tree) == 0
+    @test isempty(W.changed_sources(W.source_stamps(tree)))
 end
 
 @testset "the gate's stamps come before Revise reads, so a later replacement queues at the next gate" begin
@@ -45,14 +45,18 @@ end
     tree = mktempdir()
     source, _ = load_gate_package(tree, "GateOrder")
     W.record_stamps!(tree)
-    stamped = @lock W.Revise.revise_lock begin
+    @lock W.Revise.revise_lock begin
         replace_file(source, "module GateOrder\nanswer() = 2\nend\n")
-        W.stamp_and_queue!(tree)
+        snapshot = W.source_stamps(tree)
+        edited = W.changed_sources(snapshot)
+        checked_stamp = W.file_stamp(source)
+        @test isempty(W.syntax_problems(snapshot, edited))
+        replace_file(source, "module GateOrder\nanswer() = 3\nend\n")
+        @test W.stamp_and_queue!(snapshot, edited) == 1
+        @test W.READ_STAMPS[source] == checked_stamp
+        @test length(W.changed_sources(W.source_stamps(tree))) == 1
     end
-    @test stamped == 1 && W.READ_STAMPS[source] == W.file_stamp(source)
-    replace_file(source, "module GateOrder\nanswer() = 3\nend\n")
-    @test W.stamp_and_queue!(tree) == 1
-    W.Revise.revise(; throw = true)
+    @test W.apply_edits(tree) === nothing
 end
 
 @testset "the gate revises a package that loaded after its stamps were recorded" begin
