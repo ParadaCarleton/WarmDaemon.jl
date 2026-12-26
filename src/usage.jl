@@ -190,7 +190,7 @@ end
 
 include("steps.jl")
 
-"""Visit each profile block with its thread, sleep flag, and innermost-first frames."""
+"""Visit each profile block with its thread, sleep flag, innermost-first frames, and the CPU's cycle clock."""
 function each_profile_sample(visit::Visit, data::AbstractVector{<:Unsigned}, lookup::AbstractDict)::Nothing where {Visit}
     first_word = firstindex(data)
     for index in eachindex(data)
@@ -200,54 +200,61 @@ function each_profile_sample(visit::Visit, data::AbstractVector{<:Unsigned}, loo
         thread = Int(data[index - Profile.META_OFFSET_THREADID])
         asleep = data[index - Profile.META_OFFSET_SLEEPSTATE] == 2
         frames = Iterators.flatten(get(lookup, word, ()) for word in words)
-        visit(thread, asleep, frames)
+        visit(thread, asleep, frames, data[index - Profile.META_OFFSET_CPUCYCLECLOCK])
     end
     return nothing
 end
 
 """
-The samples of the default threads in each state, of the working ones by source file, and each tick of the sampler.
-`data` and `lookup` come from `Profile.retrieve`. A tick ends when a thread comes a second time.
+The time that each tick stands for, from the `clocks` at which the ticks began: half of the gap on each side.
+The mean is 1, so weighted counts stay counts of ticks. A tick lasts as long as its stacks take to unwind: equal weights
+gave the collector 41% of a fit's thread time where Julia's own counter gave 23%, since a stopped thread unwinds faster.
 """
-function thread_counts(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, own::Sources)::NamedTuple
-    states, files = Dict{Symbol, Int}(), Dict{String, Int}()
+function tick_weights(clocks::AbstractVector{<:Unsigned})::Vector{Float64}
+    gaps = Float64[later > earlier ? later - earlier : 0 for (earlier, later) in zip(clocks, Iterators.drop(clocks, 1))]
+    weights = ([0.0; gaps] .+ [gaps; 0.0]) ./ 2
+    total = sum(weights)
+    return iszero(total) ? ones(length(clocks)) : weights .* (length(clocks) / total)
+end
+
+"""
+The ticks of the sampler. `data` and `lookup` come from `Profile.retrieve`. A tick ends when a thread comes a second time.
+"""
+function thread_ticks(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, own::Sources)::Vector{ThreadTick}
     pool = Threads.threadpooltids(:default)
-    ticks, seen, stacks, busy = ThreadTick[], Set{Int}(), Stack[], 0
-    function close_tick!()::Nothing
-        isempty(seen) || push!(ticks, ThreadTick(busy, copy(stacks)))
-        empty!(seen)
-        empty!(stacks)
-        busy = 0
-        return nothing
-    end
-    each_profile_sample(data, lookup) do thread, asleep, frames
-        thread in seen && close_tick!()
+    clocks, samples, seen = UInt64[], Vector{ThreadSample}[], Set{Int}()
+    each_profile_sample(data, lookup) do thread, asleep, frames, clock
+        if isempty(seen) || thread in seen
+            empty!(seen)
+            push!(clocks, clock)
+            push!(samples, ThreadSample[])
+        end
         push!(seen, thread)
         thread in pool || return
         (; state, file) = thread_state(frames, asleep, own)
-        states[state] = get(states, state, 0) + 1
-        isnothing(file) || (files[file] = get(files, file, 0) + 1)
-        state === :idle && return
-        busy += 1
-        push!(stacks, own_functions(frames, own))
+        push!(last(samples), ThreadSample(state, file, state === :idle ? Stack() : own_functions(frames, own)))
     end
-    close_tick!()
-    return (; states, files, ticks)
+    return ThreadTick.(tick_weights(clocks), samples)
 end
 
 """Lines that give the mean number of the `threads` default threads in each state, and the files with the most work."""
-function thread_lines(states::AbstractDict{Symbol, <:Integer}, files::AbstractDict{String, <:Integer}, threads::Integer)::Vector{String}
-    samples = sum(values(states); init = 0)
-    samples == 0 && return ["threads: no default-thread samples"]
-    mean_threads(count::Integer)::String = tenths(threads * count / samples)
-    part(label::AbstractString, state::Symbol)::String = "$label $(mean_threads(get(states, state, 0)))"
-    line = "threads (mean of $threads, $samples samples): " * join([
+function thread_lines(ticks::AbstractVector{ThreadTick}, threads::Integer)::Vector{String}
+    states, files = Dict{Symbol, Float64}(), Dict{String, Float64}()
+    for tick in ticks, sample in tick.samples
+        states[sample.state] = get(states, sample.state, 0.0) + tick.weight
+        isnothing(sample.file) || (files[sample.file] = get(files, sample.file, 0.0) + tick.weight)
+    end
+    total = sum(values(states); init = 0.0)
+    total == 0 && return ["threads: no default-thread samples"]
+    mean_threads(weight::Real)::String = tenths(threads * weight / total)
+    part(label::AbstractString, state::Symbol)::String = "$label $(mean_threads(get(states, state, 0.0)))"
+    line = "threads (mean of $threads, $(sum(tick -> length(tick.samples), ticks)) samples): " * join([
         part("working", :work), part("in CUDA calls or waits", :cuda), part("stopped for the collector", :collector),
         part("idle", :idle), part("other", :other),
     ], ", ")
     isempty(files) && return [line]
     busiest = first(sort!(collect(files); by = last, rev = true), TOP_FILES)
-    return [line, "work by file: " * join(["$file $(mean_threads(count))" for (file, count) in busiest], ", ")]
+    return [line, "work by file: " * join(["$file $(mean_threads(weight))" for (file, weight) in busiest], ", ")]
 end
 
 """Report GPU readings from `text`. Each line gives a device index and utilization percentage."""
@@ -339,8 +346,8 @@ function start_samples(own::Sources, delay::Real)::Function
             if ours
                 data, lookup = Profile.retrieve()
                 read_samples(data, lookup)
-                (; states, files, ticks) = thread_counts(data, lookup, own)
-                append!(lines, thread_lines(states, files, Threads.nthreads(:default)))
+                ticks = thread_ticks(data, lookup, own)
+                append!(lines, thread_lines(ticks, Threads.nthreads(:default)))
                 append!(lines, step_lines(ticks, Threads.nthreads(:default)))
             else
                 lines = ["threads: not sampled, since the script used the profiler"]

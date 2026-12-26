@@ -39,18 +39,39 @@ end
     thread = first(Threads.threadpooltids(:default))
     data = UInt[11, thread, 1, 1, 1, 0, 0]
     lookup = Dict(UInt(11) => [frame(:solve, "$TREE/src/solve.jl")])
-    counts = U.thread_counts(data, lookup, view(OWN, :))
-    @test counts.files == Dict("src/solve.jl" => 1)
-    @test only(only(counts.ticks).stacks) == [U.FunctionKey("solve", "src/solve.jl")]
+    sample = only(only(U.thread_ticks(data, lookup, view(OWN, :))).samples)
+    @test sample.file == "src/solve.jl"
+    @test sample.stack == [U.FunctionKey("solve", "src/solve.jl")]
+end
+
+"""A tick of `weight` with a thread in `file` for each of the `stacks`, and `idle` idle threads."""
+tick(stacks::AbstractVector{U.Stack}; weight::Real = 1.0, idle::Integer = 0, file::AbstractString = "a.jl")::U.ThreadTick =
+    U.ThreadTick(weight, [[U.ThreadSample(:work, file, stack) for stack in stacks]; fill(U.ThreadSample(:idle, nothing, U.Stack()), idle)])
+
+@testset "a tick counts for the time between its neighbors, so slow sweeps do not hide their threads" begin
+    # Regression: threads stopped for the collector unwind fast, so their many short ticks read as 41% of a run instead of 23%.
+    @test U.tick_weights(UInt64[10, 20, 60]) == [5, 25, 20] .* (3 / 50)
+    @test U.tick_weights(UInt64[7]) == [1.0]
+    @test isempty(U.tick_weights(UInt64[]))
+    # A clock that steps back, as after a move to a CPU with another counter, adds no time.
+    @test U.tick_weights(UInt64[10, 5, 15]) == [0, 5, 5] .* (3 / 10)
+    thread = first(Threads.threadpooltids(:default))
+    block(address::Integer, clock::Integer)::Vector{UInt} = UInt[address, thread, 1, clock, 1, 0, 0]
+    lookup = Dict(UInt(11) => [frame(:solve, "$TREE/src/solve.jl")], UInt(12) => [frame(:ijl_safepoint_wait_gc, "safepoint.c"; from_c = true)])
+    # Two working sweeps of 30 cycles, then four stopped ones of 10.
+    data = reduce(vcat, block.([11, 11, 12, 12, 12, 12], [100, 130, 160, 170, 180, 190]))
+    line = first(U.thread_lines(U.thread_ticks(data, lookup, view(OWN, :)), 90))
+    @test startswith(line, "threads (mean of 90, 6 samples): working 45.0,")
+    @test occursin("stopped for the collector 45.0,", line)
 end
 
 @testset "the report turns samples into threads" begin
-    lines = U.thread_lines(Dict(:work => 30, :idle => 10), Dict("a.jl" => 20, "b.jl" => 10), 8)
+    lines = U.thread_lines([fill(tick([U.Stack()]; idle = 0), 20); fill(tick([U.Stack()]; idle = 1, file = "b.jl"), 10)], 8)
     @test lines == [
         "threads (mean of 8, 40 samples): working 6.0, in CUDA calls or waits 0.0, stopped for the collector 0.0, idle 2.0, other 0.0",
         "work by file: a.jl 4.0, b.jl 2.0",
     ]
-    @test only(U.thread_lines(Dict{Symbol, Int}(), Dict{String, Int}(), 8)) == "threads: no default-thread samples"
+    @test only(U.thread_lines(U.ThreadTick[], 8)) == "threads: no default-thread samples"
     @test U.gpu_line("0, 50\n0, 100\n0, NaN\n0, -1\n0, 101\n") == "GPU: mean box-wide device utilization 75% (2 device samples)"
     @test U.gpu_line("0, 0\n0, 0\n0, 90\n0, 0\n") == "GPU: mean box-wide device utilization 22% (4 device samples), idle in 3 of them, longest idle streak on one device (samples): 2"
     @test U.gpu_line("0, 0\n1, 0\n0, N/A\n1, 10\n0, 0\n1, 0\n") == "GPU: mean box-wide device utilization 2% (5 device samples), idle in 4 of them, longest idle streak on one device (samples): 1"
@@ -186,14 +207,18 @@ end
 
 @testset "the report ranks functions by their own code beside the threads inside" begin
     inner, outer = U.FunctionKey("inner", "a.jl"), U.FunctionKey("outer", "a.jl")
-    ticks = [fill(U.ThreadTick(2, [[inner, outer], [outer]]), 3); U.ThreadTick(1, [[inner, outer]])]
+    ticks = [fill(tick([[inner, outer], [outer]]), 3); tick([[inner, outer]])]
     @test U.function_lines(ticks) == ["functions (mean threads inside): outer (a.jl) 1.8, inner (a.jl) 1.0", "own code (mean threads): inner (a.jl) 1.0, outer (a.jl) 0.8"]
-    @test isempty(U.function_lines([U.ThreadTick(0, U.Stack[])]))
+    @test isempty(U.function_lines([tick(U.Stack[]; idle = 1)]))
+    slow = [tick([[inner]]; weight = 3.0), tick([[outer]])]
+    @test first(U.function_lines(slow)) == "functions (mean threads inside): inner (a.jl) 0.8, outer (a.jl) 0.2"
 end
 
 @testset "serial steps count only the samples with at least half of threads idle" begin
-    work = [[U.FunctionKey("mixed", "mixed.jl")]]
-    ticks = [fill(U.ThreadTick(2, work), 6); fill(U.ThreadTick(1, work), 4)]
+    work = U.Stack([U.FunctionKey("mixed", "mixed.jl")])
+    ticks = [fill(tick([work, U.Stack()]), 6); fill(tick([work]), 4)]
+    weighted = [fill(tick([work, U.Stack()]), 6); fill(tick([work]; weight = 1.5), 4)]
+    @test only(U.serial_lines(weighted, 2)) == "serial step: mixed (mixed.jl) held 50% of the run with 1.0 of 2 threads busy"
     @test only(U.serial_lines(view(ticks, :), 2)) == "serial step: mixed (mixed.jl) held 40% of the run with 1.0 of 2 threads busy"
 end
 
@@ -201,7 +226,6 @@ end
     key(name::AbstractString)::U.FunctionKey = U.FunctionKey(name, "a.jl")
     # Regression: one step erased the moments that it shared with another. Each step here runs the same helper.
     left, right = [key("helper"), key("left")], [key("helper"), key("right")]
-    tick(stacks::AbstractVector{U.Stack})::U.ThreadTick = U.ThreadTick(length(stacks), collect(stacks))
     ticks = [fill(tick([left]), 4); fill(tick([left, right]), 6); fill(tick([right]), 4)]
     @test Set(U.serial_lines(ticks, 8)) == Set("serial step: $name (a.jl) held 71% of the run with 1.6 of 8 threads busy" for name in ("left", "right"))
     together = fill(tick([left, right]), 10)

@@ -9,11 +9,21 @@ end
 """The project's functions on one stack, innermost first, each once."""
 const Stack = Vector{FunctionKey}
 
-"""One sample of all default threads: the number that were not idle, and their stacks."""
-struct ThreadTick
-    busy::Int
-    stacks::Vector{Stack}
+"""One default thread at one tick: its state, the source file of its work, and its project functions. An idle thread has none."""
+struct ThreadSample
+    state::Symbol
+    file::Union{Nothing, String}
+    stack::Stack
 end
+
+"""One sweep of the sampler over all threads, with the time that it stands for (`tick_weights`)."""
+struct ThreadTick
+    weight::Float64
+    samples::Vector{ThreadSample}
+end
+
+"""The threads that were not idle."""
+busy_samples(tick::ThreadTick)::Vector{ThreadSample} = filter(sample -> sample.state !== :idle, tick.samples)
 
 const TOP_FUNCTIONS = 6
 const TOP_SERIAL = 3
@@ -66,6 +76,9 @@ function incidence(samples::Samples)::Tuple{Dict{FunctionKey, BitSet}, Calls} wh
     return sets, calls
 end
 
+"""The summed weight of the samples numbered `numbers`."""
+weight_of(numbers::BitSet, weights::AbstractVector{Float64})::Float64 = sum(number -> weights[number], numbers; init = 0.0)
+
 """Functions whose samples are nearly the same, outermost first, and the samples of the innermost one."""
 struct Group
     functions::Stack
@@ -103,16 +116,18 @@ end
 
 """The lines that give the mean threads inside each function, and in the functions' own code: the innermost function of each stack."""
 function function_lines(ticks::AbstractVector{ThreadTick})::Vector{String}
-    stacks = [stack for tick in ticks for stack in tick.stacks if !isempty(stack)]
-    isempty(stacks) && return String[]
-    mean(count::Integer)::String = tenths(count / length(ticks))
-    sets, calls = incidence(enumerate(stacks))
-    inside = ["$(label(group)) $(mean(length(group.samples)))" for group in Iterators.take(grouped(sets, calls), TOP_FUNCTIONS)]
-    own = Dict{FunctionKey, Int}()
-    foreach(stack -> own[first(stack)] = get(own, first(stack), 0) + 1, stacks)
+    samples = [(; tick.weight, sample.stack) for tick in ticks for sample in busy_samples(tick) if !isempty(sample.stack)]
+    isempty(samples) && return String[]
+    weights, duration = [sample.weight for sample in samples], sum(tick -> tick.weight, ticks)
+    mean(weight::Real)::String = tenths(weight / duration)
+    inside(group::Group)::Float64 = weight_of(group.samples, weights)
+    groups = sort!(grouped(incidence(enumerate(sample.stack for sample in samples))...); by = inside, rev = true)
+    own = Dict{FunctionKey, Float64}()
+    foreach(sample -> own[first(sample.stack)] = get(own, first(sample.stack), 0.0) + sample.weight, samples)
     order = sort!(collect(keys(own)); by = key -> (-own[key], key.name, key.file))
+    shown = ["$(label(group)) $(mean(inside(group)))" for group in Iterators.take(groups, TOP_FUNCTIONS)]
     alone = ["$(key.name) ($(key.file)) $(mean(own[key]))" for key in Iterators.take(order, TOP_FUNCTIONS)]
-    return ["functions (mean threads inside): " * join(inside, ", "), "own code (mean threads): " * join(alone, ", ")]
+    return ["functions (mean threads inside): " * join(shown, ", "), "own code (mean threads): " * join(alone, ", ")]
 end
 
 """
@@ -123,19 +138,22 @@ Smaller steps go first, and a step counts only the stacks that no reported step 
 """
 function serial_lines(ticks::AbstractVector{ThreadTick}, threads::Integer)::Vector{String}
     (threads < 2 || isempty(ticks)) && return String[]
-    stacks = [(; moment, stack) for (moment, tick) in enumerate(ticks) if tick.busy <= threads ÷ 2 for stack in tick.stacks]
+    weights, active = [tick.weight for tick in ticks], map(busy_samples, ticks)
+    duration = sum(weights)
+    stacks = [(; moment, sample.stack) for (moment, samples) in enumerate(active) if length(samples) <= threads ÷ 2 for sample in samples]
     sets, calls = incidence((number, occurrence.stack) for (number, occurrence) in enumerate(stacks))
-    busy(moments::BitSet)::Float64 = sum(moment -> ticks[moment].busy, moments; init = 0) / length(moments)
+    held(moments::BitSet)::Float64 = weight_of(moments, weights)
+    busy(moments::BitSet)::Float64 = sum(moment -> weights[moment] * length(active[moment]), moments; init = 0.0) / held(moments)
     claimed, steps = BitSet(), Group[]
     for group in sort!(grouped(sets, calls); by = group -> length(group.samples))
         rest = BitSet(stacks[number].moment for number in group.samples if number ∉ claimed)
-        length(rest) >= SERIAL_SHARE * length(ticks) || continue
+        held(rest) >= SERIAL_SHARE * duration || continue
         push!(steps, Group(group.functions, rest))
         union!(claimed, group.samples)
     end
-    sort!(steps; by = step -> length(step.samples) * (threads - busy(step.samples)), rev = true)
+    sort!(steps; by = step -> held(step.samples) * (threads - busy(step.samples)), rev = true)
     return map(Iterators.take(steps, TOP_SERIAL)) do step
-        share = round(Int, 100 * length(step.samples) / length(ticks))
+        share = round(Int, 100 * held(step.samples) / duration)
         "serial step: $(label(step)) held $share% of the run with $(tenths(busy(step.samples))) of $threads threads busy"
     end
 end

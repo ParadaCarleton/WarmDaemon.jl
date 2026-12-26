@@ -52,7 +52,7 @@ end
 """Count stacks of busy default threads. Use `data` and `lookup` from `Profile.retrieve`."""
 function folded_time(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, own::Sources)::Folded
     folded, pool = Folded(), Threads.threadpooltids(:default)
-    each_profile_sample(data, lookup) do thread, asleep, frames
+    each_profile_sample(data, lookup) do thread, asleep, frames, _
         thread in pool || return
         thread_state(frames, asleep, own).state === :idle && return
         fold!(folded, frames, 1, own)
