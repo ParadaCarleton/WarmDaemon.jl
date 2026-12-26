@@ -190,7 +190,7 @@ in_cuda(frame::StackFrame)::Bool = !frame.from_c && occursin(r"[/\\]CUDA(Core|)[
 function lock_caller(frames::Frames, own::Sources)::String where {Frames}
     outside = Iterators.drop(Iterators.dropwhile(!is_lock_wait, frames), 1)
     for frame in outside
-        (frame.func in (:lock, Symbol("macro expansion")) || basename(string(frame.file)) == "lock.jl") && continue
+        (frame.from_c || frame.func in (Symbol(""), Symbol("macro expansion")) || base_lock_frame(frame)) && continue
         return "$(function_name(frame.func)) ($(something(own_file(frame, own), basename(string(frame.file)))))"
     end
     return "unknown caller"

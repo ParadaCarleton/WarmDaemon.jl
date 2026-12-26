@@ -42,6 +42,9 @@ end
     state(frames::Vararg{StackFrame})::NamedTuple = U.thread_state(frames, false, OWN)
     @test state(spin..., own) == (; state = :lock, place = "compile (src/solve.jl)")
     @test state(spin..., frame(Symbol("macro expansion"), "lock.jl"), package, own) == (; state = :lock, place = "load (cache.jl)")
+    @test state(spin..., frame(:ijl_apply_generic, "gf.c"; from_c = true), own).place == "compile (src/solve.jl)"
+    @test state(spin..., frame(:lock, "$TREE/src/cache.jl"), own).place == "lock (src/cache.jl)"
+    @test state(spin..., frame(:acquire, "$TREE/src/lock.jl"), own).place == "acquire (src/lock.jl)"
     @test state(spin...) == (; state = :lock, place = "unknown caller")
     @test state(frame(:multiq_deletemin, "./partr.jl"), spin..., own).state === :idle
     @test state(frame(:ijl_safepoint_wait_gc, "safepoint.c"; from_c = true), spin..., own).state === :collector
