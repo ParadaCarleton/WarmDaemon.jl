@@ -159,14 +159,15 @@ function client_disconnected(client::IO)::Bool
 end
 
 """
-Interrupt the job that `current_job` returns once it waits: a task that computes takes no interrupt. Return whether that
-happened, or the request ended, within `seconds`.
+Poll for a waiting job and interrupt it.
+Return true if the interrupt was sent, the job finished, or the request ended.
+Stop polling `seconds` after `since`, from the monotonic clock.
 """
-function interrupt_when_waiting!(current_job::Function, busy::Threads.Atomic{Bool}; seconds::Real = INTERRUPT_SECONDS)::Bool
-    since = time_ns()
+function interrupt_when_waiting!(current_job::JobReader, busy::Threads.Atomic{Bool}, since::Integer;
+                                 seconds::Real = INTERRUPT_SECONDS)::Bool where {JobReader <: Function}
     while busy[]
-        interrupt_job!(current_job()) && return true
         (time_ns() - since) / 1e9 < seconds || return false
+        interrupt_job!(current_job()) && return true
         sleep(0.01)
     end
     return true
@@ -188,7 +189,8 @@ function watch_client(client::IO, busy::Threads.Atomic{Bool}, loading::Threads.A
             hard_exit(4)
         end
         disconnected && busy[] || return
-        LEFT_AT[] = time_ns()
+        since = time_ns()
+        LEFT_AT[] = since
         CLIENT_LEFT[] = true
         if loading[]
             journal("warmd: the client left during the load; exiting")
@@ -196,13 +198,14 @@ function watch_client(client::IO, busy::Threads.Atomic{Bool}, loading::Threads.A
         end
         journal("warmd: the client left a running job; interrupting it")
         interrupted = try
-            interrupt_when_waiting!(() -> JOB[], busy)
+            interrupt_when_waiting!(() -> JOB[], busy, since)
         catch problem
             journal("warmd: could not interrupt the job; exiting: ", sprint(showerror, problem))
             hard_exit(4)
         end
-        remaining = INTERRUPT_SECONDS - (time_ns() - LEFT_AT[]) / 1e9
-        if !interrupted || timedwait(() -> !busy[], max(remaining, 0.1)) !== :ok
+        remaining = INTERRUPT_SECONDS - (time_ns() - since) / 1e9
+        ended = !busy[] || (remaining > 0 && timedwait(() -> !busy[], remaining) === :ok)
+        if !interrupted || !ended
             journal("warmd: the job did not end and leave the daemon quiet in ", INTERRUPT_SECONDS, " s; exiting")
             hard_exit(4)
         end

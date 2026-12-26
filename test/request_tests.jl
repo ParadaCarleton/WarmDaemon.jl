@@ -88,15 +88,18 @@ end
         stop, busy = Threads.Atomic{Bool}(false), Threads.Atomic{Bool}(true)
         job = Threads.@spawn (spin_for_interrupt_test(stop); wait(Condition()))
         @test timedwait(() -> istaskstarted(job), 5) === :ok
-        @test !W.interrupt_when_waiting!(() -> job, busy; seconds = 0.2)
-        interrupt = Threads.@spawn W.interrupt_when_waiting!(() -> job, busy; seconds = 10)
+        @test !W.interrupt_when_waiting!(() -> job, busy, time_ns(); seconds = 0.2)
+        interrupt = Threads.@spawn W.interrupt_when_waiting!(() -> job, busy, time_ns(); seconds = 10)
         stop[] = true
         @test fetch(interrupt)
         @test timedwait(() -> istaskdone(job), 10) === :ok && job.result isa InterruptException
     end
     # A request without a job yet, and one that ends by itself.
-    @test !W.interrupt_when_waiting!(() -> nothing, Threads.Atomic{Bool}(true); seconds = 0.05)
-    @test W.interrupt_when_waiting!(() -> nothing, Threads.Atomic{Bool}(false); seconds = 0.05)
+    @test !W.interrupt_when_waiting!(() -> nothing, Threads.Atomic{Bool}(true), time_ns(); seconds = 0.05)
+    @test W.interrupt_when_waiting!(() -> nothing, Threads.Atomic{Bool}(false), time_ns(); seconds = 0.05)
+    disconnected = time_ns() - UInt64(2_000_000_000)
+    @test !W.interrupt_when_waiting!(() -> error("expired monitor polled the job"),
+                                     Threads.Atomic{Bool}(true), disconnected; seconds = 1)
 end
 
 @testset "interrupts that land as a job wakes leave the scheduler intact" begin
