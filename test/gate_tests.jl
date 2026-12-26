@@ -601,6 +601,9 @@ end
         end
         images(``, "using Pkg; Pkg.resolve(io = devnull)")
         @test basename(image) in images(`--sysimage=$image`, "using Pkg; Pkg.instantiate(io = devnull)")
+        helper = repr(joinpath(dirname(@__DIR__), "src", "instantiate.jl"))
+        bootstrap = images(`--sysimage=$image`, "include($helper); instantiate_project!(Base.active_project(), devnull)")
+        @test !isempty(bootstrap) && basename(image) ∉ bootstrap
         installed = images(`--sysimage=$image`, "using WarmDaemon; WarmDaemon.install_environment!(devnull)")
         @test !isempty(installed) && basename(image) ∉ installed
         @test !isfile(compiled)

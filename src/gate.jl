@@ -286,9 +286,7 @@ Send Pkg's output to `io`.
 Apply Pkg's automatic precompilation policy to the installed workspace.
 """
 function install_environment!(io::IO)::Nothing
-    julia = joinpath(Sys.BINDIR, Base.julia_exename())
-    install = "using Pkg; Pkg.instantiate(; allow_autoprecomp = false, workspace = true)"
-    run(pipeline(`$julia --startup-file=no --project=$(Base.active_project()) -e $install`; stdin = devnull, stdout = io, stderr = io))
+    instantiate_project!(Base.active_project(), io)
     Pkg._auto_precompile(Pkg.Types.Context(; io); workspace = true, already_instantiated = true)
     return nothing
 end
