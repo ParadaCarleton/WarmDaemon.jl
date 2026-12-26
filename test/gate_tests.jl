@@ -408,6 +408,10 @@ end
     @test W.dependency_problem(installed, manifest) === nothing
     write_manifest(loaded => "git-tree-sha1 = \"b\"")
     @test W.dependency_problem(installed, manifest) == "loaded dependencies changed: TOML"
+    write(manifest, "[[TOML]]\nuuid = \"$(loaded.uuid)\"\ngit-tree-sha1 = \"a\"\n")
+    @test W.dependency_problem(installed, manifest) === nothing
+    write(manifest, "[[TOML]]\nuuid = \"$(loaded.uuid)\"\ngit-tree-sha1 = \"b\"\n")
+    @test W.dependency_problem(installed, manifest) == "loaded dependencies changed: TOML"
 end
 
 @testset "a dropped dependency with deleted tracked files requires a restart" begin

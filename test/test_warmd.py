@@ -3049,7 +3049,8 @@ def test_a_live_daemon_resolves_a_removed_manifest_after_a_project_edit(tmp_path
 
 
 @JULIA_TESTS
-def test_a_live_daemon_restarts_for_a_new_version_of_a_loaded_dependency(tmp_path: Path) -> None:
+@pytest.mark.parametrize("legacy_manifest", [False, True])
+def test_a_live_daemon_restarts_for_a_new_version_of_a_loaded_dependency(tmp_path: Path, legacy_manifest: bool) -> None:
     repo = tmp_path / "repo"
     dependency = {f"Dep{n}/Project.toml": f'name = "Dep"\nuuid = "{DEP_UUID}"\nversion = "{n}.0.0"\n' for n in (1, 2)}
     dependency |= {f"Dep{n}/src/Dep.jl": f"module Dep\nanswer() = {n}\nend\n" for n in (1, 2)}
@@ -3064,7 +3065,10 @@ def test_a_live_daemon_restarts_for_a_new_version_of_a_loaded_dependency(tmp_pat
         first = live_client((state, repo), "run", "dep.jl")
         assert first.returncode == 0 and "DEP 1" in first.stdout, first.stdout + first.stderr
         pid = daemon_pid(state)
-        (repo / "Toy" / "Manifest.toml").write_text(manifest.replace("Dep1", "Dep2").replace('"1.0.0"', '"2.0.0"'))
+        moved_manifest = manifest.replace("Dep1", "Dep2").replace('"1.0.0"', '"2.0.0"')
+        if legacy_manifest:
+            moved_manifest = moved_manifest.removeprefix('manifest_format = "2.0"\n\n').replace("[[deps.Dep]]", "[[Dep]]")
+        (repo / "Toy" / "Manifest.toml").write_text(moved_manifest)
         second = live_client((state, repo), "run", "dep.jl")
         assert second.returncode == 0 and "DEP 2" in second.stdout, second.stdout + second.stderr
         assert daemon_pid(state) != pid and "loaded dependencies changed: Dep" in second.stderr, second.stderr

@@ -176,7 +176,7 @@ Each package of `manifest` with its source: the tree hash of a registry or git p
 an empty string for a standard library.
 """
 function package_sources(manifest::AbstractString)::Dict{Base.PkgId, String}
-    listed = get(TOML.parsefile(manifest), "deps", Dict{String, Any}())
+    listed = Base.get_deps(TOML.parsefile(manifest))
     return Dict{Base.PkgId, String}(Base.PkgId(Base.UUID(entry["uuid"]), name) => get(entry, "git-tree-sha1", get(entry, "path", ""))
                                     for (name, entries) in listed for entry in entries)
 end
