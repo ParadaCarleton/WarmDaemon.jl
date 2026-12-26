@@ -1,9 +1,9 @@
 """
-A larger cache for the library that reads stacks (libunwind, Linux).
+Increase the libunwind cache on supported Linux builds.
 
-Every thread that reads stacks keeps the unwind rules of 128 code addresses. A deeper stack drops each rule before its
-next use, and a missing rule costs a search of every function compiled in this process. In a daemon with 9,000 more
-functions, one stack of 400 calls took 11 ms, against 0.02 ms for 100 calls. Test suites nest deeper than 128 calls.
+Julia's bundled libunwind keeps 128 unwind rules per thread by default.
+A stack with more distinct addresses can evict those rules on every walk.
+Each miss can search the functions compiled in the process.
 """
 module UnwindCache
 
@@ -67,10 +67,12 @@ function prime_profiler!(start_timer::F = Profile.start_timer)::Nothing where {F
 end
 
 """
-Give the threads that exist now caches of `2^LOG2_ENTRIES` addresses. Call it before the first job, from the root task.
+Call from the root task before the first job.
+Warm the root thread, default workers and profiler listener before resizing.
 
-libunwind 1.8.3 resets a cache to 128 entries at its first use, whatever size was set. So every thread uses its cache
-once first, the profiler's own thread included, and the size is set twice: the first call only creates the shared cache.
+Libunwind 1.8.3 initializes a cold cache at 128 entries.
+The first resize initializes the shared cache.
+The second resize sets the target of `2^LOG2_ENTRIES` entries.
 """
 function grow!()::Nothing
     cache = cache_api()
