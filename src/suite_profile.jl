@@ -49,13 +49,17 @@ function fold!(folded::AbstractDict{<:AbstractString, <:Integer}, frames::Frames
     return nothing
 end
 
-"""Count stacks of busy default threads. Use `data` and `lookup` from `Profile.retrieve`."""
-function folded_time(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, own::Sources)::Folded
-    folded, pool = Folded(), Threads.threadpooltids(:default)
-    each_profile_sample(data, lookup) do thread, asleep, frames, _
+"""Weight stacks in millionths of a mean sweep, using the thread report's `ticks`."""
+function folded_time(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, own::Sources,
+                     ticks::AbstractVector{<:ThreadTick})::Dict{String, Int64}
+    folded, pool = Dict{String, Int64}(), Threads.threadpooltids(:default)
+    weights = [round(Int64, tick.weight * 1_000_000) for tick in ticks]
+    each_profile_sample(data, lookup) do thread, asleep, frames, _, sweep
         thread in pool || return
+        weight = weights[sweep]
+        iszero(weight) && return
         thread_state(frames, asleep, own).state === :idle && return
-        fold!(folded, frames, 1, own)
+        fold!(folded, frames, weight, own)
     end
     return folded
 end
@@ -151,9 +155,9 @@ function start_suite_profile(own::Sources, directory::AbstractString, name::Abst
         sample_allocations && Profile.Allocs.stop()
         try
             # First, so that no failure leaves the time sampler on.
-            lines = finish_time() do data, lookup
+            lines = finish_time() do data, lookup, ticks
                 mkpath(directory)
-                write_folded(joinpath(directory, "$name-time.folded"), folded_time(data, lookup, own))
+                write_folded(joinpath(directory, "$name-time.folded"), folded_time(data, lookup, own, ticks))
             end
             if !sample_allocations
                 reason = state == C_NULL ? "unavailable on this Julia build" : "the allocation profiler is in use"

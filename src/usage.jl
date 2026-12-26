@@ -190,17 +190,25 @@ end
 
 include("steps.jl")
 
-"""Visit each profile block with its thread, sleep flag, innermost-first frames, and the CPU's cycle clock."""
+"""
+Visit each profile block with its thread, sleep flag, and frames.
+Pass its cycle clock and sweep number too. A repeated thread starts the next sweep.
+"""
 function each_profile_sample(visit::Visit, data::AbstractVector{<:Unsigned}, lookup::AbstractDict)::Nothing where {Visit}
-    first_word = firstindex(data)
+    first_word, sweep, seen = firstindex(data), 0, Set{Int}()
     for index in eachindex(data)
         Profile.is_block_end(data, index) || continue
         words = view(data, first_word:(index - Profile.nmeta - 2))
         first_word = index + 1
         thread = Int(data[index - Profile.META_OFFSET_THREADID])
+        if isempty(seen) || thread in seen
+            empty!(seen)
+            sweep += 1
+        end
+        push!(seen, thread)
         asleep = data[index - Profile.META_OFFSET_SLEEPSTATE] == 2
         frames = Iterators.flatten(get(lookup, word, ()) for word in words)
-        visit(thread, asleep, frames, data[index - Profile.META_OFFSET_CPUCYCLECLOCK])
+        visit(thread, asleep, frames, data[index - Profile.META_OFFSET_CPUCYCLECLOCK], sweep)
     end
     return nothing
 end
@@ -230,14 +238,12 @@ The ticks of the sampler. `data` and `lookup` come from `Profile.retrieve`. A ti
 """
 function thread_ticks(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, own::Sources)::Vector{<:ThreadTick}
     pool = Threads.threadpooltids(:default)
-    clocks, samples, seen = eltype(data)[], Vector{ThreadSample}[], Set{Int}()
-    each_profile_sample(data, lookup) do thread, asleep, frames, clock
-        if isempty(seen) || thread in seen
-            empty!(seen)
+    clocks, samples = eltype(data)[], Vector{ThreadSample}[]
+    each_profile_sample(data, lookup) do thread, asleep, frames, clock, sweep
+        if sweep > length(clocks)
             push!(clocks, clock)
             push!(samples, ThreadSample[])
         end
-        push!(seen, thread)
         thread in pool || return
         (; state, file) = thread_state(frames, asleep, own)
         push!(last(samples), ThreadSample(state, file, state === :idle ? nothing : own_functions(frames, own)))
@@ -332,7 +338,7 @@ end
 
 """
 Start the sampler with `delay` seconds between samples. Return a function that stops it, restores the profiler settings and returns the report's thread lines.
-That function first passes the samples, as `Profile.retrieve` gives them, to its argument.
+That function passes the raw samples and weighted ticks to its argument.
 A script that reached the profiler anyway keeps its own samples, and the lines say so.
 """
 function start_samples(own::Sources, delay::Real)::Function
@@ -355,8 +361,8 @@ function start_samples(own::Sources, delay::Real)::Function
             lines = full ? ["threads: the sample buffer filled, so the samples miss the end of the run"] : String[]
             if ours
                 data, lookup = Profile.retrieve()
-                read_samples(data, lookup)
                 ticks = thread_ticks(data, lookup, own)
+                read_samples(data, lookup, ticks)
                 append!(lines, thread_lines(ticks, Threads.nthreads(:default)))
                 append!(lines, step_lines(ticks, Threads.nthreads(:default)))
             else

@@ -151,7 +151,8 @@ It ranks those functions by estimated bytes and gives each estimate's standard e
 
 - The profile covers the items that run together. It stops before the `:alone` items, because those may measure time or allocations.
 - The samplers read each thread's stack once a second and keep 1 allocation in a million.
-- `ITEMS-time.folded` weights each stack by its samples. `ITEMS-allocations.folded` weights it by the sampled bytes.
+- `ITEMS-time.folded` weights each stack in millionths of a mean profiler sweep.
+- `ITEMS-allocations.folded` weights each stack by the sampled bytes.
 - `ITEMS` is `AllItems`, `CpuItems` or `GpuItems`. The warm rerun of a cold suite writes `CpuItems`.
 - The files go to `out/profile` in a boxrun job. Elsewhere they go to `~/.local/state/warmd/NAME/profile`.
 - Open a file in a flamegraph viewer that reads folded stacks, such as <https://speedscope.app>.
