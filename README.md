@@ -95,7 +95,7 @@ The run prints the number of skipped items and the rules that kept the others. `
 A map holds the functions that each item's compiled code reaches.
 `warmd test --write-map DIR` runs the whole suite and writes its map into `DIR`.
 Copy the files of `DIR` to `STATE/NAME/skips/JULIA` on each box, where `JULIA` is the short commit of the Julia build.
-A box without a map for its Julia build runs every item.
+A box runs every item if its Julia build, platform, thread count or project environment differs from the map's.
 
 Write a map at regular times, for instance each night.
 That run also names each failed item that the previous map would have skipped (`WARMD-SKIPS MISSED`).

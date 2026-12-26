@@ -47,6 +47,11 @@ const BUNDLE = "tree.bundle"
 """The folder of the maps for the running Julia: another build can compile other code."""
 map_folder(store::Store)::String = joinpath(store.folder, Base.GIT_VERSION_INFO.commit_short)
 
+"""Record the platform, thread count and project environment of the compiled bodies."""
+function map_environment(store::Store, sources::AbstractVector{<:AbstractString}, project::AbstractString)::String
+    return string(Sys.MACHINE, ' ', Threads.nthreads(), ' ', Fallout.environment_digest(store.tree, sources, project))
+end
+
 """Keep the Git repository beside the lane's index."""
 git_folder(store::Store)::String = joinpath(dirname(store.index), "tree.git")
 
@@ -100,7 +105,7 @@ function select(store::Store)::Union{Nothing, Selection}
     isfile(path) || return nothing
     index_tree!(store)
     map = installed_map(store, path)
-    environment = Fallout.environment_digest(store.tree, map.sources, map.project)
+    environment = map_environment(store, map.sources, map.project)
     chomp(git(store, "show", "-s", "--format=%s", map.commit)) == environment || return nothing
     chosen = withenv(() -> Fallout.select_testsets(store.tree, map, map.commit, ""), git_variables(store)...)
     covered = Set{String}(name for (name, entry) in map.testsets if entry.status == "ok")
@@ -114,7 +119,7 @@ An item that failed gets no coverage, so a later selection takes it after every 
 function write_map(store::Store, folder::AbstractString, paths::Paths, package::Module, setups::AbstractVector{Module}, outcomes::AbstractVector{Outcome})::Nothing
     mkpath(folder)
     index_tree!(store)
-    environment = Fallout.environment_digest(store.tree, paths.sources, paths.project)
+    environment = map_environment(store, paths.sources, paths.project)
     commit = commit_tree!(store, environment)
     git(store, "update-ref", "refs/heads/map", commit)
     git(store, "bundle", "create", "--quiet", abspath(folder, BUNDLE), "refs/heads/map")

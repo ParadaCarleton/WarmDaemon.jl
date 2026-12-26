@@ -618,7 +618,7 @@ const SKIP_STORE = Ref{Union{Nothing, Skips.Store}}(nothing)
 function chosen_items()::Union{Nothing, Skips.Selection}
     chosen = Skips.select(SKIP_STORE[])
     if isnothing(chosen)
-        println("WARMD-SKIPS none: this box has no map for this Julia build and project environment")
+        println("WARMD-SKIPS none: this box has no map for this Julia build and project environment on its platform")
         return nothing
     end
     rules = last.(chosen.reasons)
