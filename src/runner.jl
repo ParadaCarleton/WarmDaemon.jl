@@ -240,10 +240,29 @@ end
 """Symbols whose items run alone: they read process-wide allocation or time counters, or change process-wide state."""
 const ALONE_SYMBOLS = Set(Symbol.(["@allocated", "@allocations", "@elapsed", "@timed", "@time", "@timev", "set_num_threads", "redirect_stdout", "redirect_stderr", "ENV", "withenv", "Profile", "@profile"]))
 
+"""
+Every symbol in `node`, without `ENV` where the code only reads it: `ENV[key]`, `haskey(ENV, key)` and `get(ENV, key, default)`.
+An item that writes `ENV` runs alone, so a read beside other items sees no change.
+"""
+function symbols_beyond_reads(node::Any)::Vector{Symbol}
+    node isa Expr || return symbols_in(node)
+    assigned = endswith(String(node.head), "=") ? symbols_in(first(node.args)) : Symbol[]
+    rest = if !isempty(assigned)
+        node.args[2:end]
+    elseif node.head === :ref && first(node.args) === :ENV
+        node.args[2:end]
+    elseif node.head === :call && length(node.args) > 1 && node.args[1] in (:haskey, :get) && node.args[2] === :ENV
+        node.args[3:end]
+    else
+        node.args
+    end
+    return reduce(vcat, symbols_beyond_reads.(rest); init = assigned)
+end
+
 """Whether `item` must run with no other item beside it: a `:alone` tag, or an `ALONE_SYMBOLS` name in its body or setups."""
 function runs_alone(item::Item, setups::Dict{Symbol, Expr})::Bool
     code = Expr(:block, item.body, (get(setups, name, nothing) for name in item.setups)...)
-    return :alone in item.tags || any(in(ALONE_SYMBOLS), symbols_in(code))
+    return :alone in item.tags || any(in(ALONE_SYMBOLS), symbols_beyond_reads(code))
 end
 
 """An item with its fresh testset, its body (`nothing` when the item skips or its build failed) and whether it skips."""

@@ -120,6 +120,15 @@ end
     @test W.runs_alone.(items, Ref(setups)) == [true, true, true, false, true, true, true, true]
 end
 
+@testset "an item that only reads ENV runs beside the others" begin
+    alone(body::Expr)::Bool = W.runs_alone(W.Item("environment", "", Symbol[], Symbol[], false, body), Dict{Symbol, Expr}())
+    reads = [:(@test haskey(ENV, "A")), :(x = get(ENV, "A", "none")), :(run(ENV["A"])), :(y .= ENV["A"]), :(ENV["A"] == "1")]
+    writes = [:(ENV["A"] = "1"), :(ENV["A"] *= "1"), :((ENV["A"], x) = ("1", 2)), :(delete!(ENV, "A")), :(get!(ENV, "A", "1")),
+              :(withenv(f, "A" => "1")), :(change(ENV)), :(x = (ENV["A"] = "1")), :(get(ENV, "A", (ENV["B"] = "1"; "1")))]
+    @test !any(alone, reads)
+    @test all(alone, writes)
+end
+
 @testset "the runner names a setup in either module layout" begin
     # Julia 1.14 parses `module` as Expr(:module, version, std_imports, name, body) (JuliaLang/julia#60018).
     body = Expr(:block, :(x = 1))
