@@ -3021,7 +3021,9 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
              '@testitem "twice" tags = [:alone] begin\n    haskey(ENV, "TOY_CHANGE_CWD") && cd(mktempdir())\n    @test Toy.twice(2) == 4\nend\n'
              '@testitem "thrice" setup = [Shared] begin\n    @test Toy.thrice(Shared.value()) == 3\nend\n'
              '@testitem "broken" begin\n    @test Toy.broken(1) == 2\nend\n')
-    files = {name: text for name, text in LIVE_FILES.items() if name.endswith("Project.toml")} | {"Toy/src/Toy.jl": source, test_file: tests}
+    other_test = "Toy/experiments/a_tests.jl"
+    files = {name: text for name, text in LIVE_FILES.items() if name.endswith("Project.toml")}
+    files |= {"Toy/src/Toy.jl": source, test_file: tests, other_test: '@testitem "twice" begin\n    @test false\nend\n'}
     with own_daemon(repo, files, LIVE_CONFIG + 'skip_sources = ["src"]\n') as state:
         def ran(*args: str, **env: str) -> tuple[set[str], subprocess.CompletedProcess[str]]:
             done = live_client((state, repo), "test", *args, **env)
@@ -3042,6 +3044,8 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
 
         names, unchanged = ran(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="init.defaultBranch", GIT_CONFIG_VALUE_0="map")
         assert names == {"broken"} and unchanged.returncode == 1 and "2 of 3 items skipped" in unchanged.stdout, unchanged.stdout + unchanged.stderr
+        names, extra = ran(other_test)
+        assert names == {"twice"} and extra.returncode == 1, extra.stdout + extra.stderr
         (repo / "Toy/src/Toy.jl").write_text(source.replace("2x", "x + x"))
         names, edited = ran()
         # A failed item has no coverage in the map, so each change of Julia code selects it.

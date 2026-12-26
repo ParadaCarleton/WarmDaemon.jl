@@ -686,9 +686,10 @@ function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::M
         return 64
     end
     (; test_files, setup_files) = suite_files(suite)
-    files = isempty(request.names) ? test_files : joinpath.(SETTINGS[].tree, request.names)
+    files = isempty(request.names) ? test_files : normpath.(joinpath.(SETTINGS[].tree, request.names))
     add_run_files!([setup_files; files])
-    chosen = skipping && !request.every_item && isnothing(map_folder) ? chosen_items() : nothing
+    covered_files = isempty(request.names) || issubset(files, test_files)
+    chosen = skipping && !request.every_item && isnothing(map_folder) && covered_files ? chosen_items() : nothing
     profile = if Usage.sampling_chosen()
         own = Usage.sources(SETTINGS[].tree, Base.active_project(), nothing)
         state = dirname(something(Usage.REPORT_PATH[], joinpath(tempdir(), "usage")))
