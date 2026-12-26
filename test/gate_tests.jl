@@ -75,24 +75,45 @@ end
 end
 
 # Regression: the first suite of a daemon loads package extensions, and the next request dropped every compiled test item.
-@testset "compiled test items outlive a gate that changes no code" begin
+@testset "compiled test items outlive the first stamp of a package that loaded late" begin
     tree = mktempdir()
-    source, gate_module = load_gate_package(tree, "GateKept")
+    load_gate_package(tree, "GateKept")
     W.record_stamps!(tree)
-    compile_item() = @test first(run_items("@testitem \"kept\" begin\n    @test true\nend\n")).passed
-    compile_item()
+    @test first(run_items("@testitem \"kept\" begin\n    @test true\nend\n")).passed
     kept = copy(W.MODULES)
     @test !isempty(kept)
-    load_gate_package(tree, "GateLoadedLate")
+    late, late_module = load_gate_package(tree, "GateLoadedLate")
     @test W.apply_edits(tree) === nothing
     @test W.MODULES == kept
-    replace_file(source, "# a new comment\n" * read(source, String))
-    @test W.apply_edits(tree) === nothing
-    @test W.MODULES == kept
-    replace_file(source, "module GateKept\nanswer() = 2\nend\n")
+    replace_file(late, "module GateLoadedLate\nanswer() = 2\nend\n")
     @test W.apply_edits(tree) === nothing
     @test isempty(W.MODULES)
-    @test Base.invokelatest(gate_module.answer) == 2
+    @test Base.invokelatest(late_module.answer) == 2
+end
+
+@testset "an edit of a package that loaded late drops the compiled test items at the first gate" begin
+    tree = mktempdir()
+    load_gate_package(tree, "GateFirst")
+    W.record_stamps!(tree)
+    @test first(run_items("@testitem \"dropped\" begin\n    @test true\nend\n")).passed
+    @lock W.Revise.revise_lock begin
+        late, _ = load_gate_package(tree, "GateLateEdit")
+        replace_file(late, "module GateLateEdit\nanswer() = 2\nend\n")
+        @test W.apply_edits(tree) === nothing
+    end
+    @test isempty(W.MODULES)
+end
+
+@testset "an edit that only sets a value drops the compiled test items" begin
+    tree = mktempdir()
+    original = "module GateValue\nconst CONFIG = Ref(0)\nCONFIG[] = 1\nend\n"
+    source, gate_module = load_gate_package(tree, "GateValue", original)
+    W.record_stamps!(tree)
+    @test first(run_items("@testitem \"dropped\" begin\n    @test true\nend\n")).passed
+    replace_file(source, replace(original, "CONFIG[] = 1" => "CONFIG[] = 2"))
+    @test W.apply_edits(tree) === nothing
+    @test Base.invokelatest(() -> gate_module.CONFIG[]) == 2
+    @test isempty(W.MODULES)
 end
 
 @testset "an edit to a struct and a constant applies in the running session" begin

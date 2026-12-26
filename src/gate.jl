@@ -283,8 +283,9 @@ end
 Check changed sources before applying revisions.
 Install a changed environment and apply the edits in `tree`.
 Return the reason to fail the run, or `nothing` on success.
-Discard cached setups and test modules once any code changed: the world age tells. A new comment changes none, and neither
-does the first stamp of a package that the last run loaded. Send Revise's log records to the journal.
+Discard cached setups and test modules after an edit, since they hold values of the old code.
+A file without a stamp is no edit by itself: the last run loaded its package. Discard them for it only if the world age moves.
+Send Revise's log records to the journal.
 """
 function apply_edits(tree::AbstractString)::Union{Nothing, String}
     Revise.active[] || return "Revise is inactive. Enable it before running warmd."
@@ -294,9 +295,10 @@ function apply_edits(tree::AbstractString)::Union{Nothing, String}
             edited = changed_sources(sources)
             broken = syntax_problems(sources, edited)
             isempty(broken) || return "Syntax errors, so no edit was applied:\n" * join(broken, "\n")
+            changed = any(source -> haskey(READ_STAMPS, source.full), edited)
             stamp_and_queue!(sources, edited)
             world = Base.get_world_counter()
-            changed = follow_environment!(tree)
+            changed |= follow_environment!(tree)
             problem = revise_pending!()
             (changed || !isnothing(problem) || Base.get_world_counter() != world) && forget_setups!()
             isnothing(problem) || return problem
