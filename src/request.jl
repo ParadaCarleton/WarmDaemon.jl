@@ -330,8 +330,40 @@ function run_request(script_module::Module, args::AbstractVector{<:AbstractStrin
     end
 end
 
-"""Serve `request` for `run_request`, which names its client in the job file meanwhile."""
+"""Check whether the separate client process still holds this request's lease."""
+function client_holds_lease(path::AbstractString, token::AbstractString)::Bool
+    lease = try
+        open(path, "r")
+    catch problem
+        problem isa SystemError && problem.errnum == Libc.ENOENT && return false
+        rethrow()
+    end
+    try
+        read(lease, String) == token || return false
+        # LOCK_SH | LOCK_NB. A matching lease is active while its exclusive lock blocks us.
+        ccall(:flock, Cint, (Cint, Cint), reinterpret(Cint, fd(lease)), Cint(1 | 4)) == 0 && return false
+        errno = Libc.errno()
+        errno == Libc.EAGAIN && return true
+        throw(SystemError("checking client lease", errno))
+    finally
+        close(lease)
+    end
+end
+
+"""Lock the tree before acknowledging the request, and keep it locked until cleanup ends."""
 function serve_request(request::Request, script_module::Module)::Int
+    return open(ENV["WARMD_SYNC_LOCK"], "a") do sync_lock
+        flock_exclusive(sync_lock)
+        client = request.client
+        if !isnothing(client) && !client_holds_lease(joinpath(dirname(JOB_PATH[]::String), "client.lease"), client.lease)
+            return INTERRUPTED_CODE
+        end
+        run_on_tree(request, script_module)
+    end
+end
+
+"""Load or revise the locked tree, run the request, and clean up before returning."""
+function run_on_tree(request::Request, script_module::Module)::Int
     loaded = !isnothing(SETTINGS[])
     restart = RESTART_REASON[]
     isnothing(restart) && loaded && (restart = device_problem(DEVICE_PROBES))
@@ -357,20 +389,8 @@ function serve_request(request::Request, script_module::Module)::Int
     # The load reads the daemon's environment: a client's would set what every later run's packages saw at their start.
     loaded || load_for_first_run()
     loading[] = false
-    # Until the request ends: a job that outlives its client can still include files, so the next client must not sync yet.
-    return open(ENV["WARMD_SYNC_LOCK"], "a") do sync_lock
-        flock_exclusive(sync_lock)
-        run_on_tree(request, script_module, busy; apply = loaded)
-    end
-end
-
-"""
-Run `request`, after the tree's edits if `apply`, and clean up after it.
-Clear `busy` when the daemon is ready for the next request. The caller holds the tree's sync lock.
-"""
-function run_on_tree(request::Request, script_module::Module, busy::Threads.Atomic{Bool}; apply::Bool)::Int
     children_before = child_pids()  # before the edits, whose code can start a process too
-    problem = apply ? apply_edits(SETTINGS[].tree) : nothing
+    problem = loaded ? apply_edits(SETTINGS[].tree) : nothing
     if CLIENT_LEFT[] || !isnothing(problem)
         try
             end_leftover_children!(children_before)

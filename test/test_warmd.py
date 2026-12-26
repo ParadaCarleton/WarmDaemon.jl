@@ -2709,6 +2709,38 @@ wait(Condition())
 
 
 @JULIA_TESTS
+@pytest.mark.parametrize("loaded", [False, True])
+def test_a_request_which_loses_its_lease_before_locking_the_tree_is_skipped(tmp_path: Path, loaded: bool) -> None:
+    repo = tmp_path / "repo"
+    script = 'write("expired-request-ran", read(joinpath(@__DIR__, "helper.txt")))\n'
+    files = {**LIVE_FILES, "expired.jl": script, "helper.txt": "old"}
+    with own_daemon(repo, files, LIVE_CONFIG) as state:
+        live = (state, repo)
+        pid = served_pid(state)
+        if loaded:
+            first = live_client(live, "run", "args.jl")
+            assert first.returncode == 0, first.stdout + first.stderr
+        home = warmd.Home(state / "toy")
+        # Retain the socket after dropping the lease. A received EOF must not be necessary.
+        with warmd.connect(home, timeout=60) as sock:
+            with home.sync_lock.open("a") as tree_lock:
+                fcntl.flock(tree_lock, fcntl.LOCK_EX)
+                with warmd.client_lease(home) as lease:
+                    sock.sendall(warmd.request_bytes(repo, "run", "expired.jl", [], lease))
+                    deadline = time.monotonic() + 30
+                    while not home.job.is_file():
+                        assert time.monotonic() < deadline, (state / "loop.log").read_text()
+                        time.sleep(0.05)
+                (home.tree / "helper.txt").write_text("new")
+            with sock.makefile("rb") as reply:
+                assert reply.read() == b"DaemonMode::end_er:130\n"
+        assert not (repo / "expired-request-ran").exists()
+        assert (state / "loop.log").read_text().count("warmd loaded:") == int(loaded)
+        after = live_client(live, "run", "args.jl")
+        assert after.returncode == 0 and daemon_pid(state) == pid, after.stdout + after.stderr
+
+
+@JULIA_TESTS
 def test_a_failed_revision_cleans_up_its_subprocess(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     with own_daemon(repo, LIVE_FILES, LIVE_CONFIG) as state:

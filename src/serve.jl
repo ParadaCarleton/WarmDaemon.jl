@@ -92,7 +92,7 @@ function run_tree(tree::AbstractString)::Bool
 end
 
 """
-Hold the sync lock while preparing the tree.
+Prepare the tree while the caller holds the sync lock.
 Install and precompile its project.
 Load its package and the CPU packages in the preload environments.
 Run the startup code in `Main`.
@@ -100,8 +100,6 @@ Revise already tracks packages loaded here.
 The daemon loads and keeps each GPU package at its first use.
 """
 function load!()::Nothing
-    lock = open(ENV["WARMD_SYNC_LOCK"], "a")
-    flock_exclusive(lock)
     Pkg.instantiate(; workspace = true)
     record_environment!(ENV["WARMD_TREE"])
     # `Pkg.precompile()` with no names drops every package's error; the errors of named packages throw.
@@ -110,7 +108,6 @@ function load!()::Nothing
     load_tree!(settings)
     # The lock kept the tree as the loads read it; the first gate compares each tracked file against these stamps.
     record_stamps!(settings.tree)
-    close(lock)
     return nothing
 end
 
