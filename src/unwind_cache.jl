@@ -9,25 +9,43 @@ module UnwindCache
 
 using Base.Libc: Libdl
 using Profile: Profile
+using ..WarmDaemon: journal_or_drop
 
 const LOG2_ENTRIES = 13
-const ARCHITECTURE = Sys.ARCH === :x86_64 ? "x86_64" : "aarch64"  # as libunwind spells it in its symbols
+const CacheAPI = @NamedTuple{space::Ptr{Cvoid}, resize::Ptr{Cvoid}}
 
-"""Julia's libunwind, or `nothing` where Julia reads stacks another way."""
-function library()::Union{Nothing, Ptr{Cvoid}}
+"""Resolve the local cache API for `architecture` from the library's dependencies."""
+function cache_api(handle::Ptr, architecture::Symbol)::Union{Nothing, CacheAPI}
+    suffix = architecture === :i686 ? "x86" : string(architecture)
+    space_symbol = Libdl.dlsym(handle, "_UL$(suffix)_local_addr_space"; throw_error = false)
+    resize = Libdl.dlsym(handle, "_UL$(suffix)_set_cache_size"; throw_error = false)
+    (isnothing(space_symbol) || space_symbol == C_NULL || isnothing(resize) || resize == C_NULL) && return nothing
+    space = unsafe_load(Ptr{Ptr{Cvoid}}(space_symbol))
+    return space == C_NULL ? nothing : (; space, resize)
+end
+
+"""Find the cache API in the unwinder loaded by Julia."""
+function cache_api()::Union{Nothing, CacheAPI}
     Sys.islinux() || return nothing
-    loaded = filter(contains("libunwind.so"), Libdl.dllist())
-    length(loaded) == 1 || error("expected one libunwind in this process, found $loaded")
-    return Libdl.dlopen(only(loaded))
+    path = ccall(:jl_get_libjulia_internal_path, Cstring, ())
+    path == C_NULL && return nothing
+    # Look in Julia's dependencies. Other loaded libraries can use a different unwinder.
+    handle = Libdl.dlopen(unsafe_string(path), Libdl.RTLD_LAZY | Libdl.RTLD_NOLOAD; throw_error = false)
+    isnothing(handle) && return nothing
+    try
+        return cache_api(handle, Sys.ARCH)
+    finally
+        Libdl.dlclose(handle)
+    end
 end
 
 """Read this thread's stack `count` times and return the seconds of one read."""
 seconds_per_stack(count::Int)::Float64 =
     @elapsed(foreach(_ -> ccall(:jl_backtrace_from_here, Any, (Cint, Cint), false, 0), 1:count)) / count
 
-function set_size!(unwinder::Ptr{Cvoid}, entries::Int)::Nothing
-    space = unsafe_load(Ptr{Ptr{Cvoid}}(Libdl.dlsym(unwinder, "_UL$(ARCHITECTURE)_local_addr_space")))
-    status = ccall(Libdl.dlsym(unwinder, "_UL$(ARCHITECTURE)_set_cache_size"), Cint, (Ptr{Cvoid}, Csize_t, Cint), space, entries, 0)
+"""Set the cache size to `entries`. Report a refusal from libunwind."""
+function set_size!(cache::CacheAPI, entries::Integer)::Nothing
+    status = ccall(cache.resize, Cint, (Ptr{Cvoid}, Csize_t, Cint), cache.space, entries, 0)
     iszero(status) || error("libunwind refused a cache of $entries entries: status $status")
     return nothing
 end
@@ -39,8 +57,11 @@ libunwind 1.8.3 resets a cache to 128 entries at its first use, whatever size wa
 once first, the profiler's own thread included, and the size is set twice: the first call only creates the shared cache.
 """
 function grow!()::Nothing
-    unwinder = library()
-    isnothing(unwinder) && return nothing
+    cache = cache_api()
+    if isnothing(cache)
+        Sys.islinux() && journal_or_drop("warmd: Julia's unwinder has no local cache API")
+        return nothing
+    end
     seconds_per_stack(1)
     Threads.@threads :static for _ in 1:Threads.nthreads()
         seconds_per_stack(1)
@@ -53,8 +74,8 @@ function grow!()::Nothing
         Profile.clear()
     end
     sampled === :ok || error("the profiler took no sample in 10 s")
-    set_size!(unwinder, 2^(LOG2_ENTRIES - 1))
-    set_size!(unwinder, 2^LOG2_ENTRIES)
+    set_size!(cache, 2^(LOG2_ENTRIES - 1))
+    set_size!(cache, 2^LOG2_ENTRIES)
     return nothing
 end
 

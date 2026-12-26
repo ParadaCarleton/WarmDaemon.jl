@@ -1,7 +1,29 @@
 module UnwindCacheTests
 
+using Base.Libc: Libdl
 using Test
 using WarmDaemon: UnwindCache
+
+@testset "use the cache symbols from Julia's own runtime" begin
+    if Sys.islinux() && Sys.ARCH in (:x86_64, :aarch64, :i686)
+        cache = UnwindCache.cache_api()
+        @test cache isa UnwindCache.CacheAPI
+        path = ccall(:jl_get_libjulia_internal_path, Cstring, ())
+        Libdl.dlopen(unsafe_string(path)) do runtime
+            @test isnothing(UnwindCache.cache_api(runtime, :no_such_architecture))
+        end
+        # A library loaded by another dependency can have the same basename.
+        stem = Sys.ARCH === :i686 ? "x86" : string(Sys.ARCH)
+        path = Libdl.dlpath("libunwind.so.8")
+        mktempdir() do directory
+            copy_path = cp(path, joinpath(directory, "libunwind.so.8"); follow_symlinks = true)
+            Libdl.dlopen(copy_path) do duplicate
+                @test Libdl.dlsym(duplicate, "_UL$(stem)_set_cache_size") != cache.resize
+                @test UnwindCache.cache_api() == cache
+            end
+        end
+    end
+end
 
 """Seconds that one read of the stack takes below `depth` different functions, on the calling thread."""
 function seconds_at(depth::Int)::Float64
