@@ -2688,6 +2688,36 @@ def test_a_live_client_that_leaves_during_the_load_ends_it_and_its_precompile(tm
 
 
 @JULIA_TESTS
+@pytest.mark.parametrize("has_cache_reset", [True, False])
+def test_a_live_daemon_loads_its_mooncake_hook_from_the_stacked_environment(tmp_path: Path, has_cache_reset: bool) -> None:
+    """Call the cache hook after an edit and name a missing cache reset API."""
+    repo = tmp_path / "repo"
+    uuid = "da2b9cff-9c12-43a0-ae48-6db2b0edb7d6"
+    version = "0.5.27" if has_cache_reset else "0.5.26"
+    project = f'[deps]\nMooncake = "{uuid}"\n' + LIVE_FILES["Toy/test/Project.toml"].removeprefix("[deps]\n")
+    project += 'Mooncake = {path = "../../Mooncake"}\n'
+    reset = "empty_mooncake_caches!() = (clears[] += 1; nothing)\n" if has_cache_reset else ""
+    files = {**LIVE_FILES, "Toy/test/Project.toml": project,
+             "Mooncake/Project.toml": f'name = "Mooncake"\nuuid = "{uuid}"\nversion = "{version}"\n',
+             "Mooncake/src/Mooncake.jl": f"module Mooncake\nconst clears = Ref(0)\n{reset}end\n",
+             "moon.jl": 'using Mooncake\nprintln("CACHE CLEARS ", Mooncake.clears[])\n'}
+    with own_daemon(repo, files, LIVE_CONFIG) as state:
+        live = (state, repo)
+        first = live_client(live, "run", "moon.jl")
+        if not has_cache_reset:
+            log = (state / "loop.log").read_text()
+            assert first.returncode == 1 and "warmd needs Mooncake 0.5.27" in first.stdout + first.stderr + log
+            return
+        assert first.returncode == 0 and "CACHE CLEARS 0" in first.stdout, first.stdout + first.stderr
+        pid = daemon_pid(state)
+        source = repo / "Toy" / "src" / "Toy.jl"
+        source.write_text(source.read_text().replace("abs(point.x)", "2 * abs(point.x)"))
+        edited = live_client(live, "run", "moon.jl")
+        assert edited.returncode == 0 and "CACHE CLEARS 1" in edited.stdout, edited.stdout + edited.stderr
+        assert daemon_pid(state) == pid
+
+
+@JULIA_TESTS
 def test_a_live_run_fails_until_its_failed_extension_loads(tmp_path: Path) -> None:
     """Regression: an extension that a run's load triggered failed only into the daemon log, as MooncakeCUDAExt can.
     Its parent lives outside the tree, so the gate must check every package's extensions."""

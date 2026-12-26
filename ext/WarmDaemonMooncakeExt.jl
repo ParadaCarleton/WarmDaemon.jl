@@ -5,11 +5,12 @@ the old code without an error.
 """
 module WarmDaemonMooncakeExt
 
-using Mooncake: empty_mooncake_caches!
+using Mooncake: Mooncake
 using WarmDaemon: WarmDaemon
 
 function __init__()::Nothing
-    push!(WarmDaemon.CODE_CHANGE_HOOKS, empty_mooncake_caches!)
+    isdefined(Mooncake, :empty_mooncake_caches!) || error("warmd needs Mooncake 0.5.27 or later for cache invalidation")
+    push!(WarmDaemon.CODE_CHANGE_HOOKS, Mooncake.empty_mooncake_caches!)
     return nothing
 end
 
