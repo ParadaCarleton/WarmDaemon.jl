@@ -665,3 +665,35 @@ end
     @test_throws InvalidStateException W.kill_children(() -> take!(listings))
     @test ended(parent, below)
 end
+
+@testset "no installer starts once the exit began" begin
+    # The exiting process asks for an install after its last scan. The installer would leave a mark beside the project.
+    mktempdir() do directory
+        project, mark = joinpath(directory, "Project.toml"), joinpath(directory, "started")
+        write(project, "")
+        install = "WarmDaemon.instantiate_project!($(repr(project)), devnull)"
+        run_code(code::AbstractString)::Base.Process =
+            run(pipeline(ignorestatus(`$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$(dirname(@__DIR__)) -e $("using WarmDaemon\n" * code)`); stderr = devnull))
+        # The install itself works, so the second case tests the lock.
+        @test success(run_code("$install; write($(repr(mark)), \"installed\")"))
+        @test isfile(mark)
+        rm(mark)
+        # The scan starts the install on another thread, waits, and lets the exit go on.
+        late = """
+            late = Ref{Task}()
+            WarmDaemon.eval(quote
+                function kill_children()
+                    Main.late[] = Threads.@spawn begin
+                        \$(Main).WarmDaemon.instantiate_project!($(repr(project)), devnull)
+                        write($(repr(mark)), "installed")
+                    end
+                    sleep(3)
+                end
+            end)
+            Base.invokelatest(WarmDaemon.hard_exit, 7)
+            """
+        done = run_code(late)
+        @test done.exitcode == 7
+        @test !isfile(mark)
+    end
+end

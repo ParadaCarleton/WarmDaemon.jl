@@ -39,6 +39,8 @@ Leave at once, skipping `atexit` hooks and finalizers, which can hang a process 
 such as the precompile of a load whose client left, die first: they would run on outside any job.
 """
 function hard_exit(code::Integer)::Union{}
+    # A launch takes milliseconds. An exit that cannot get the lock in time goes on without it.
+    timedwait(() -> trylock(INSTALLER_LAUNCH), 2; pollint = 0.001) === :ok || journal("warmd: an installer launch did not end before the exit")
     try
         kill_children()
     catch problem
