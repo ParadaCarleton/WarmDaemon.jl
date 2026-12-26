@@ -2770,17 +2770,18 @@ def test_a_live_daemon_applies_a_changed_constant_and_function(tmp_path: Path) -
 
 
 @JULIA_TESTS
-def test_a_live_daemon_fails_a_run_revise_cannot_apply_and_stays(live: tuple[Path, Path]) -> None:
+@pytest.mark.parametrize("bad", ["norm2(point::Point) = (\n", "norm2(point::Point) = (1 = 2)\n"], ids=["parsing", "lowering"])
+def test_a_live_daemon_fails_a_run_with_a_syntax_error_and_stays(live: tuple[Path, Path], bad: str) -> None:
     state, repo = live
     source = repo / "Toy" / "src" / "Toy.jl"
     good = source.read_text()
     pid = daemon_pid(state)
-    source.write_text(good + "norm2(point::Point) = (\n")
+    source.write_text(good + bad)
     try:
         broken = live_client(live, "run", "args.jl")
     finally:
         source.write_text(good)  # later tests share the daemon
-    assert broken.returncode == 1 and "Revise failed" in broken.stdout + broken.stderr, broken.stdout + broken.stderr
+    assert broken.returncode == 1 and "Syntax errors" in broken.stdout + broken.stderr, broken.stdout + broken.stderr
     fixed = live_client(live, "run", "args.jl")
     assert fixed.returncode == 0 and daemon_pid(state) == pid, fixed.stdout + fixed.stderr
 

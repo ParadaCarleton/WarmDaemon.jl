@@ -184,22 +184,72 @@ end
     end
 end
 
-@testset "an edit Revise cannot apply fails the run and applies once fixed" begin
-    tree = mktempdir()
-    source, gate_module = load_gate_package(tree, "GateBroken")
+"""
+A package `name` of two files: `answer() = 1` in the first and `other() = 1` in the second. Return the paths of both and
+the module.
+"""
+function load_two_files(tree::AbstractString, name::AbstractString)::Tuple{String, String, Module}
+    mkpath(joinpath(tree, name, "src"))
+    second = joinpath(tree, name, "src", "second.jl")
+    write(second, "other() = 1\n")
+    source, gate_module = load_gate_package(tree, name, "module $name\nanswer() = 1\ninclude(\"second.jl\")\nend\n")
     W.record_stamps!(tree)
-    @test first(run_items("@testitem \"before failed revision\" begin\n    @test true\nend\n")).passed
-    @test !isempty(W.MODULES)
+    return source, second, gate_module
+end
+
+# Regression: Revise deleted the old method before the new one failed to lower, and the daemon restarted cold.
+@testset "a syntax error applies no edit of any file, and the daemon stays: $kind" for (kind, bad) in (
+        "parsing" => "answer( = 2", "lowering" => "answer() = (1 = 2)", "keywords" => "answer() = ((; a, b=c) = (; a = 1); a)")
+    tree = mktempdir()
+    name = "GateSyntax" * uppercasefirst(kind)
+    source, second, gate_module = load_two_files(tree, name)
+    @test first(run_items("@testitem \"before the syntax error\" begin\n    @test true\nend\n")).passed
     broken = @lock W.Revise.revise_lock begin
-        replace_file(source, "module GateBroken\nanswer( = 2\nend\n")
+        replace_file(second, "other() = 2\n")
+        replace_file(source, "module $name\n$bad\ninclude(\"second.jl\")\nend\n")
         W.apply_edits(tree)
     end
-    @test startswith(broken, "Revise failed:")
-    @test isempty(W.MODULES)
-    @test W.RESTART_REASON[] === nothing  # a parse error changes no definition
-    replace_file(source, "module GateBroken\nanswer() = 3\nend\n")
+    @test startswith(broken, "Syntax errors")
+    @test occursin("$name.jl:2", broken)
+    @test W.RESTART_REASON[] === nothing
+    @test !isempty(W.MODULES)
+    @test Base.invokelatest(gate_module.answer) == 1
+    @test Base.invokelatest(gate_module.other) == 1
+    replace_file(source, "module $name\nanswer() = 3\ninclude(\"second.jl\")\nend\n")
     @test W.apply_edits(tree) === nothing
     @test Base.invokelatest(gate_module.answer) == 3
+    @test Base.invokelatest(gate_module.other) == 2
+end
+
+@testset "the syntax check reads a new file that a changed file includes" begin
+    tree = mktempdir()
+    source, _, gate_module = load_two_files(tree, "GateNewFile")
+    third = joinpath(dirname(source), "third.jl")
+    broken = @lock W.Revise.revise_lock begin
+        write(third, "third() = (1 = 2)\n")
+        replace_file(source, "module GateNewFile\nanswer() = 2\ninclude(\"second.jl\")\ninclude(\"third.jl\")\nend\n")
+        W.apply_edits(tree)
+    end
+    @test occursin("third.jl:1", broken)
+    @test W.RESTART_REASON[] === nothing
+    @test Base.invokelatest(gate_module.answer) == 1
+    replace_file(third, "third() = 3\n")
+    @test W.apply_edits(tree) === nothing
+    @test Base.invokelatest(() -> gate_module.third()) == 3
+end
+
+@testset "an edit of a macro and its uses passes the syntax check" begin
+    tree = mktempdir()
+    source, second, gate_module = load_two_files(tree, "GateMacro")
+    # The first version of the macro turns the new use into a syntax error.
+    replace_file(source, "module GateMacro\nmacro made(x)\n    :(1 = \$x)\nend\nanswer() = 1\ninclude(\"second.jl\")\nend\n")
+    @test W.apply_edits(tree) === nothing
+    @lock W.Revise.revise_lock begin
+        replace_file(source, "module GateMacro\nmacro made(x)\n    x\nend\nanswer() = 1\ninclude(\"second.jl\")\nend\n")
+        replace_file(second, "other() = @made 5\n")
+        @test W.apply_edits(tree) === nothing
+    end
+    @test Base.invokelatest(gate_module.other) == 5
 end
 
 @testset "a revision that throws while it evaluates code marks the daemon half-revised" begin
@@ -214,27 +264,6 @@ end
             @test W.RESTART_REASON[] isa String
         finally
             replace_file(source, good)
-            W.RESTART_REASON[] = nothing
-            @test W.apply_edits(tree) === nothing
-        end
-    end
-end
-
-@testset "a lowering error after method deletion marks the daemon half-revised" begin
-    tree = mktempdir()
-    source, gate_module = load_gate_package(tree, "GateLowering")
-    answer = Base.invokelatest(getproperty, gate_module, :answer)
-    W.record_stamps!(tree)
-    @lock W.Revise.revise_lock begin
-        try
-            replace_file(source, "module GateLowering\nanswer() = (1 = 2)\nend\n")
-            broken = W.apply_edits(tree)
-            @test startswith(broken, "Revise failed:")
-            @test occursin("lowering returned an exception", broken)
-            @test_throws MethodError Base.invokelatest(answer)
-            @test W.RESTART_REASON[] isa String
-        finally
-            replace_file(source, "module GateLowering\nanswer() = 2\nend\n")
             W.RESTART_REASON[] = nothing
             @test W.apply_edits(tree) === nothing
         end

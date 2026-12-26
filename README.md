@@ -199,7 +199,7 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - Revise redefines structs, constants and types in the running daemon. A source edit that applies never restarts it.
 - A run fails when Revise cannot apply an edit, or when it leaves an extension failed to load.
 - A revision that fails after it began applying edits leaves definitions half-applied. The next request restarts the daemon cold.
-- A parse error changes no definition. The run fails and the daemon stays.
+- warmd checks every changed file for syntax errors before it applies any edit. An error fails the run, no definition changes, and the daemon stays.
 - The gate queues each tracked file whose inode, mtime or size changed since the last gate stamped it. It stamps before Revise reads and does not wait for Revise's file watcher.
 - A change to a hashed Project or Manifest file installs in the running daemon.
 - A manifest that moves a loaded dependency to another release or path restarts the daemon before the run.
