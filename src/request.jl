@@ -349,6 +349,7 @@ function serve_request(request::Request, script_module::Module)::Int
     # The load reads the daemon's environment: a client's would set what every later run's packages saw at their start.
     loaded || load_for_first_run()
     loading[] = false
+    children_before = child_pids()  # before the edits, whose code can start a process too
     problem = if loaded
         open(ENV["WARMD_SYNC_LOCK"], "a") do sync_lock
             flock_exclusive(sync_lock)
@@ -358,8 +359,9 @@ function serve_request(request::Request, script_module::Module)::Int
         nothing
     end
     if CLIENT_LEFT[]
+        end_leftover_children!(children_before)
+        isnothing(problem) || journal_or_drop("warmd: the abandoned request failed before the job: ", problem)
         busy[] = false
-        isnothing(problem) || journal("warmd: the abandoned request failed before the job: ", problem)
         return INTERRUPTED_CODE
     end
     if !isnothing(problem)
@@ -370,7 +372,7 @@ function serve_request(request::Request, script_module::Module)::Int
     end
     saved, program, failed_before = copy(ENV), Base.PROGRAM_FILE, extension_problems()
     active_project = Base.ACTIVE_PROJECT[]
-    children_before, ended, kept = child_pids(), 0, KeptGlobal[]
+    ended, kept = 0, KeptGlobal[]
     script_run = ScriptRun(script_module)
     # Test items keep their modules for the next run, and so their methods.
     keeps_methods = request.kind === :test && SETTINGS[].suite isa ItemSuite

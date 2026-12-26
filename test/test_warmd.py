@@ -2654,6 +2654,8 @@ def test_a_client_that_leaves_during_revision_does_not_start_its_script(tmp_path
         source = repo / "Toy" / "src" / "Toy.jl"
         source.write_text(source.read_text().replace("module Toy\n", """module Toy
 const ABANDONED_REQUEST = let
+    child = run(`sleep 60`; wait = false)
+    write("revision-child.pid", string(getpid(child)))
     println("WAITING")
     flush(stdout)
     timedwait(() -> Main.WarmDaemon.CLIENT_LEFT[], 30) === :ok || error("the client stayed")
@@ -2661,6 +2663,7 @@ end
 """, 1))
         pid, log = leave_a_running_job(live, "write_marker.jl")
         assert "the job ended; the daemon stays" in log, log
+        assert not running(int((repo / "revision-child.pid").read_text())), log
         after = live_client(live, "run", "args.jl")
         assert after.returncode == 0 and daemon_pid(state) == pid, after.stdout + after.stderr + log
         assert not (repo / "abandoned-script-ran").exists()
