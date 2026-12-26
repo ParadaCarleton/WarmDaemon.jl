@@ -907,6 +907,22 @@ end
     @test !isdir(W.Skips.git_folder(store))
 end
 
+@testset "a link to an external file makes a tree unfit for coverage" begin
+    state = mktempdir()
+    tree = mkpath(joinpath(state, "tree"))
+    listing = joinpath(state, "tree.files")
+    store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "tree.index"), "runner")
+    paths = W.Skips.Paths("test", String[], "warmd.toml", ".")
+    write(listing, "fixture.txt\n")
+    symlink("../fixture.txt", joinpath(tree, "fixture.txt"))
+    # The link can be dangling when the producer writes the map.
+    @test !isempty(W.Skips.snapshot!(store, paths))
+    write(joinpath(mkpath(W.Skips.map_folder(store)), "map.toml"), "[incomplete")
+    write(joinpath(state, "fixture.txt"), "now visible outside the tree")
+    @test isnothing(W.Skips.select(store))
+    @test_throws "points outside the tree" W.Skips.snapshot!(store, paths)
+end
+
 @testset "the map index keeps the bytes Julia sees despite Git attributes" begin
     state = mktempdir()
     tree = mkpath(joinpath(state, "tree"))

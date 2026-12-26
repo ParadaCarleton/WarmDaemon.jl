@@ -76,10 +76,24 @@ function git(store::Store, arguments::AbstractString...; input::AbstractString =
 end
 
 """
-Make the index hold the listed files of the tree as they are now, and nothing else.
+Make the index hold the listed files of the tree as they are now.
+Return the first link to a file outside the tree, if present, and leave the index alone.
 Git reads only the files whose times changed since the last call.
 """
-function index_tree!(store::Store)::Nothing
+function index_tree!(store::Store)::Union{Nothing, String}
+    listed = String[]
+    tree = realpath(store.tree)
+    for path in readlines(store.listing)
+        input = joinpath(tree, path)
+        if islink(input)
+            if ispath(input) && first(splitpath(relpath(realpath(input), tree))) == ".."
+                return path
+            end
+            push!(listed, path)
+        elseif isfile(input)
+            push!(listed, path)
+        end
+    end
     repository = git_folder(store)
     if !isdir(repository)
         git(store, "init", "--quiet")
@@ -89,7 +103,6 @@ function index_tree!(store::Store)::Nothing
     attributes = joinpath(repository, "info", "attributes")
     # Git must compare the bytes Julia reads, even when the source repository uses clean filters.
     isfile(attributes) || write(attributes, "* -text -ident -filter -working-tree-encoding !diff\n")
-    listed = filter(path -> islink(joinpath(store.tree, path)) || isfile(joinpath(store.tree, path)), readlines(store.listing))
     dropped = setdiff(split(git(store, "ls-files", "-z"), '\0'; keepempty = false), listed)
     git(store, "update-index", "--force-remove", "-z", "--stdin"; input = join(dropped, '\0'))
     git(store, "update-index", "--add", "-z", "--stdin"; input = join(listed, '\0'))
@@ -121,7 +134,11 @@ end
 function select(store::Store)::Union{Nothing, Selection}
     path = joinpath(map_folder(store), MAP)
     isfile(path) || return nothing
-    index_tree!(store)
+    external = index_tree!(store)
+    if !isnothing(external)
+        println("WARMD-SKIPS unsafe map input: $external points outside the tree")
+        return nothing
+    end
     map = installed_map(store, path)
     environment = map_environment(store, map.sources, map.project)
     chomp(git(store, "show", "-s", "--format=%s", map.commit)) == environment || return nothing
@@ -139,7 +156,8 @@ end
 
 """Record the listed files and project environment before a test run."""
 function snapshot!(store::Store, paths::Paths)::String
-    index_tree!(store)
+    external = index_tree!(store)
+    isnothing(external) || error("warmd: $external points outside the tree; no map written")
     environment = map_environment(store, paths.sources, paths.project)
     return commit_tree!(store, environment)
 end
