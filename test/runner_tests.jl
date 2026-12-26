@@ -121,6 +121,7 @@ end
 end
 
 @testset "an item that only reads ENV runs beside the others" begin
+    """Check the isolation decision for a single item body."""
     alone(body::Expr)::Bool = W.runs_alone(W.Item("environment", "", Symbol[], Symbol[], false, body), Dict{Symbol, Expr}())
     reads = [:(Base.haskey(ENV, "A")), :(x = Base.get(ENV, "A", "none")), :(println(ENV["A"])), :(y .= ENV["A"]), :(ENV["A"] == "1")]
     writes = [:(ENV["A"] = "1"), :(ENV["A"] *= "1"), :((ENV["A"], x) = ("1", 2)), :(delete!(ENV, "A")), :(get!(ENV, "A", "1")),
