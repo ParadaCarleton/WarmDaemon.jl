@@ -387,20 +387,16 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
     stopping = Threads.Atomic{Bool}(false)
     left, ended = Threads.Atomic{Int}(length(shared)), Ref(shared_end_counters())
     lane_timings = ItemTiming[]
-    """
-    Run an item in a task of its own. Stop every worker from taking another when it throws.
-    An `@async` pins the task that calls it to its thread for good. A pinned worker leaves other threads idle.
-    """
+    """Run an item. Stop every worker from taking another when it throws."""
     function run_claimed!(each::Prepared)::ItemTiming
-        item_task = Threads.@spawn try
-            run_recorded!(progress, each)
+        try
+            return run_recorded!(progress, each)
         catch
             stopping[] = true
             rethrow()
         end
-        return fetch(item_task)::ItemTiming
     end
-    """Run the GPU lane in order."""
+    """Run the GPU lane in one task to preserve the order of work on its task-local GPU stream."""
     function run_lane()::Nothing
         for each in lane
             stopping[] && return nothing
@@ -408,13 +404,17 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
         end
         return nothing
     end
-    """Run shared items until none is left or a worker stops the run."""
+    """
+    Run shared items until none is left or a worker stops the run.
+    Give each CPU item its own task to keep `@async` inside one item from pinning later items.
+    """
     function take_shared()::Float64
         seconds = 0.0
         while !stopping[]
             index = Threads.atomic_add!(next_shared, 1)
             (index > last_shared || stopping[]) && break
-            timing = run_claimed!(shared[index])
+            item_task = Threads.@spawn run_claimed!(shared[index])
+            timing = fetch(item_task)::ItemTiming
             seconds += timing.stopped - timing.started
             Threads.atomic_sub!(left, 1) == 1 && (ended[] = shared_end_counters())
         end
