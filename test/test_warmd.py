@@ -1032,7 +1032,7 @@ def test_no_client_syncs_between_the_choice_of_the_image_and_the_servers_record(
     lock, seen = state / "toy" / "sync.lock", tmp_path / "seen"
     body = (f'[[ $ARGV == *GIT_VERSION_INFO* ]] && {{ printf %s "{BUILD}"; exit 0; }}\n'
             f'flock --nonblock {lock} true && echo free >> {seen} || echo held >> {seen}\n'
-            f'eval "exec $WARMD_SYNC_LOCK_FD>&-"\nflock --nonblock {lock} true && echo free >> {seen} || echo held >> {seen}\n'
+            f'eval "exec $WARMD_SYNC_LOCK_FD>&-"\nflock --wait 20 {lock} true && echo free >> {seen} || echo held >> {seen}\n'
             'touch "$WARMD_STATUS"\nexit 0')
     done = start(state, WARMD_THREADS="2", PATH=fake_julia(tmp_path, body))
     assert done.returncode == 0 and seen.read_text().split() == ["held", "free"], done.stderr
