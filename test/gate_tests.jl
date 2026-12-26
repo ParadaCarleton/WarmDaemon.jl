@@ -225,10 +225,12 @@ end
     @test Base.invokelatest(gate_module.other) == 2
 end
 
-@testset "the syntax check reads a new file included $placement" for (placement, statement) in (
-        "directly" => "include(\"third.jl\")", "in a top-level block" => "begin\ninclude(\"third.jl\")\nend")
+@testset "the syntax check reads a new file included by $form" for (form, statement) in (
+        "Direct" => "include(\"third.jl\")",
+        "Block" => "begin\ninclude(\"third.jl\")\nend",
+        "Qualified" => "Base.include(@__MODULE__, \"third.jl\")")
     tree = mktempdir()
-    name = placement == "directly" ? "GateNewFile" : "GateNewFileBlock"
+    name = "GateNewFile" * form
     source, _, gate_module = load_two_files(tree, name)
     third = joinpath(dirname(source), "third.jl")
     broken = @lock W.Revise.revise_lock begin

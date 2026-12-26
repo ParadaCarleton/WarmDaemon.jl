@@ -49,10 +49,20 @@ function stamp_and_queue!(sources::AbstractVector{StampedSource}, changed::Abstr
     return length(changed)
 end
 
-"""The file that `include("name")` at the top level of `path` reads, or `nothing` for any other statement."""
+"""Find the literal file in a call to `include` or `Base.include(@__MODULE__, ...)`."""
 function included_file(statement::Expr, path::AbstractString)::Union{Nothing, String}
-    named = Meta.isexpr(statement, :call, 2) && statement.args[1] === :include && statement.args[2] isa String
-    return named ? normpath(joinpath(dirname(path), statement.args[2])) : nothing
+    Meta.isexpr(statement, :call) && length(statement.args) >= 2 || return nothing
+    filename = last(statement.args)
+    filename isa String || return nothing
+    caller = first(statement.args)
+    if length(statement.args) == 2 && caller === :include
+        return normpath(joinpath(dirname(path), filename))
+    end
+    length(statement.args) == 3 && Meta.isexpr(caller, :., 2) || return nothing
+    caller.args[1] === :Base && caller.args[2] === QuoteNode(:include) || return nothing
+    target = statement.args[2]
+    Meta.isexpr(target, :macrocall, 2) && target.args[1] === Symbol("@__MODULE__") || return nothing
+    return normpath(joinpath(dirname(path), filename))
 end
 
 """Detect macro calls anywhere in a statement before lowering can expand them."""
