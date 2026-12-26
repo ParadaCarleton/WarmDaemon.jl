@@ -79,7 +79,7 @@ function job_exit_code(job::Task)::Int
         thrown = DaemonMode.script_exception(job.exception)
         thrown isa DaemonMode.SystemExit && return thrown.code
         if CLIENT_LEFT[]  # nobody reads the reply, and its stream is closed
-            journal("warmd: the job ended after its client left: ", Base.invokelatest(sprint, showerror, thrown))
+            journal_or_drop("warmd: the job ended after its client left: ", Base.invokelatest(sprint, showerror, thrown))
             return thrown isa InterruptException ? INTERRUPTED_CODE : 1
         end
         Base.invokelatest(Base.display_error, stderr, Base.current_exceptions(job))
@@ -173,6 +173,15 @@ function interrupt_when_waiting!(current_job::JobReader, busy::Threads.Atomic{Bo
     return true
 end
 
+"""Write the reason for retiring an abandoned request and exit with code 4."""
+function exit_abandoned_request(reason::AbstractString)::Union{}
+    try
+        journal("warmd: ", reason)
+    finally
+        hard_exit(4)
+    end
+end
+
 """
 Wait for the client to disconnect.
 Exit the daemon if the request still loads the tree.
@@ -185,31 +194,25 @@ function watch_client(client::IO, busy::Threads.Atomic{Bool}, loading::Threads.A
             client_disconnected(client)
         catch problem
             busy[] || return
-            journal("warmd: the client monitor failed; exiting: ", sprint(showerror, problem))
-            hard_exit(4)
+            exit_abandoned_request("the client monitor failed; exiting: $(sprint(showerror, problem))")
         end
         disconnected && busy[] || return
         since = time_ns()
         LEFT_AT[] = since
         CLIENT_LEFT[] = true
-        if loading[]
-            journal("warmd: the client left during the load; exiting")
-            hard_exit(4)
-        end
-        journal("warmd: the client left a running job; interrupting it")
+        loading[] && exit_abandoned_request("the client left during the load; exiting")
+        journal_or_drop("warmd: the client left a running job; interrupting it")
         interrupted = try
             interrupt_when_waiting!(() -> JOB[], busy, since)
         catch problem
-            journal("warmd: could not interrupt the job; exiting: ", sprint(showerror, problem))
-            hard_exit(4)
+            exit_abandoned_request("could not interrupt the job; exiting: $(sprint(showerror, problem))")
         end
         remaining = INTERRUPT_SECONDS - (time_ns() - since) / 1e9
         ended = !busy[] || (remaining > 0 && timedwait(() -> !busy[], remaining) === :ok)
         if !interrupted || !ended
-            journal("warmd: the job did not end and leave the daemon quiet in ", INTERRUPT_SECONDS, " s; exiting")
-            hard_exit(4)
+            exit_abandoned_request("the job did not end and leave the daemon quiet in $INTERRUPT_SECONDS s; exiting")
         end
-        journal("warmd: the job ended; the daemon stays")
+        journal_or_drop("warmd: the job ended; the daemon stays")
     end
 end
 
@@ -399,13 +402,11 @@ function serve_request(request::Request, script_module::Module)::Int
             kept = Base.invokelatest(large_globals, bindings, KEPT_GLOBAL_BYTES)
             # Tasks the job started may still run: the daemon serves the next request only once it is quiet.
             if CLIENT_LEFT[] && !await_quiet(LEFT_AT[])
-                journal("warmd: the job left work running that did not end in ", INTERRUPT_SECONDS, " s; exiting")
-                hard_exit(4)
+                exit_abandoned_request("the job left work running that did not end in $INTERRUPT_SECONDS s; exiting")
             end
         catch problem
             CLIENT_LEFT[] || rethrow()
-            journal("warmd: cleanup after the client left failed; exiting: ", Base.invokelatest(sprint, showerror, problem))
-            hard_exit(4)
+            exit_abandoned_request("cleanup after the client left failed; exiting: $(Base.invokelatest(sprint, showerror, problem))")
         finally
             busy[] = false
         end

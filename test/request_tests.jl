@@ -146,6 +146,37 @@ end
     end
 end
 
+@testset "a full journal does not prevent the monitor from interrupting a job" begin
+    if Sys.islinux()
+        saved_journal, saved_job, left_at, client_left = W.JOURNAL[], W.JOB[], W.LEFT_AT[], W.CLIENT_LEFT[]
+        full = open("/dev/full", "w")
+        waiting = Threads.@spawn wait(Condition())
+        busy = Threads.Atomic{Bool}(true)
+        monitor = nothing
+        try
+            @test timedwait(() -> waiting.queue !== nothing, 10) === :ok
+            W.JOURNAL[], W.JOB[] = full, waiting
+            try
+                monitor = W.watch_client(IOBuffer(), busy, Threads.Atomic{Bool}(false))
+                @test timedwait(() -> istaskdone(waiting), 5) === :ok
+                @test istaskfailed(waiting) && W.job_exit_code(waiting) == W.INTERRUPTED_CODE
+            finally
+                busy[] = false
+                isnothing(monitor) || wait(monitor)
+            end
+        finally
+            W.JOURNAL[], W.JOB[], W.LEFT_AT[] = saved_journal, saved_job, left_at
+            W.CLIENT_LEFT[] = client_left
+            W.interrupt_job!(waiting)
+            try
+                close(full)
+            catch problem
+                problem isa SystemError || rethrow()
+            end
+        end
+    end
+end
+
 @testset "the daemon is quiet when no task computes, and not while one does" begin
     @test W.await_quiet(time_ns(); seconds = 30, window = 0.5)
     if Threads.nthreads() > 1
