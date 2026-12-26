@@ -9,10 +9,10 @@ end
 """The project's functions on one stack, innermost first, each once."""
 const Stack = Vector{FunctionKey}
 
-"""State, work file, and project stack of a default thread. An idle thread has no stack."""
+"""State, place, and project stack of a default thread. An idle thread and one that waits for a lock have no stack."""
 struct ThreadSample
     state::Symbol
-    file::Union{Nothing, String}
+    place::Union{Nothing, String}
     stack::Union{Nothing, Stack}
 end
 
@@ -22,7 +22,7 @@ struct ThreadTick{Weight <: Real}
     samples::Vector{ThreadSample}
 end
 
-"""Whether the sample represents a non-idle thread."""
+"""Whether the thread did something: it was neither idle nor waiting for a lock."""
 is_busy(sample::ThreadSample)::Bool = !isnothing(sample.stack)
 
 const TOP_FUNCTIONS = 6

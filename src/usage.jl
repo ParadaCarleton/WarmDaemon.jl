@@ -96,6 +96,9 @@ const SCHEDULER = (:multiq_deletemin, :multiq_check_empty, :yield_os_thread, :tr
 """Functions in which a thread waits for a collection to end."""
 const STOPPED = (:jl_safepoint_wait_gc, :ijl_safepoint_wait_gc)
 
+"""The function in which a thread waits for a `ReentrantLock`. It spins there, in a generated function until it has the lock."""
+const LOCK_WAIT = :slowlock
+
 """`number` with one decimal."""
 tenths(number::Real)::String = string(round(float(number); digits = 1))
 
@@ -168,24 +171,37 @@ end
 """Whether `frame` is Julia code of CUDA.jl."""
 in_cuda(frame::StackFrame)::Bool = !frame.from_c && occursin(r"[/\\]CUDA(Core|)[/\\]", string(frame.file))
 
+"""The function that asked for the lock on the stack `frames`, innermost first, with its file."""
+function lock_caller(frames::Frames, own::Sources)::String where {Frames}
+    outside = Iterators.drop(Iterators.dropwhile(frame -> frame.func !== LOCK_WAIT, frames), 1)
+    for frame in outside
+        (frame.func in (:lock, Symbol("macro expansion")) || basename(string(frame.file)) == "lock.jl") && continue
+        return "$(function_name(frame.func)) ($(something(own_file(frame, own), basename(string(frame.file)))))"
+    end
+    return "unknown caller"
+end
+
 """
-The state of a thread whose stack is `frames`, innermost first, with the source file of its work, or `nothing`.
+The state of a thread whose stack is `frames`, innermost first, and its place: the source file of its work, the function
+that waits for a lock, or `nothing`.
 A task that waits runs the scheduler on top of its own stack, so read the frames above the tree's innermost one first.
 """
-function thread_state(frames::Frames, asleep::Bool, own::Sources)::@NamedTuple{state::Symbol, file::Union{Nothing, String}} where {Frames}
-    asleep && return (; state = :idle, file = nothing)
-    idle, cuda, owner = false, false, nothing
+function thread_state(frames::Frames, asleep::Bool, own::Sources)::@NamedTuple{state::Symbol, place::Union{Nothing, String}} where {Frames}
+    asleep && return (; state = :idle, place = nothing)
+    idle, locked, cuda, owner = false, false, false, nothing
     for frame in frames
         owner = own_file(frame, own)
         isnothing(owner) || break
-        frame.func in STOPPED && return (; state = :collector, file = nothing)
+        frame.func in STOPPED && return (; state = :collector, place = nothing)
         idle |= frame.func in SCHEDULER
+        locked |= frame.func === LOCK_WAIT
         cuda |= in_cuda(frame)
     end
-    idle && return (; state = :idle, file = nothing)
-    cuda && return (; state = :cuda, file = nothing)
-    isnothing(owner) && return (; state = :other, file = nothing)
-    return (; state = :work, file = owner)
+    idle && return (; state = :idle, place = nothing)
+    locked && return (; state = :lock, place = lock_caller(frames, own))
+    cuda && return (; state = :cuda, place = nothing)
+    isnothing(owner) && return (; state = :other, place = nothing)
+    return (; state = :work, place = owner)
 end
 
 include("steps.jl")
@@ -247,32 +263,41 @@ function thread_ticks(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, ow
             push!(samples, ThreadSample[])
         end
         thread in pool || return
-        (; state, file) = thread_state(frames, asleep, own)
-        push!(last(samples), ThreadSample(state, file, state === :idle ? nothing : own_functions(frames, own)))
+        (; state, place) = thread_state(frames, asleep, own)
+        push!(last(samples), ThreadSample(state, place, state in (:idle, :lock) ? nothing : own_functions(frames, own)))
     end
     return ThreadTick.(tick_weights(clocks), samples)
 end
 
-"""Lines that give the mean number of the `threads` default threads in each state, and the files with the most work."""
+"""
+Lines that give the mean number of the `threads` default threads in each state, the files with the most work, and the
+functions that waited most for a lock.
+"""
 function thread_lines(ticks::AbstractVector{<:ThreadTick}, threads::Integer)::Vector{String}
     isempty(ticks) && return ["threads: no default-thread samples"]
     zero_weight = zero(first(ticks).weight)
-    states, files = Dict{Symbol, typeof(zero_weight)}(), Dict{String, typeof(zero_weight)}()
+    states, places = Dict{Symbol, typeof(zero_weight)}(), Dict{Tuple{Symbol, String}, typeof(zero_weight)}()
     for tick in ticks, sample in tick.samples
         states[sample.state] = get(states, sample.state, zero_weight) + tick.weight
-        isnothing(sample.file) || (files[sample.file] = get(files, sample.file, zero_weight) + tick.weight)
+        isnothing(sample.place) && continue
+        key = (sample.state, sample.place)
+        places[key] = get(places, key, zero_weight) + tick.weight
     end
     total = sum(values(states); init = zero_weight)
     total == 0 && return ["threads: no default-thread samples"]
     mean_threads(weight::Real)::String = tenths(threads * weight / total)
     part(label::AbstractString, state::Symbol)::String = "$label $(mean_threads(get(states, state, zero_weight)))"
     line = "threads (mean of $threads, $(sum(tick -> length(tick.samples), ticks)) samples): " * join([
-        part("working", :work), part("in CUDA calls or waits", :cuda), part("stopped for the collector", :collector),
+        part("working", :work), part("waiting for a lock", :lock), part("in CUDA calls or waits", :cuda), part("stopped for the collector", :collector),
         part("idle", :idle), part("other", :other),
     ], ", ")
-    isempty(files) && return [line]
-    busiest = first(sort!(collect(files); by = last, rev = true), TOP_FILES)
-    return [line, "work by file: " * join(["$file $(mean_threads(weight))" for (file, weight) in busiest], ", ")]
+    lines = [line]
+    for (title, state) in (("work by file", :work), ("lock waits by caller", :lock))
+        found = [(place, weight) for ((kind, place), weight) in places if kind === state]
+        most = first(sort!(found; by = last, rev = true), TOP_FILES)
+        isempty(most) || push!(lines, "$title: " * join(["$place $(mean_threads(weight))" for (place, weight) in most], ", "))
+    end
+    return lines
 end
 
 """Report GPU readings from `text`. Each line gives a device index and utilization percentage."""

@@ -18,10 +18,10 @@ frame(name::Symbol, file::AbstractString; from_c::Bool = false)::StackFrame = St
     scheduler, stopped = frame(:multiq_deletemin, "./partr.jl"), frame(:ijl_safepoint_wait_gc, "safepoint.c"; from_c = true)
     device = frame(:synchronize, "/depot/packages/CUDACore/ab1/lib/synchronization.jl")
     state(frames::Vararg{StackFrame}; asleep::Bool = false)::NamedTuple = U.thread_state(frames, asleep, OWN)
-    @test state(own) == (; state = :work, file = "src/solve.jl")
-    @test state(package, own).file == "src/solve.jl"
+    @test state(own) == (; state = :work, place = "src/solve.jl")
+    @test state(package, own).place == "src/solve.jl"
     @test state(frame(:other, "$TREE-old/src/solve.jl")).state === :other
-    @test state(frame(:other, "$TREE/test/solve.jl")).file == "test/solve.jl"
+    @test state(frame(:other, "$TREE/test/solve.jl")).place == "test/solve.jl"
     @test state(own; asleep = true).state === :idle
     # A task that waits runs the scheduler on top of its own stack.
     @test state(scheduler, own).state === :idle
@@ -35,12 +35,32 @@ frame(name::Symbol, file::AbstractString; from_c::Bool = false)::StackFrame = St
     @test state(own, device).state === :work
 end
 
+@testset "a thread that spins for a lock waits, and the report names who asked for the lock" begin
+    # Regression: 7.8 of 22 threads spun for one lock, and the report counted them as working in its caller.
+    spin = [frame(:clock_gettime, "libc.so.6"; from_c = true), frame(:lock_in_place, "lock.jl"), frame(:slowlock, "lock.jl"), frame(:lock, "lock.jl")]
+    own, package = frame(Symbol("#compile#3"), "$TREE/src/solve.jl"), frame(:load, "/depot/packages/Other/ab1/src/cache.jl")
+    state(frames::Vararg{StackFrame})::NamedTuple = U.thread_state(frames, false, OWN)
+    @test state(spin..., own) == (; state = :lock, place = "compile (src/solve.jl)")
+    @test state(spin..., frame(Symbol("macro expansion"), "lock.jl"), package, own) == (; state = :lock, place = "load (cache.jl)")
+    @test state(spin...) == (; state = :lock, place = "unknown caller")
+    @test state(frame(:multiq_deletemin, "./partr.jl"), spin..., own).state === :idle
+    @test state(frame(:ijl_safepoint_wait_gc, "safepoint.c"; from_c = true), spin..., own).state === :collector
+    @test state(frame(:lock, "lock.jl"), own).state === :work  # a free lock is taken at once
+    thread = first(Threads.threadpooltids(:default))
+    lookup = Dict(UInt(11) => [spin; own])
+    ticks = U.thread_ticks(UInt[11, thread, 1, 1, 1, 0, 0], lookup, view(OWN, :))
+    lines = U.thread_lines(ticks, 4)
+    @test startswith(first(lines), "threads (mean of 4, 1 samples): working 0.0, waiting for a lock 4.0,")
+    @test last(lines) == "lock waits by caller: compile (src/solve.jl) 4.0"
+    @test isempty(U.step_lines(ticks, 1))
+end
+
 @testset "one profile stack supplies both file and function attribution" begin
     thread = first(Threads.threadpooltids(:default))
     data = UInt[11, thread, 1, 1, 1, 0, 0]
     lookup = Dict(UInt(11) => [frame(:solve, "$TREE/src/solve.jl")])
     sample = only(only(U.thread_ticks(data, lookup, view(OWN, :))).samples)
-    @test sample.file == "src/solve.jl"
+    @test sample.place == "src/solve.jl"
     @test sample.stack == [U.FunctionKey("solve", "src/solve.jl")]
 end
 
@@ -69,7 +89,7 @@ end
 @testset "the report turns samples into threads" begin
     lines = U.thread_lines([fill(tick([U.Stack()]; idle = 0), 20); fill(tick([U.Stack()]; idle = 1, file = "b.jl"), 10)], 8)
     @test lines == [
-        "threads (mean of 8, 40 samples): working 6.0, in CUDA calls or waits 0.0, stopped for the collector 0.0, idle 2.0, other 0.0",
+        "threads (mean of 8, 40 samples): working 6.0, waiting for a lock 0.0, in CUDA calls or waits 0.0, stopped for the collector 0.0, idle 2.0, other 0.0",
         "work by file: a.jl 4.0, b.jl 2.0",
     ]
     @test only(U.thread_lines(U.ThreadTick[], 8)) == "threads: no default-thread samples"

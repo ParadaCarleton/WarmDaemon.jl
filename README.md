@@ -118,7 +118,8 @@ Each `warmd run` ends with `WARMD-USE` lines on stderr, so no script has to meas
 
 - wall, collector and compile seconds, the wait for threads to stop, and allocated bytes
 - mean box-wide NVIDIA device utilization for jobs with a GPU reservation
-- the mean number of threads that worked, sat in CUDA calls, stopped for the collector, or were idle
+- the mean number of threads that worked, waited for a lock, sat in CUDA calls, stopped for the collector, or were idle
+- the functions that waited most for a lock
 - the source files of the project with the most work
 - the functions of the project with the most threads inside
 - the functions whose own code held the most threads; an anonymous function counts as the named function outside it
@@ -136,6 +137,7 @@ The report reads only the stacks of running threads.
 A step that only waits, with no running thread, gets no line.
 
 Julia threads without a task spin, so the box's CPU use counts them as busy. The report counts them as idle.
+A thread that waits for a lock spins too. The report counts it apart from the working threads, and as not busy in a serial step.
 On Linux, the report samples threads every 0.1 s by default.
 On Linux builds with libunwind, the daemon enlarges the stack unwinding cache (`src/unwind_cache.jl`).
 Stacks with more than 128 distinct addresses can take milliseconds to sample with the default cache.
