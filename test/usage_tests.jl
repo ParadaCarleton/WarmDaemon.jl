@@ -18,10 +18,10 @@ frame(name::Symbol, file::AbstractString; from_c::Bool = false)::StackFrame = St
     scheduler, stopped = frame(:multiq_deletemin, "./partr.jl"), frame(:ijl_safepoint_wait_gc, "safepoint.c"; from_c = true)
     device = frame(:synchronize, "/depot/packages/CUDACore/ab1/lib/synchronization.jl")
     state(frames::Vararg{StackFrame}; asleep::Bool = false)::NamedTuple = U.thread_state(frames, asleep, OWN)
-    @test state(own) == (; state = :work, file = "src/solve.jl")
-    @test state(package, own).file == "src/solve.jl"
+    @test state(own) == (; state = :work, place = "src/solve.jl")
+    @test state(package, own).place == "src/solve.jl"
     @test state(frame(:other, "$TREE-old/src/solve.jl")).state === :other
-    @test state(frame(:other, "$TREE/test/solve.jl")).file == "test/solve.jl"
+    @test state(frame(:other, "$TREE/test/solve.jl")).place == "test/solve.jl"
     @test state(own; asleep = true).state === :idle
     # A task that waits runs the scheduler on top of its own stack.
     @test state(scheduler, own).state === :idle
@@ -35,12 +35,55 @@ frame(name::Symbol, file::AbstractString; from_c::Bool = false)::StackFrame = St
     @test state(own, device).state === :work
 end
 
+@testset "a thread that spins for a lock waits, and the report names who asked for the lock" begin
+    # Regression: 7.8 of 22 threads spun for one lock, and the report counted them as working in its caller.
+    spin = [frame(:clock_gettime, "libc.so.6"; from_c = true), frame(:lock_in_place, "lock.jl"), frame(:slowlock, "lock.jl"), frame(:lock, "lock.jl")]
+    own, package = frame(Symbol("#compile#3"), "$TREE/src/solve.jl"), frame(:load, "/depot/packages/Other/ab1/src/cache.jl")
+    state(frames::Vararg{StackFrame})::NamedTuple = U.thread_state(frames, false, OWN)
+    caller(frames::Vararg{StackFrame})::String = U.lock_caller(frames, OWN)
+    @test state(spin..., own) == (; state = :lock, place = nothing)
+    @test caller(spin..., own) == "compile (src/solve.jl)"
+    @test caller(spin..., frame(Symbol("macro expansion"), "lock.jl"), package, own) == "load (/depot/packages/Other/ab1/src/cache.jl)"
+    @test caller(spin..., frame(:ijl_apply_generic, "gf.c"; from_c = true), own) == "compile (src/solve.jl)"
+    @test caller(spin..., frame(:lock, "$TREE/src/cache.jl"), own) == "lock (src/cache.jl)"
+    @test caller(spin..., frame(:acquire, "$TREE/src/lock.jl"), own) == "acquire (src/lock.jl)"
+    @test caller(spin...) == "unknown caller"
+    @test state(frame(:multiq_deletemin, "./partr.jl"), spin..., own).state === :idle
+    @test state(frame(:ijl_safepoint_wait_gc, "safepoint.c"; from_c = true), spin..., own).state === :collector
+    @test state(frame(:lock, "lock.jl"), own).state === :work  # a free lock is taken at once
+    @test state(frame(:slowlock, "/depot/packages/Other/ab1/src/lock.jl"), own).state === :work
+    @test state(frame(:slowlock, "lock.jl"; from_c = true), own).state === :work
+    @test caller(frame(:slowlock, "/depot/packages/Other/ab1/src/slow.jl"), spin..., own) == "compile (src/solve.jl)"
+    thread = first(Threads.threadpooltids(:default))
+    lookup = Dict(UInt(11) => [spin; own])
+    ticks = U.thread_ticks(UInt[11, thread, 1, 1, 1, 0, 0], lookup, view(OWN, :))
+    lines = U.thread_lines(ticks, 4)
+    @test startswith(first(lines), "threads (mean of 4, 1 samples): working 0.0, contending for a lock 4.0,")
+    @test last(lines) == "lock waits by caller: compile (src/solve.jl) 4.0"
+    @test isempty(U.step_lines(ticks, 1))
+    another = frame(:load, "/depot/packages/Else/cd2/src/cache.jl")
+    waits = [U.ThreadSample(:lock, caller(spin..., dependency, own), nothing) for dependency in (package, another)]
+    callers = last(U.thread_lines([U.ThreadTick(1, waits)], 2))
+    @test occursin("load (/depot/packages/Other/ab1/src/cache.jl) 1.0", callers)
+    @test occursin("load (/depot/packages/Else/cd2/src/cache.jl) 1.0", callers)
+    mixed = [U.ThreadSample(:work, "solve.jl", [U.FunctionKey("solve", "solve.jl")]); waits]
+    @test only(U.serial_lines([U.ThreadTick(1, mixed)], 3)) ==
+          "serial step: solve (solve.jl) held 100% of the run with 1.0 of 3 threads busy"
+end
+
+@testset "classifying a lock sample alone reads the stack once" begin
+    visited = Ref(0)
+    frames = ((visited[] += 1; sampled) for sampled in (frame(:slowlock, "lock.jl"), frame(:solve, "$TREE/src/solve.jl")))
+    @test U.thread_state(frames, false, OWN).state === :lock
+    @test visited[] == 2
+end
+
 @testset "one profile stack supplies both file and function attribution" begin
     thread = first(Threads.threadpooltids(:default))
     data = UInt[11, thread, 1, 1, 1, 0, 0]
     lookup = Dict(UInt(11) => [frame(:solve, "$TREE/src/solve.jl")])
     sample = only(only(U.thread_ticks(data, lookup, view(OWN, :))).samples)
-    @test sample.file == "src/solve.jl"
+    @test sample.place == "src/solve.jl"
     @test sample.stack == [U.FunctionKey("solve", "src/solve.jl")]
 end
 
@@ -69,10 +112,15 @@ end
 @testset "the report turns samples into threads" begin
     lines = U.thread_lines([fill(tick([U.Stack()]; idle = 0), 20); fill(tick([U.Stack()]; idle = 1, file = "b.jl"), 10)], 8)
     @test lines == [
-        "threads (mean of 8, 40 samples): working 6.0, in CUDA calls or waits 0.0, stopped for the collector 0.0, idle 2.0, other 0.0",
+        "threads (mean of 8, 40 samples): working 6.0, contending for a lock 0.0, in CUDA calls or waits 0.0, stopped for the collector 0.0, idle 2.0, other 0.0",
         "work by file: a.jl 4.0, b.jl 2.0",
     ]
     @test only(U.thread_lines(U.ThreadTick[], 8)) == "threads: no default-thread samples"
+    shared_name = "cache.jl"
+    mixed = [U.ThreadSample(:lock, "b (lock.jl)", nothing), U.ThreadSample(:lock, shared_name, nothing),
+             U.ThreadSample(:work, shared_name, U.Stack())]
+    @test U.thread_lines([U.ThreadTick(UInt(1), mixed)], 3)[2:end] ==
+          ["work by file: cache.jl 1.0", "lock waits by caller: cache.jl 1.0, b (lock.jl) 1.0"]
     @test U.gpu_line("0, 50\n0, 100\n0, NaN\n0, -1\n0, 101\n") == "GPU: mean box-wide device utilization 75% (2 device samples)"
     @test U.gpu_line("0, 0\n0, 0\n0, 90\n0, 0\n") == "GPU: mean box-wide device utilization 22% (4 device samples), idle in 3 of them, longest idle streak on one device (samples): 2"
     @test U.gpu_line("0, 0\n1, 0\n0, N/A\n1, 10\n0, 0\n1, 0\n") == "GPU: mean box-wide device utilization 2% (5 device samples), idle in 4 of them, longest idle streak on one device (samples): 1"

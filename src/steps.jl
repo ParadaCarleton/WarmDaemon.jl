@@ -9,10 +9,10 @@ end
 """The project's functions on one stack, innermost first, each once."""
 const Stack = Vector{FunctionKey}
 
-"""State, work file, and project stack of a default thread. An idle thread has no stack."""
+"""State, place, and project stack of a default thread. An idle thread and one that waits for a lock have no stack."""
 struct ThreadSample
     state::Symbol
-    file::Union{Nothing, String}
+    place::Union{Nothing, String}
     stack::Union{Nothing, Stack}
 end
 
@@ -22,7 +22,7 @@ struct ThreadTick{Weight <: Real}
     samples::Vector{ThreadSample}
 end
 
-"""Whether the sample represents a non-idle thread."""
+"""Whether the thread was busy after excluding idle samples and lock contention."""
 is_busy(sample::ThreadSample)::Bool = !isnothing(sample.stack)
 
 const TOP_FUNCTIONS = 6
@@ -144,10 +144,10 @@ function function_lines(ticks::AbstractVector{<:ThreadTick})::Vector{String}
 end
 
 """
-Lines that name the steps that held at least `SERIAL_SHARE` of the run while at least half of the `threads` default
-threads were idle, the most idle thread-time first. Each stack of each tick is one sample here, so only a caller and its
-callee share samples, and two steps that overlap both count the moments that they share.
-Smaller steps go first, and a step counts only the stacks that no reported step holds.
+Report steps that held at least `SERIAL_SHARE` of the run with at most half of the `threads` default threads busy.
+Order them by the most non-busy thread-time.
+Count each stack of a tick as one sample, so only a caller and its callee share samples.
+Count a smaller step before a larger step that shares its stacks.
 """
 function serial_lines(ticks::AbstractVector{<:ThreadTick}, threads::Integer)::Vector{String}
     (threads < 2 || isempty(ticks)) && return String[]
