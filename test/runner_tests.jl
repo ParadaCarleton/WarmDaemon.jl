@@ -420,18 +420,17 @@ end
             @testsetup module ReservationLane
                 const CASE = $(repr(scenario.name))
                 const arrivals = Threads.Atomic{Int}(0)
-                const running = Threads.Atomic{Int}(0)
-                const most_running = Threads.Atomic{Int}(0)
+                const workers = Channel{Task}(2)
             end
             """
             items = join("""
             @testitem "loads a GPU package $index" setup = [ReservationLane] begin
                 using LinearAlgebra: LinearAlgebra
+                put!(ReservationLane.workers, current_task())
                 Threads.atomic_add!(ReservationLane.arrivals, 1)
-                Threads.atomic_max!(ReservationLane.most_running, Threads.atomic_add!(ReservationLane.running, 1) + 1)
-                met = timedwait(() -> ReservationLane.most_running[] == 2, $(scenario.parallel ? 30 : 0.5)) === :ok
-                @test met == $(scenario.parallel)
-                Threads.atomic_sub!(ReservationLane.running, 1)
+                if $(scenario.parallel)
+                    @test timedwait(() -> ReservationLane.arrivals[] == 2, 30) === :ok
+                end
             end
             """ for index in 1:2)
             isolated = """
@@ -449,7 +448,13 @@ end
                 end
             end
             @test code == 0
-            @test Base.invokelatest(() -> Main.ReservationLane.arrivals[]) == 2
+            workers = Base.invokelatest(() -> Main.ReservationLane.workers)
+            ran = Task[]
+            while isready(workers)
+                push!(ran, take!(workers))
+            end
+            @test length(ran) == 2
+            @test length(unique(ran)) == (scenario.parallel ? 2 : 1)
             @test occursin(scenario.parallel ? "1 of 3 items alone, 0 on the GPU" : "1 of 3 items alone, 3 on the GPU", printed)
         end
     end
