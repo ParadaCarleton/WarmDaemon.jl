@@ -98,7 +98,8 @@ in_image(method::Method)::Bool = ccall(:jl_object_in_image, UInt8, (Any,), metho
 The methods that came during `script_run` for functions and types outside it: `lent` by the run, and `unknown`, whose giver
 warmd cannot tell. A lent method stands in the run's module or in one of its files (`@eval Package f() = 1`,
 `Base.include(Package, file)`). Images and the files that other code included during the run explain the other code's
-methods; a new closure in a macro call can carry the macro's file, or none, and needs no explanation. An unknown one can come from text that the run or a package evaluated (`include_string`).
+methods; a new closure in a macro call can carry the macro's file, or none, and needs no explanation. A function of a module
+in `Main`, such as a test item's, needs none either: it replaces no package's method. An unknown one can come from text that the run or a package evaluated (`include_string`).
 One stand-in stays: text that a run evaluates under the name of a file that a package includes during the same run.
 """
 function given_methods(script_run::ScriptRun)::@NamedTuple{lent::Vector{Method}, unknown::Vector{Method}}
@@ -108,7 +109,7 @@ function given_methods(script_run::ScriptRun)::@NamedTuple{lent::Vector{Method},
         method.primary_world > script_run.world && !callee_in_run(method.sig, script_module) || return
         if in_run(method.module, script_module) || method.file in files
             push!(lent, method)
-        elseif !(get(others, method.file, UInt(0)) >= script_run.world || in_image(method) || starts_closure(method))
+        elseif !(callee_in_run(method.sig, Main) || get(others, method.file, UInt(0)) >= script_run.world || in_image(method) || starts_closure(method))
             push!(unknown, method)
         end
         return
