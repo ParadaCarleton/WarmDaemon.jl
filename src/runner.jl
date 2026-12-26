@@ -251,6 +251,7 @@ end
 """Recognize the qualified syntax for an environment lookup in Base."""
 function base_environment_call(node::Expr)::Bool
     node.head === :call && length(node.args) in (3, 4) && node.args[2] === :ENV || return false
+    node.args[3] isa String || return false
     callee = first(node.args)
     Meta.isexpr(callee, :., 2) && first(callee.args) === :Base || return false
     return last(callee.args) === QuoteNode(length(node.args) == 3 ? :haskey : :get)
@@ -264,7 +265,7 @@ function uses_alone_symbol(node::Any, allow_reads::Bool, base_reads::Bool)::Bool
     allow_reads &= node.head ∉ (:macrocall, :quote, :inert)
     first_child = firstindex(node.args)
     if allow_reads
-        if node.head === :ref && first(node.args) === :ENV
+        if Meta.isexpr(node, :ref, 2) && first(node.args) === :ENV && last(node.args) isa String
             first_child += 1
         elseif base_reads && base_environment_call(node)
             first_child += 2
