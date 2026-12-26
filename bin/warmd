@@ -282,10 +282,12 @@ def daemon_alive(home: Home) -> bool:
     return False
 
 
-def lacks_image(published: str, identity: str) -> bool:
-    """Whether a daemon that published `published` runs on the default image and could use image `identity`: it started
-    without one (`none`), or its Julia refused another one (`rejected:IDENTITY`)."""
-    return identity != "none" and (published == "none" or published.startswith("rejected:") and published != f"rejected:{identity}")
+def lacks_image(home: Home, published: str) -> bool:
+    """Check whether a daemon on the default image can use the installed image."""
+    if published != "none" and not published.startswith("rejected:"):
+        return False
+    identity = find_image(home, home.tree).identity
+    return identity != "none" and published != f"rejected:{identity}"
 
 
 def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> Status:
@@ -297,7 +299,7 @@ def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> S
         if found and found.pid != not_pid:
             if found.hash == want_hash:
                 require_matching_threads(found.threads)
-                if not lacks_image(found.image, find_image(home, home.tree).identity):
+                if not lacks_image(home, found.image):
                     return found
                 reason = "the daemon runs without this tree's system image"
             else:

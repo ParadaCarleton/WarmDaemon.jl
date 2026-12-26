@@ -1347,6 +1347,17 @@ def test_the_client_keeps_serving_when_only_the_image_stamp_remains(state: Path,
     assert len(requests) == 1 and requests != [["STOP"]]
 
 
+def test_the_client_checks_no_image_inputs_for_a_daemon_using_a_custom_image(
+    state: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unexpected_image_check(_home: warmd.Home, _tree: Path) -> warmd.Image:
+        """Fail if the client reads image inputs before proceeding."""
+        raise AssertionError("a daemon already on a custom image needs no eligibility check")
+
+    monkeypatch.setattr(warmd, "find_image", unexpected_image_check)
+    assert not warmd.lacks_image(warmd.Home(state / "toy"), "older-image")
+
+
 def test_the_client_keeps_a_daemon_using_an_older_custom_image(state: Path, tmp_path: Path) -> None:
     repo = make_repo(tmp_path)
     install(state, stamp_for(repo))
