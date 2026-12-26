@@ -65,6 +65,7 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 | `test.entry` | Script that runs the suite, from `package` |
 | `test.cpu_use_floor` | Optional CPU use below which a warm whole-suite run prints a warning; a cold run reruns its CPU items to measure it |
 | `test.test_suffixes`, `test.setup_suffixes` | Optional file suffixes of test and setup files |
+| `test.skip_sources` | Optional source directories, from `package`; `warmd test` then skips the test items that no change since the box's map reaches |
 
 ## Side lane
 
@@ -84,6 +85,20 @@ Run the commands from a boxrun job directory or a subdirectory of it. `bin/warmd
 For a `testitems` suite, run `warmd test --gpu-only` to select items with imports from `gpu_packages`.
 The selection checks imports in item bodies and their setups.
 Pass `--gpus 1` to Boxrun for GPU jobs.
+
+## Skipped test items
+
+With `test.skip_sources`, `warmd test` runs only the items that a change can reach ([Fallout](https://github.com/ParadaCarleton/Fallout.jl) picks them).
+The change is the difference between the job's files and the files of the box's map.
+The run prints the number of skipped items and the rules that kept the others. `warmd test --all` skips none.
+
+A map holds the functions that each item's compiled code reaches.
+`warmd test --write-map DIR` runs the whole suite and writes its map into `DIR`.
+Copy the files of `DIR` to `STATE/NAME/skips/JULIA` on each box, where `JULIA` is the short commit of the Julia build.
+A box without a map for its Julia build runs every item.
+
+Write a map at regular times, for instance each night.
+That run also names each failed item that the previous map would have skipped (`WARMD-SKIPS MISSED`).
 
 ## Script globals
 

@@ -1,6 +1,6 @@
 # Item modules say `using Test, <package>`; Test stands in for the package.
 const TREE = mktempdir()
-W.SETTINGS[] = W.Settings(TREE, TREE, "Test", String[], String[], "", W.ItemSuite(TREE, ["_tests.jl"], ["_testsetup.jl"], nothing))
+W.SETTINGS[] = W.Settings(TREE, TREE, "Test", String[], String[], "", W.ItemSuite(TREE, ["_tests.jl"], ["_testsetup.jl"], nothing, nothing))
 W.make_skip_module!()
 
 """Run `f` with stdout in a file; return its result and what it printed."""
@@ -14,7 +14,7 @@ end
 function run_items(source::AbstractString; path::AbstractString = joinpath(mktempdir(), "items_tests.jl"),
                    gpu_packages::AbstractVector{<:AbstractString} = String[])
     write(path, source)
-    return captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.AllItems, start_profile = W.no_profile))
+    return captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.AllItems, chosen = nothing, start_profile = W.no_profile))
 end
 
 """A setup whose `meet(count)` waits up to 30 s until `count` items arrived; `tag` makes a fresh module with a zero count."""
@@ -208,7 +208,7 @@ end
 """Write `source` as the only test file of a suite in `dir`; run it whole under `floor` with `run_tests`; return the code and output."""
 function run_gated(dir::String, source::String; floor::Float64 = 0.0)::Tuple{Int, String}
     write(joinpath(dir, "gated_tests.jl"), source)
-    return captured(() -> W.run_tests(W.ItemSuite(dir, ["_tests.jl"], ["_testsetup.jl"], floor), String[], Module(:Gated)))
+    return captured(() -> W.run_tests(W.ItemSuite(dir, ["_tests.jl"], ["_testsetup.jl"], floor, nothing), String[], Module(:Gated)))
 end
 
 @testset "a file that a suite's items or setups include is the suite's; a file that other code includes meanwhile is not" begin
@@ -447,7 +447,7 @@ end
 @testset "a run that leaves GPU items out refuses a file of GPU items only" begin
     path = joinpath(mktempdir(), "gpu_only_tests.jl")
     write(path, "@testitem \"on the GPU only\" begin\n    using LinearAlgebra: LinearAlgebra\nend\n")
-    @test_throws "leaves GPU items out" W.run_suite([path]; setup_files = [path], gpu_packages = ["LinearAlgebra"], selection = W.CpuItems, start_profile = W.no_profile)
+    @test_throws "leaves GPU items out" W.run_suite([path]; setup_files = [path], gpu_packages = ["LinearAlgebra"], selection = W.CpuItems, chosen = nothing, start_profile = W.no_profile)
 end
 
 @testset "a GPU-only run takes the GPU items and leaves the others" begin
@@ -463,7 +463,7 @@ end
     end
     """)
     gpu_packages = ["LinearAlgebra"]
-    outcome, printed = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.GpuItems, start_profile = W.no_profile))
+    outcome, printed = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.GpuItems, chosen = nothing, start_profile = W.no_profile))
     @test outcome.passed && isnothing(outcome.cpu_use)
     @test occursin("1 on the GPU", printed)
     cpu_path = joinpath(TREE, "cpu_only_run_tests.jl")
@@ -471,7 +471,7 @@ end
     empty_path = joinpath(TREE, "empty_gpu_selection_tests.jl")
     write(empty_path, "# No test items.\n")
     for path in (cpu_path, empty_path)
-        outcome, printed = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.GpuItems, start_profile = W.no_profile))
+        outcome, printed = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.GpuItems, chosen = nothing, start_profile = W.no_profile))
         @test !outcome.passed && isnothing(outcome.cpu_use)
         @test occursin("loads a GPU package", printed)
         code, printed = captured(() -> W.run_tests(W.SETTINGS[].suite, ["--gpu-only", basename(path)], Module(:GpuOnly)))
@@ -500,7 +500,7 @@ end
         @test true
     end
     """)
-    suite = W.ItemSuite(suite_dir, ["_tests.jl"], ["_testsetup.jl"], nothing)
+    suite = W.ItemSuite(suite_dir, ["_tests.jl"], ["_testsetup.jl"], nothing, nothing)
     code, printed = with_gpu_packages(["LinearAlgebra"]) do
         captured(() -> W.run_tests(suite, ["--gpu-only", relpath(path, TREE)], Module(:GpuOnlyOutsideSuite)))
     end
@@ -513,7 +513,7 @@ end
     write(path, "@testitem \"CPU item with view inputs\" begin\n    @test true\nend\n")
     files = view([SubString(path, firstindex(path), lastindex(path))], :)
     gpu_packages = view(["LinearAlgebra"], :)
-    outcome, _ = captured(() -> W.run_suite(files; setup_files = files, gpu_packages, selection = W.AllItems, start_profile = W.no_profile))
+    outcome, _ = captured(() -> W.run_suite(files; setup_files = files, gpu_packages, selection = W.AllItems, chosen = nothing, start_profile = W.no_profile))
     @test outcome.passed
     source = SubString(read(path, String))
     @test first(run_items(source; gpu_packages)).passed
@@ -834,4 +834,17 @@ end
         end
     end
     rm(path)
+end
+
+@testset "the arguments of a test run" begin
+    request = W.test_request(["a_tests.jl", "--gpu-only", "--all"])
+    @test (request.names, request.gpu_only, request.every_item, request.map_folder) == (["a_tests.jl"], true, true, nothing)
+    mapped = W.test_request(["--write-map", "out/map"])
+    @test (mapped.names, mapped.every_item, mapped.map_folder) == (String[], true, "out/map")
+    @test W.test_request(["--write-map"]) == "--write-map needs a folder"
+    @test occursin("neither", W.test_request(["--write-map", "out", "a_tests.jl"]))
+    @test W.test_request(["--fast"]) == "unknown option --fast"
+    # Without a daemon or `test.skip_sources`, a map has no place to come from.
+    @test W.run_tests(W.SETTINGS[].suite, ["--write-map", "out"], Main) == 64
+    @test W.run_tests(W.SETTINGS[].suite, ["--fast"], Main) == 64
 end

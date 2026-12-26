@@ -338,9 +338,16 @@ function run_item(prepared::Prepared)::DefaultTestSet
     return prepared.testset
 end
 
-"""Keep the suite's testsets, progress counts, and measured seconds. Protect updates with `lock`."""
+"""Whether every test of `testset` passed or is marked broken."""
+function all_passed(testset::DefaultTestSet)::Bool
+    counts = Test.get_test_counts(testset)
+    return counts.fails + counts.errors + counts.cumulative_fails + counts.cumulative_errors == 0
+end
+
+"""Keep the suite's testsets, the outcome of each item, progress counts, and measured seconds. Protect updates with `lock`."""
 struct Progress
     results::DefaultTestSet
+    outcomes::Vector{Skips.Outcome}
     finished::Base.RefValue{Int}
     total::Int
     seconds::Base.RefValue{Float64}
@@ -359,6 +366,7 @@ function run_recorded!(progress::Progress, prepared::Prepared)::ItemTiming
         if !isnothing(prepared.body)
             TestOrder.record!(prepared.item.name, seconds)
             progress.seconds[] += seconds
+            push!(progress.outcomes, (; prepared.item.name, prepared.body, seconds, passed = all_passed(testset)))
         end
         Test.record(progress.results, testset)
         progress.finished[] += 1
@@ -447,9 +455,9 @@ Build all items in `files` before they run to hold the world age steady during c
 Run shared CPU items in order of longest previous duration first.
 Run shared GPU items in a serial lane on one thread.
 Run alone items in series after the shared items, with CPU items first.
-Use `selection` to run all items, CPU items, or GPU items.
+Use `selection` to run all items, CPU items, or GPU items. With `chosen`, run only the items of these names.
 Fail when all selected items skip and report their skip reasons.
-Print the suite summary and return its pass status, CPU use, and warmth.
+Print the suite summary and return its pass status, CPU use, warmth and the outcome of each item.
 Measure CPU use and warmth through the end of the shared CPU items.
 Return `nothing` for CPU use when no shared CPU item ran.
 Call `start_profile` before the shared items start.
@@ -458,7 +466,8 @@ Run the `:alone` items after profiling stops.
 Mark a measured run cold when compile time exceeds both `COLD_COMPILE_SECONDS` and `COLD_COMPILE_SHARE` of measured item time.
 """
 function run_suite(files::AbstractVector{<:AbstractString}; setup_files::AbstractVector{<:AbstractString},
-                   gpu_packages::AbstractVector{<:AbstractString}, selection::ItemSelection, start_profile::StartProfile)::NamedTuple where {StartProfile}
+                   gpu_packages::AbstractVector{<:AbstractString}, selection::ItemSelection, chosen::Union{Nothing, AbstractSet{String}},
+                   start_profile::StartProfile)::NamedTuple where {StartProfile}
     # Measure from discovery on: the serial build counts against the CPU-use gate.
     Base.cumulative_compile_timing(true)
     compile_start, wall_start, cpu_start = Base.cumulative_compile_time_ns()[1], time(), process_cpu_seconds()
@@ -472,7 +481,13 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     if isempty(items)
         selection === GpuItems || error("every @testitem in $(join(files, ", ")) loads a GPU package, and this run leaves GPU items out")
         println("WARMD-SUITE FAILED: no @testitem in $(join(files, ", ")) loads a GPU package")
-        return (; passed = false, cpu_use = nothing, warm = false)
+        return (; passed = false, cpu_use = nothing, warm = false, outcomes = Skips.Outcome[])
+    end
+    if !isnothing(chosen)
+        total = length(items)
+        items = filter(item -> item.name in chosen, items)
+        println("WARMD-SKIPS $(total - length(items)) of $total items skipped: no change since the box's map reaches them; `warmd test --all` runs them")
+        isempty(items) && return (; passed = true, cpu_use = nothing, warm = false, outcomes = Skips.Outcome[])
     end
     TestOrder.longest_first!(items, item -> item.name)
     prepared = [prepare(item, setups) for item in items]
@@ -486,7 +501,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     isolated = Set{String}(each.item.name for each in prepared if runs_alone(each.item, setups))
     kind(gpu::Bool, alone::Bool)::Vector{Prepared} =
         filter(each -> on_gpu(each.item) == gpu && (each.item.name in isolated) == alone, prepared)
-    progress = Progress(DefaultTestSet(SETTINGS[].package_name), Ref(0), length(items), Ref(0.0), ReentrantLock())
+    progress = Progress(DefaultTestSet(SETTINGS[].package_name), Skips.Outcome[], Ref(0), length(items), Ref(0.0), ReentrantLock())
     world = Base.get_world_counter()
     shared = kind(false, false)
     alone = [kind(false, true); kind(true, true)]
@@ -516,8 +531,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
         problem isa TestSetException || rethrow()
     end
     # Counted: inside a caller's `@testset`, `Test.finish` gives the failures to that testset and returns.
-    counts = Test.get_test_counts(progress.results)
-    passed = counts.fails + counts.errors + counts.cumulative_fails + counts.cumulative_errors == 0
+    passed = all_passed(progress.results)
     world_held || println("WARMD-WORLD FAILED: an item moved the world age while items ran beside it; give it `tags = [:alone]`")
     passed &= world_held
     # A run of only skipped items tests nothing; it passed silently when GPU items ran without their variable.
@@ -538,7 +552,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     end
     foreach(line -> println("WARMD-USE ", line), profile_lines)
     println("WARMD-MEM daemon peak RSS $(round(Sys.maxrss() / 2^30; digits = 1)) GiB")
-    return (; passed, cpu_use, warm)
+    return (; passed, cpu_use, warm, progress.outcomes)
 end
 
 """Return sorted, absolute test and setup candidate paths under `suite.dir`."""
@@ -555,20 +569,98 @@ end
 """The `warmd test` option for GPU items."""
 const GPU_ONLY = "--gpu-only"
 
+"""The `warmd test` option that skips no item."""
+const EVERY_ITEM = "--all"
+
+"""The `warmd test` option that runs the whole suite and writes its map into the folder that follows."""
+const WRITE_MAP = "--write-map"
+
+"""The arguments of `warmd test`. `map_folder` is the folder that gets the map, or `nothing`."""
+struct TestRequest
+    names::Vector{String}
+    gpu_only::Bool
+    every_item::Bool
+    map_folder::Union{Nothing, String}
+end
+
+"""Read the arguments of `warmd test`; return the usage problem as text."""
+function test_request(args::AbstractVector{<:AbstractString})::Union{TestRequest, String}
+    names, gpu_only, every_item, map_folder = String[], false, false, nothing
+    remaining = Iterators.Stateful(args)
+    for argument in remaining
+        if argument == GPU_ONLY
+            gpu_only = true
+        elseif argument == EVERY_ITEM
+            every_item = true
+        elseif argument == WRITE_MAP
+            isempty(remaining) && return "$WRITE_MAP needs a folder"
+            map_folder = String(popfirst!(remaining))
+        else
+            startswith(argument, "--") && return "unknown option $argument"
+            push!(names, argument)
+        end
+    end
+    !isnothing(map_folder) && (gpu_only || !isempty(names)) && return "$WRITE_MAP runs the whole suite, so it takes neither $GPU_ONLY nor files"
+    return TestRequest(names, gpu_only, every_item || !isnothing(map_folder), map_folder)
+end
+
+"""The files that `Skips` works on in this daemon; `serve` sets them, and a run outside a daemon skips no item."""
+const SKIP_STORE = Ref{Union{Nothing, Skips.Store}}(nothing)
+
+"""The names of the items that the change since the box's map can reach, with the rules printed; `nothing` when every item runs."""
+function chosen_items()::Union{Nothing, Set{String}}
+    chosen = Skips.select(SKIP_STORE[])
+    if isnothing(chosen)
+        println("WARMD-SKIPS none: this box has no map for this Julia build")
+        return nothing
+    end
+    rules = last.(chosen.reasons)
+    counts = sort!([count(==(rule), rules) => rule for rule in unique(rules)]; by = first, rev = true)
+    foreach(((items, rule),) -> println("WARMD-SKIPS keeps $items: $rule"), first(counts, 8))
+    length(counts) > 8 && println("WARMD-SKIPS keeps more by $(length(counts) - 8) other rules")
+    return Set{String}(first.(chosen.reasons))
+end
+
 """
-Run the named test files relative to the tree root, or the whole suite when `args` names no files.
-When `args` contains `GPU_ONLY`, run the GPU items once.
-Skip the CPU-use floor for GPU-only requests.
-Rerun CPU items when a whole suite has a `cpu_use_floor` and its first measurement is cold.
+Write the map of the whole run `finished` into `folder`.
+Then name each failed item that the box's present map would have skipped.
+"""
+function record_map(folder::AbstractString, paths::Skips.Paths, finished::NamedTuple)::Nothing
+    setups = Module[Base.invokelatest(getglobal, Main, name) for name in keys(SETUP_HASHES)]
+    package = Base.loaded_modules[Base.PkgId(Base.UUID(TOML.parsefile(joinpath(SETTINGS[].package, "Project.toml"))["uuid"]), SETTINGS[].package_name)]
+    seconds = @elapsed Skips.write_map(SKIP_STORE[], folder, paths, package, setups, finished.outcomes)
+    println("WARMD-SKIPS wrote the map of $(count(outcome -> outcome.passed, finished.outcomes)) passed items in $(round(seconds; digits = 1)) s")
+    chosen = chosen_items()
+    isnothing(chosen) && return nothing
+    missed = [outcome.name for outcome in finished.outcomes if !outcome.passed && !(outcome.name in chosen)]
+    foreach(name -> println("WARMD-SKIPS MISSED: $name failed, and a run without $EVERY_ITEM would have skipped it"), missed)
+    println("WARMD-SKIPS a run without $EVERY_ITEM would have skipped $(count(outcome -> !(outcome.name in chosen), finished.outcomes)) of $(length(finished.outcomes)) items, $(length(missed)) of them failed")
+    return nothing
+end
+
+"""
+Run the named test files relative to the tree root, or the whole suite when `args` names no files (`test_request`).
+Skip the items that no change since the box's map can reach, unless the request or the settings run every item.
+With `GPU_ONLY`, run the GPU items once.
+Rerun CPU items when a whole suite has a `cpu_use_floor`, skips no item, and its first measurement is cold.
 Warn when the warm measurement falls below the floor or both measurements are cold.
 Return a failed exit code when either run fails.
 """
 function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::Module)::Int
-    gpu_only = GPU_ONLY in args
-    names = gpu_only ? filter(!=(GPU_ONLY), args) : args
+    request = test_request(args)
+    if request isa String
+        println(stderr, "warmd: ", request)
+        return 64
+    end
+    skipping = !isnothing(suite.skip_paths) && !isnothing(SKIP_STORE[])
+    if !isnothing(request.map_folder) && !skipping
+        println(stderr, "warmd: $WRITE_MAP needs test.skip_sources in warmd.toml, and a daemon")
+        return 64
+    end
     (; test_files, setup_files) = suite_files(suite)
-    files = isempty(names) ? test_files : joinpath.(SETTINGS[].tree, names)
+    files = isempty(request.names) ? test_files : joinpath.(SETTINGS[].tree, request.names)
     add_run_files!([setup_files; files])
+    chosen = skipping && !request.every_item ? chosen_items() : nothing
     profile = if Usage.sampling_chosen()
         own = Usage.sources(SETTINGS[].tree, Base.active_project(), nothing)
         state = dirname(something(Usage.REPORT_PATH[], joinpath(tempdir(), "usage")))
@@ -579,9 +671,14 @@ function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::M
     end
     """Run the selected items with the configured profile hook."""
     run_once(selection::ItemSelection)::NamedTuple =
-        run_suite(files; setup_files, SETTINGS[].gpu_packages, selection, start_profile = profile(selection))
-    gpu_only && return run_once(GpuItems).passed ? 0 : 1
-    return run_with_cpu_floor(run_once, isempty(names) ? suite.cpu_use_floor : nothing)
+        run_suite(files; setup_files, SETTINGS[].gpu_packages, selection, chosen, start_profile = profile(selection))
+    request.gpu_only && return run_once(GpuItems).passed ? 0 : 1
+    if !isnothing(request.map_folder)
+        finished = run_once(AllItems)
+        record_map(request.map_folder, suite.skip_paths, finished)
+        return finished.passed ? 0 : 1
+    end
+    return run_with_cpu_floor(run_once, isempty(request.names) && isnothing(chosen) ? suite.cpu_use_floor : nothing)
 end
 
 """Run the suite and report advisory CPU use when `floor` is set. Return the exit code."""
@@ -608,12 +705,12 @@ end
 
 """
 Run `suite.entry` in `script_module` inside one outer testset.
-Reject GPU-only selection before running the script.
+Reject the options of test items before running the script.
 Return a failed exit code when the testsets record no test.
 """
 function run_tests(suite::ScriptSuite, names::AbstractVector{<:AbstractString}, script_module::Module)::Int
-    if GPU_ONLY in names
-        println(stderr, "warmd: --gpu-only requires test.mode = \"testitems\"")
+    if !isdisjoint(names, (GPU_ONLY, EVERY_ITEM, WRITE_MAP))
+        println(stderr, "warmd: $GPU_ONLY, $EVERY_ITEM and $WRITE_MAP require test.mode = \"testitems\"")
         return 64
     end
     Core.eval(Base, :(PROGRAM_FILE = $(suite.entry)))

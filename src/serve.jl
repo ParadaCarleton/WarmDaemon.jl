@@ -78,7 +78,7 @@ function run_tree(tree::AbstractString)::Bool
         Base.identify_package(settings.package_name) == Base.PkgId(package) ||
             error("run_tree: $(settings.package_name) resolves to a different package in the active environment")
         (; test_files, setup_files) = suite_files(suite)
-        outcome = run_suite(test_files; setup_files, settings.gpu_packages, selection = CpuItems, start_profile = no_profile)
+        outcome = run_suite(test_files; setup_files, settings.gpu_packages, selection = CpuItems, chosen = nothing, start_profile = no_profile)
         failed = extension_problems()
         foreach(problem -> println(stderr, "warmd: the run fails: ", problem), failed)
         return outcome.passed && isempty(failed)
@@ -156,6 +156,7 @@ function serve()::Union{}
     Usage.REPORT_PATH[] = joinpath(dirname(status), "usage")
     JOB_PATH[] = ENV["WARMD_JOB"]
     TestOrder.load!(joinpath(dirname(status), "durations.toml"))
+    SKIP_STORE[] = Skips.Store(ENV["WARMD_SKIPS"], ENV["WARMD_TREE"], ENV["WARMD_LISTING"], joinpath(dirname(status), "tree.index"))
     journal("warmd ready, unloaded: hash $(ENV["WARMD_HASH"]) pid $(getpid()) threads $(Threads.nthreads()) socket $socket image $(unsafe_string(Base.JLOptions().image_file)) collection limit $(round(limit / 2^30; digits = 1)) GiB")
     # The gate revises on its own terms, so DaemonMode gets no reviser.
     DaemonMode.serve_sync(socket, false, DaemonMode.noreviser; print_stack = true)

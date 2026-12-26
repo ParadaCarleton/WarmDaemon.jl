@@ -4,6 +4,8 @@ struct ItemSuite
     test_suffixes::Vector{String}
     setup_suffixes::Vector{String}
     cpu_use_floor::Union{Nothing, Float64}
+    """What `Skips` maps; `nothing` runs every item."""
+    skip_paths::Union{Nothing, Skips.Paths}
 end
 
 """A suite that one script runs, such as `test/runtests.jl` with plain `@testset`s, in a fresh module per run."""
@@ -22,6 +24,14 @@ struct Settings
     suite::Union{ItemSuite, ScriptSuite}
 end
 
+"""The paths, relative to the tree, that decide which items a run skips; `nothing` without `test.skip_sources`."""
+function skip_paths(table::AbstractDict{String})::Union{Nothing, Skips.Paths}
+    haskey(table["test"], "skip_sources") || return nothing
+    package = table["package"]
+    inside(path::AbstractString)::String = String(rstrip(normpath(package, path), '/'))
+    return Skips.Paths(inside(table["test"]["dir"]), inside.(table["test"]["skip_sources"]), "warmd.toml", inside(table["project"]))
+end
+
 """Settings of the tree at `tree`. The `warmd` client checks every key and type before a daemon starts."""
 function read_settings(tree::AbstractString)::Settings
     table = TOML.parsefile(joinpath(tree, "warmd.toml"))
@@ -30,7 +40,7 @@ function read_settings(tree::AbstractString)::Settings
     suite = if test["mode"] == "testitems"
         floor = get(test, "cpu_use_floor", nothing)
         ItemSuite(joinpath(package, test["dir"]), get(test, "test_suffixes", ["_test.jl", "_tests.jl"]),
-                  get(test, "setup_suffixes", ["_testsetup.jl", "_testsetups.jl"]), isnothing(floor) ? nothing : Float64(floor))
+                  get(test, "setup_suffixes", ["_testsetup.jl", "_testsetups.jl"]), isnothing(floor) ? nothing : Float64(floor), skip_paths(table))
     else
         test["mode"] == "script" || error("warmd.toml: test mode $(repr(test["mode"])) is neither \"testitems\" nor \"script\"")
         ScriptSuite(joinpath(package, test["entry"]))

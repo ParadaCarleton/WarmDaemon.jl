@@ -3013,6 +3013,47 @@ def test_a_live_run_of_only_skipped_items_fails_and_says_why(live: tuple[Path, P
     assert on_gpu.returncode == 0, on_gpu.stdout + on_gpu.stderr
 
 
+@JULIA_TESTS
+def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> None:
+    repo, test_file = tmp_path / "repo", "Toy/test/reach_tests.jl"
+    source = "module Toy\ntwice(x) = 2x\nthrice(x) = 3x\nbroken(x) = x\nend\n"
+    tests = ("@testsetup module Shared\nvalue() = 1\nend\n"
+             '@testitem "twice" begin\n    @test Toy.twice(2) == 4\nend\n'
+             '@testitem "thrice" setup = [Shared] begin\n    @test Toy.thrice(Shared.value()) == 3\nend\n'
+             '@testitem "broken" begin\n    @test Toy.broken(1) == 2\nend\n')
+    files = {name: text for name, text in LIVE_FILES.items() if name.endswith("Project.toml")} | {"Toy/src/Toy.jl": source, test_file: tests}
+    with own_daemon(repo, files, LIVE_CONFIG + 'skip_sources = ["src"]\n') as state:
+        def ran(*args: str) -> tuple[set[str], subprocess.CompletedProcess[str]]:
+            done = live_client((state, repo), "test", *args)
+            return set(re.findall(r"DONE \(\d+/\d+\) \S+ secs (\w+)", done.stdout, re.MULTILINE)), done
+
+        everything = {"twice", "thrice", "broken"}
+        names, without_map = ran()
+        assert names == everything and "WARMD-SKIPS none: this box has no map" in without_map.stdout, without_map.stdout + without_map.stderr
+        names, mapped = ran("--write-map", "out/map")
+        assert names == everything and mapped.returncode == 1 and "wrote the map of 2 passed items" in mapped.stdout, mapped.stdout + mapped.stderr
+        (repo / "build.jl").write_text("println(Base.GIT_VERSION_INFO.commit_short)\n")
+        build = live_client((state, repo), "run", "build.jl")
+        shutil.copytree(repo / "out/map", state / "toy/skips" / build.stdout.split()[0])
+
+        names, unchanged = ran()
+        assert names == set() and unchanged.returncode == 0 and "3 of 3 items skipped" in unchanged.stdout, unchanged.stdout + unchanged.stderr
+        (repo / "Toy/src/Toy.jl").write_text(source.replace("2x", "x + x"))
+        names, edited = ran()
+        # A failed item has no coverage in the map, so each change of Julia code selects it.
+        assert names == {"twice", "broken"} and "keeps 1: runs changed `twice`" in edited.stdout, edited.stdout + edited.stderr
+        names, all_items = ran("--all")
+        assert names == everything and "WARMD-SKIPS" not in all_items.stdout, all_items.stdout + all_items.stderr
+        # The change breaks `thrice` through the setup, and the fixed `broken` passes.
+        (repo / "Toy/src/Toy.jl").write_text(source.replace("broken(x) = x", "broken(x) = x + 1"))
+        (repo / test_file).write_text(tests.replace("value() = 1", "value() = 2"))
+        names, setup_edit = ran(test_file)
+        assert names == {"thrice", "broken"} and setup_edit.returncode == 1, setup_edit.stdout + setup_edit.stderr
+        # A map run compares its failures with the selection of the box's present map.
+        names, second = ran("--write-map", "out/second")
+        assert names == everything and "would have skipped 1 of 3 items, 0 of them failed" in second.stdout, second.stdout + second.stderr
+
+
 DEP_UUID = "0c9d6a1e-8b2f-4f57-9f6e-5a4b3c2d1e0f"
 
 

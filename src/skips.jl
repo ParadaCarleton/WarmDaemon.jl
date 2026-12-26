@@ -1,0 +1,119 @@
+"""
+Skip the test items that a change cannot reach.
+A run of the whole suite writes a map: the functions that each item's compiled code reaches (`Fallout.CompiledMap`).
+A later run compares its tree with the map's tree and selects the items that the difference can reach.
+A private Git repository beside the map holds the map's tree, since a job directory has no history.
+"""
+module Skips
+
+using Fallout: Fallout
+
+public Store, Paths, select, write_map
+
+"""
+The files of this daemon: the folder of the map, the tree, the list of the tree's files and the index of the tree.
+Both lanes of a repository share the folder of the map.
+"""
+struct Store
+    folder::String
+    tree::String
+    listing::String
+    index::String
+end
+
+"""The paths of the suite, relative to the tree: the tests, the sources that the map covers, the settings file and the test project."""
+struct Paths
+    tests::String
+    sources::Vector{String}
+    settings::String
+    project::String
+end
+
+"""An item that ran: its name, its compiled body, its seconds and whether it passed."""
+const Outcome = @NamedTuple{name::String, body::Function, seconds::Float64, passed::Bool}
+
+"""The name of the map file."""
+const MAP = "map.toml"
+
+"""The name of the Git bundle that holds the map's tree."""
+const BUNDLE = "tree.bundle"
+
+"""The folder of the maps for the running Julia: another build can compile other code."""
+map_folder(store::Store)::String = joinpath(store.folder, Base.GIT_VERSION_INFO.commit_short)
+
+"""The variables that point Git at the private repository, for this process and its children."""
+git_variables(store::Store)::Vector{Pair{String, String}} =
+    ["GIT_DIR" => joinpath(store.folder, "tree.git"), "GIT_WORK_TREE" => store.tree, "GIT_INDEX_FILE" => store.index]
+
+"""Run Git on the private repository and return its output; `input` goes to its standard input."""
+function git(store::Store, arguments::AbstractString...; input::AbstractString = "")::String
+    command = addenv(Cmd(`git $(collect(arguments))`; dir = store.tree), git_variables(store)...)
+    return read(pipeline(command; stdin = IOBuffer(input)), String)
+end
+
+"""
+Make the index hold the listed files of the tree as they are now, and nothing else.
+Git reads only the files whose times changed since the last call.
+"""
+function index_tree!(store::Store)::Nothing
+    if !isdir(joinpath(store.folder, "tree.git"))
+        mkpath(store.folder)
+        git(store, "init", "--quiet")
+        # The daemon's tree also holds generated files. Only the listed ones count.
+        write(joinpath(store.folder, "tree.git", "info", "exclude"), "*\n")
+    end
+    listed = filter(path -> islink(joinpath(store.tree, path)) || isfile(joinpath(store.tree, path)), readlines(store.listing))
+    dropped = setdiff(split(git(store, "ls-files", "-z"), '\0'; keepempty = false), listed)
+    git(store, "update-index", "--force-remove", "-z", "--stdin"; input = join(dropped, '\0'))
+    git(store, "update-index", "--add", "-z", "--stdin"; input = join(listed, '\0'))
+    return nothing
+end
+
+"""Commit the indexed tree. Equal trees give equal commits on every box, since the author and the date are fixed."""
+function commit_tree!(store::Store)::String
+    tree = chomp(git(store, "write-tree"))
+    identity = [string("GIT_", role, "_", field) => text for role in ("AUTHOR", "COMMITTER")
+                for (field, text) in ("NAME" => "warmd", "EMAIL" => "warmd@localhost", "DATE" => "2000-01-01T00:00:00Z")]
+    return withenv(() -> String(chomp(git(store, "commit-tree", tree, "-m", "tree of a test map"))), identity...)
+end
+
+"""Read the map for the running Julia, with its tree in the private repository; `nothing` when this box has none."""
+function installed_map(store::Store)::Union{Nothing, Fallout.CoverageMap}
+    path = joinpath(map_folder(store), MAP)
+    isfile(path) || return nothing
+    map = Fallout.read_map(path)
+    known = success(pipeline(addenv(`git cat-file -e $(map.commit)`, git_variables(store)...); stderr = devnull))
+    known || git(store, "fetch", "--quiet", joinpath(map_folder(store), BUNDLE), "+refs/heads/map:refs/heads/map")
+    return map
+end
+
+"""Select the items that the tree's changes since the map can reach; `nothing` when this box has no map."""
+function select(store::Store)::Union{Nothing, Fallout.Selection}
+    index_tree!(store)
+    map = installed_map(store)
+    isnothing(map) && return nothing
+    return withenv(() -> Fallout.select_testsets(store.tree, map, map.commit, ""), git_variables(store)...)
+end
+
+"""
+Write the map of a whole run into `folder`, with a bundle that holds the tree. The folder can then go to any box.
+An item that failed gets no coverage, so a later selection takes it after every change of Julia code.
+"""
+function write_map(store::Store, folder::AbstractString, paths::Paths, package::Module, setups::AbstractVector{Module}, outcomes::AbstractVector{Outcome})::Nothing
+    mkpath(folder)
+    index_tree!(store)
+    commit = commit_tree!(store)
+    git(store, "update-ref", "refs/heads/map", commit)
+    git(store, "bundle", "create", "--quiet", abspath(folder, BUNDLE), "refs/heads/map")
+    passed = filter(outcome -> outcome.passed, outcomes)
+    withenv(git_variables(store)...) do
+        Fallout.CompiledMap.build(
+            store.tree, abspath(folder, MAP), Dict{String, Function}(outcome.name => outcome.body for outcome in passed);
+            package, setups, milliseconds = Dict(outcome.name => round(Int, 1000 * outcome.seconds) for outcome in passed),
+            paths.tests, paths.sources, runner = paths.settings, paths.project, commit,
+        )
+    end
+    return nothing
+end
+
+end

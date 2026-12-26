@@ -2,9 +2,12 @@
 """warmd: run scripts and test suites in a warm Julia daemon, one daemon per repository.
 
   warmd run SCRIPT [ARGS...]     run SCRIPT in the daemon, from its tree copy; the job directory stays the working directory
-  warmd test [--gpu-only] [FILES...]
+  warmd test [--gpu-only] [--all | --write-map DIR] [FILES...]
                                  run the repository's suite, or the named test files, in the daemon
                                  `--gpu-only` selects GPU items in testitems suites
+                                 with `test.skip_sources` in warmd.toml, a run skips the items that no change since the box's map
+                                 can reach; `--all` runs them too
+                                 `--write-map DIR` runs the whole suite and writes the map of it into DIR
   warmd stop                     end the daemon unless a client runs a job (exit 76); its supervisor restarts it
   warmd daemon NAME              start daemon NAME unloaded; its systemd unit or shell loop calls this after every exit
                                  with WARMD_SUPERVISED=1; a start without it, or beside a running daemon NAME, fails
@@ -78,7 +81,8 @@ class Config:
 
 
 TOP_KEYS = {"name": str, "package": str, "project": str, "julia": str, "hashed": list, "preload": list, "image_ignores": list, "gpu_packages": list, "startup": str, "test": dict}
-MODE_KEYS = {"testitems": ({"dir"}, {"dir": str, "cpu_use_floor": float, "test_suffixes": list, "setup_suffixes": list}),
+MODE_KEYS = {"testitems": ({"dir"}, {"dir": str, "cpu_use_floor": float, "test_suffixes": list, "setup_suffixes": list,
+                                "skip_sources": list}),
              "script": ({"entry"}, {"entry": str})}
 
 
@@ -156,11 +160,12 @@ class Home:
 
     def __getattr__(self, name: str) -> Path:
         files = {"tree": "tree", "sock": "sock", "status": "status", "fault": "fault", "lock": "lock", "sync_lock": "sync.lock",
-                 "daemon_lock": "daemon.lock", "image": "image", "usage": "usage", "job": "job", "client_lease": "client.lease"}
+                 "daemon_lock": "daemon.lock", "image": "image", "usage": "usage", "job": "job", "client_lease": "client.lease",
+                 "listing": "tree.files", "skips": "skips"}
         if name not in files:
             raise AttributeError(name)
-        if name == "image":  # both lanes of a repository run one image; the image installer writes the main lane's folder
-            return self.root.with_name(self.root.name.removesuffix(LANES["side"])) / "image"
+        if name in {"image", "skips"}:  # both lanes of a repository share one; their installers write the main lane's folder
+            return self.root.with_name(self.root.name.removesuffix(LANES["side"])) / name
         return self.root / files[name]
 
 
@@ -630,6 +635,7 @@ def run(kind: str, script: str, args: list[str]) -> int:
         home.tree.mkdir(exist_ok=True)
         with take_lock(home.sync_lock, "the daemon, which starts or ends a stopped job,"):
             sync_tree(home.tree, files, root)
+            home.listing.write_text(files)  # the tree also holds generated manifests
             want_hash = config_hash(home.tree)
         found = wait_for_daemon(home, want_hash, ignored=config.image_ignores)
         retried: set[str] = set()
@@ -1041,7 +1047,8 @@ def daemon(name: str) -> int:
         image = find_image(home, home.tree, ignored=config.image_ignores)
         environment = {**os.environ, "WARMD_HASH": config_hash(home.tree), "WARMD_CODE_HASH": code_hash(), "WARMD_CODE": str(CODE),
                        "WARMD_PROJECT": str(project), "WARMD_TREE": str(home.tree), "WARMD_SOCKET": str(home.sock),
-                       "WARMD_STATUS": str(home.status), "WARMD_JOB": str(home.job), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),
+                       "WARMD_STATUS": str(home.status), "WARMD_JOB": str(home.job),
+                       "WARMD_SKIPS": str(home.skips), "WARMD_LISTING": str(home.listing), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),
                        "JULIA_NUM_PRECOMPILE_TASKS": threads}
     julia = ["julia", f"+{config.julia}"] if config.julia else ["julia"]
     problem = image.problem or ("" if (built := julia_build(julia)) == image.julia else f"the image was built by Julia {image.julia}, and the daemon runs {built}")
@@ -1076,7 +1083,7 @@ def daemon(name: str) -> int:
     return code
 
 
-USAGE = "usage: warmd run SCRIPT [ARGS...] | warmd test [--gpu-only] [FILES...] | warmd stop | warmd daemon NAME"
+USAGE = "usage: warmd run SCRIPT [ARGS...] | warmd test [--gpu-only] [--all | --write-map DIR] [FILES...] | warmd stop | warmd daemon NAME"
 
 
 def main(argv: list[str]) -> int:

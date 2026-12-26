@@ -8,6 +8,7 @@ projects = ["test"]
 
 [deps]
 DaemonMode = "d749ddd5-2b29-4920-8305-6ff5a704e36e"
+Fallout = "274ebb9d-e75a-429a-8580-dde01b904bae"
 Logging = "56ddb016-857b-54e1-b83d-db4d58db5568"
 Pkg = "44cfe95a-1eb2-52ea-b672-e2afdf69b78f"
 Profile = "9abbd945-dff8-562f-b5e8-e1ebf5ef1b79"
@@ -22,6 +23,7 @@ Mooncake = "da2b9cff-9c12-43a0-ae48-6db2b0edb7d6"
 
 [sources]
 DaemonMode = {rev = "warmd", url = "https://github.com/ParadaCarleton/DaemonMode.jl"}
+Fallout = {rev = "d5f41ae9d15e82a68193bc23eb89fca0b6684f21", url = "https://github.com/ParadaCarleton/Fallout.jl"}
 Revise = {rev = "20545bc56bcee151553b9e11e7430eb584260a6c", url = "https://github.com/ParadaCarleton/Revise.jl"}
 
 [extensions]
@@ -31,6 +33,7 @@ WarmDaemonMooncakeExt = "Mooncake"
 [compat]
 CUDACore = "6"
 DaemonMode = "0.1.10"
+Fallout = "0.5"
 Logging = "1"
 Mooncake = "0.5.27"
 Pkg = "1"
