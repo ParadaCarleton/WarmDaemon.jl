@@ -636,13 +636,13 @@ Write the map of the whole run `finished` into `folder`.
 Then name each failed item that the box's present map would have skipped.
 """
 function record_map(folder::AbstractString, paths::Skips.Paths, finished::NamedTuple)::Nothing
+    previous = chosen_items()
     setups = Module[Base.invokelatest(getglobal, Main, name) for name in keys(SETUP_HASHES)]
     package = Base.loaded_modules[Base.PkgId(Base.UUID(TOML.parsefile(joinpath(SETTINGS[].package, "Project.toml"))["uuid"]), SETTINGS[].package_name)]
     seconds = @elapsed Skips.write_map(SKIP_STORE[], folder, paths, package, setups, finished.outcomes)
     println("WARMD-SKIPS wrote the map of $(count(outcome -> outcome.passed, finished.outcomes)) passed items in $(round(seconds; digits = 1)) s")
-    chosen = chosen_items()
-    isnothing(chosen) && return nothing
-    skipped = skippable_items(chosen)
+    isnothing(previous) && return nothing
+    skipped = skippable_items(previous)
     missed = [outcome.name for outcome in finished.outcomes if !outcome.passed && outcome.name in skipped]
     foreach(name -> println("WARMD-SKIPS MISSED: $name failed, and a run without $EVERY_ITEM would have skipped it"), missed)
     println("WARMD-SKIPS a run without $EVERY_ITEM would have skipped $(count(outcome -> outcome.name in skipped, finished.outcomes)) of $(length(finished.outcomes)) items, $(length(missed)) of them failed")

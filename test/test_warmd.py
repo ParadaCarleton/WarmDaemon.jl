@@ -3034,7 +3034,8 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
         assert names == everything and mapped.returncode == 1 and "wrote the map of 2 passed items" in mapped.stdout, mapped.stdout + mapped.stderr
         (repo / "build.jl").write_text("println(Base.GIT_VERSION_INFO.commit_short)\n")
         build = live_client((state, repo), "run", "build.jl")
-        shutil.copytree(repo / "out/map", state / "toy/skips" / build.stdout.split()[0])
+        installed = state / "toy/skips" / build.stdout.split()[0]
+        shutil.copytree(repo / "out/map", installed)
 
         names, unchanged = ran()
         assert names == {"broken"} and unchanged.returncode == 1 and "2 of 3 items skipped" in unchanged.stdout, unchanged.stdout + unchanged.stderr
@@ -3050,7 +3051,7 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
         names, setup_edit = ran(test_file)
         assert names == {"thrice", "broken"} and setup_edit.returncode == 1, setup_edit.stdout + setup_edit.stderr
         # A map run compares its failures with the selection of the box's present map.
-        names, second = ran("--write-map", "out/second")
+        names, second = ran("--write-map", str(installed))
         assert names == everything and "would have skipped 1 of 3 items, 0 of them failed" in second.stdout, second.stdout + second.stderr
 
 
