@@ -4,13 +4,14 @@ const ACK_MARK = "\x1eWARMD-ACK"
 const REVISE_MARK = "\x1eWARMD-REVISE"
 
 """
-Seconds a client's departure may take to end its job and leave the daemon quiet, before the daemon exits. The tasks that a job
-started get no interrupt, so a compile runs to its end. The limit is about what the next job pays for a cold daemon.
+Time allowed for the job to end and the daemon to become quiet after the client disconnects.
+The daemon exits if this time expires.
+Only the job's main task receives an interrupt.
 """
 const INTERRUPT_SECONDS = 600.0
 """
-Seconds after a client exits that its supervisor kills a daemon still in the client's request: the daemon's own limit plus a
-minute, for a daemon too slow to reach it, as when its job swaps the box.
+Time before the supervisor kills a daemon still serving a departed client.
+Allow one more minute for the daemon to enforce its own limit.
 """
 const KILL_SECONDS = INTERRUPT_SECONDS + 60
 """The job file: the supervisor reads it to find the client of the request the daemon serves. Set by `serve`."""
@@ -185,7 +186,8 @@ end
 """
 Wait for the client to disconnect.
 Exit the daemon if the request still loads the tree.
-If the request is busy, interrupt its job when it waits, and give it `INTERRUPT_SECONDS` in all to end and clean up.
+For a busy request, look for a waiting job to interrupt.
+Allow `INTERRUPT_SECONDS` for the request to end and clean up.
 Exit the daemon if that takes too long.
 """
 function watch_client(client::IO, busy::Threads.Atomic{Bool}, loading::Threads.Atomic{Bool})::Task
