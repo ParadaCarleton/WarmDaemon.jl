@@ -77,28 +77,35 @@ function check_file!(problems::AbstractVector{String}, checked::AbstractSet{Stri
                      path::AbstractString, mod::Module, root::Module)::Nothing
     (path in checked || !isfile(path)) && return nothing
     push!(checked, path)
-    function visit(statement::Any, mod::Module)::Nothing
+    function visit(statement::Any, mod::Module, line::Integer)::Nothing
         statement isa Expr || return nothing
         if Meta.isexpr(statement, (:error, :incomplete))
             push!(problems, "$path: $(sprint(showerror, first(statement.args)))")
         elseif Meta.isexpr(statement, (:toplevel, :block))
-            foreach(part -> visit(part, mod), statement.args)
+            for part in statement.args
+                if part isa LineNumberNode
+                    line = part.line
+                else
+                    visit(part, mod, line)
+                end
+            end
         elseif Meta.isexpr(statement, :module)
             name = statement.args[end - 1]
             inner = name === nameof(root) ? root : isdefined(mod, name) ? getglobal(mod, name) : mod
-            foreach(part -> visit(part, inner isa Module ? inner : mod), statement.args[end].args)
+            visit(statement.args[end], inner isa Module ? inner : mod, line)
         elseif Meta.isexpr(statement, :macrocall) && first(statement.args) == GlobalRef(Core, Symbol("@doc"))
-            visit(last(statement.args), mod)
+            source = statement.args[2]
+            visit(last(statement.args), mod, source isa LineNumberNode ? source.line : line)
         else
             file = included_file(statement, path)
             isnothing(file) || return check_file!(problems, checked, file, mod, root)
             has_macro_call(statement) && return nothing
             lowered = Meta.lower(mod, statement)
-            Meta.isexpr(lowered, :error) && push!(problems, "$path: $(first(lowered.args))")
+            Meta.isexpr(lowered, :error) && push!(problems, "$path:$line: $(first(lowered.args))")
         end
         return nothing
     end
-    visit(Meta.parseall(read(path, String); filename = path), mod)
+    visit(Meta.parseall(read(path, String); filename = path), mod, 1)
     return nothing
 end
 

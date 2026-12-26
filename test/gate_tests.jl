@@ -203,7 +203,8 @@ end
 
 # Regression: Revise deleted the old method before the new one failed to lower, and the daemon restarted cold.
 @testset "a syntax error applies no edit of any file, and the daemon stays: $kind" for (kind, bad) in (
-        "parsing" => "answer( = 2", "lowering" => "answer() = (1 = 2)", "keywords" => "answer() = ((; a, b=c) = (; a = 1); a)")
+        "parsing" => "answer( = 2", "lowering" => "answer() = (1 = 2)", "statement" => "true = 1",
+        "keywords" => "answer() = ((; a, b=c) = (; a = 1); a)")
     tree = mktempdir()
     name = "GateSyntax" * uppercasefirst(kind)
     source, second, gate_module = load_two_files(tree, name)
