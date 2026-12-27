@@ -205,7 +205,8 @@ During such a burst, or when a release is due, the governor first tries a trim.
 A trim returns unused memory to the OS.
 Julia threads can continue during a trim.
 A trim needs an estimate of at least 1 GiB of reusable memory.
-It waits at least 10 seconds after the last trim or pressure release in the job.
+A trim for swapping waits at least 10 seconds after the last trim or pressure release in the job.
+A trim before a release waits 2 seconds. If memory runs out again sooner, the governor runs the release at once.
 A pressure limit of zero disables trims.
 By default, it subtracts 10% of total RAM from available host memory before applying any cgroup limit.
 On Linux with glibc allocator counters, the governor adds an estimate of reusable memory to this headroom.
@@ -216,7 +217,7 @@ It releases memory when less than 1 GiB is still free after the trim, before tha
 A release runs a full collection, which stops every Julia thread. At least 10 seconds pass between releases.
 A release that reduces resident memory by less than 256 MiB doubles the gap, up to 160 seconds.
 A drop of at least 256 MiB restores the 10-second gap.
-Trims for swapping double their own gap by the same rule. Trims before a release follow the gap of the releases.
+Trims for swapping double their own gap by the same rule. A trim before a release runs only when the gap of the releases has passed too.
 The gap also returns to 10 seconds when headroom reaches the pressure threshold.
 To set different limits, add this line to `startup`.
 

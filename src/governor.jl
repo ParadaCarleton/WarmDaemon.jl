@@ -15,6 +15,7 @@ using ..WarmDaemon: trim_heap
 const GIB = 2^30
 const INTERVAL = 0.25  # seconds between readings
 const RELEASE_GAP = 10  # seconds between releases, each a full collection
+const TRIM_GAP = 2  # seconds from a trim to the next one that may take a release's place: memory gone sooner needs a collection
 const TRIM_MIN = GIB  # minimum estimated reusable bytes for a standalone trim
 const FRUITLESS_BYTES = GIB ÷ 4  # a release that frees less than this changes nothing the next one would not
 const MAX_BACKOFF = 4  # fruitless releases in a row that still double the gap: 10 s, 20 s, 40 s, 80 s, 160 s
@@ -441,7 +442,7 @@ end
 Read free memory and store the collector step.
 `reusable` gives the bytes the process holds and will reuse, from its live heap (`ReusableReader`).
 Try `trim` first when the box swaps or a release is due.
-A trim before a release waits only `RELEASE_GAP`, and leaves the back-off of the trims for swapping alone.
+A trim before a release waits only `TRIM_GAP`, and leaves the back-off of the trims for swapping alone.
 Read memory again after a trim.
 Execute the action from `decide` and pass the reading to `report`.
 Return the state for the next turn.
@@ -462,7 +463,7 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     fruitless_trims = get(memory, :fruitless_trims, 0)
     returned = freed = nothing
     releasing = release_due(headroom, memory, now, limits)
-    gap = releasing ? RELEASE_GAP : release_gap(fruitless_trims)
+    gap = releasing ? TRIM_GAP : release_gap(fruitless_trims)
     if trim_due(held, swap.swapping || releasing, trimmed, now, limits; gap)
         set_increment(bounded_step(headroom + held, swap.swapping, limits))
         returned = timed_bytes(trim, clock)
