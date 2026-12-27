@@ -16,6 +16,168 @@ function replace_file(path::String, text::String)::Nothing
     return nothing
 end
 
+@testset "overlapping loads from source leave compiled modules on" begin
+    compiled() = Base.JLOptions().use_compiled_modules
+    before = compiled()
+    started, ended = [Base.Event() for _ in 1:2], [Base.Event() for _ in 1:2]
+    # As Julia does while it evaluates a package, each load drops the lock.
+    loads = [Threads.@spawn @lock Base.require_lock W.from_source() do
+        unlock(Base.require_lock)
+        notify(started[number])
+        wait(ended[number])
+        lock(Base.require_lock)
+        compiled()
+    end for number in 1:2]
+    foreach(wait, started)
+    for number in 1:2
+        @test compiled() == 0
+        notify(ended[number])
+        @test fetch(loads[number]) == 0
+    end
+    @test compiled() == before
+end
+
+@testset "an extension declared by an edit is held before Revise can load it" begin
+    tree = mktempdir()
+    _, parent = load_gate_package(tree, "GateDeclaringParent")
+    _, trigger = load_gate_package(tree, "GateDeclaredTrigger")
+    parent_id, trigger_id = Base.PkgId(parent), Base.PkgId(trigger)
+    @test all(id -> haskey(W.Revise.pkgdatas, id), (parent_id, trigger_id))
+    open(joinpath(tree, "GateDeclaringParent", "Project.toml"), "a") do io
+        println(io, "[weakdeps]\nGateDeclaredTrigger = \"$(trigger_id.uuid)\"\n[extensions]\nGateDeclaredExt = \"GateDeclaredTrigger\"")
+    end
+    try
+        W.hold_extensions!(tree)
+        @test [extension.id.name for extension in W.HELD_EXTENSIONS] == ["GateDeclaredExt"]
+        @test !any(extension -> extension.id.name == "GateDeclaredExt", Iterators.flatten(values(Base.EXT_DORMITORY)))
+    finally
+        empty!(W.HELD_EXTENSIONS)
+        filter!(!=(tree), LOAD_PATH)
+    end
+end
+
+@testset "a package that a run loads counts as edited only after an edit" begin
+    tree = mktempdir()
+    source, package = load_gate_package(tree, "GateLoadedInRun")
+    W.record_load_stamps!(Base.PkgId(package))
+    @test !any(W.edited_since_read, W.source_stamps(tree))
+    replace_file(source, "module GateLoadedInRun\nanswer() = 2\nend\n")
+    @test any(W.edited_since_read, W.source_stamps(tree))
+    filter!(!=(tree), LOAD_PATH)
+end
+
+@testset "undoing a failed load spares each file that another package includes" begin
+    helpers = [joinpath(mktempdir(), "helper$number.jl") for number in 1:2]
+    failed, loading, loaded = (Base.PkgId(Base.UUID(rand(UInt128)), "GateSharedExt") for _ in 1:3)
+    files = Dict(id => joinpath(mktempdir(), "GateSharedExt.jl") for id in (failed, loading, loaded))
+    world = Base.get_world_counter()
+    extensions = Dict(map((failed, loading, loaded)) do id
+        identify(uuid::NTuple{2, UInt64}) = ccall(:jl_set_module_uuid, Cvoid, (Any, NTuple{2, UInt64}), Base.__toplevel__, uuid)
+        identify(convert(NTuple{2, UInt64}, id.uuid))  # as Julia's loader names a package's module
+        try
+            id => Core.eval(Base.__toplevel__, :(module GateSharedExt end))
+        finally
+            identify((UInt64(0), UInt64(0)))
+        end
+    end)
+    record(mod::Module, file::AbstractString) = @lock W.Revise.revise_lock push!(W.Revise.included_files, (mod, file))
+    # The failed load shares one helper with a package that still loads, and one with a package that Revise already tracks.
+    for (id, shared) in (failed => helpers, loading => helpers[1:1], loaded => helpers[2:2])
+        Base.pkgorigins[id] = Base.PkgOrigin(files[id], nothing, nothing)
+        for (number, helper) in enumerate(shared)
+            Base.include_string(extensions[id], "helper$number() = 1", helper)
+            id == loaded || record(extensions[id], helper)
+        end
+    end
+    record(Base.__toplevel__, files[loading])
+    record(Base.__toplevel__, files[failed])
+    @lock W.Revise.revise_lock W.Revise.pkgdatas[loaded] = W.Revise.PkgData(loaded, dirname(helpers[2]))
+    push!(W.Revise.pkgdatas[loaded].info.files, basename(helpers[2]))
+    # It also evaluates a method into another package from its main file.
+    Base.include_string(extensions[loading], "level(x) = 1", files[failed])
+    named(id::Base.PkgId, name::Symbol)::Bool = Base.invokelatest(() -> isdefined(extensions[id], name) && !isempty(methods(getfield(extensions[id], name))))
+    try
+        Base.invokelatest(W.forget_failed_load!, failed, world)
+        @test !named(failed, :helper1) && !named(failed, :helper2) && !named(loading, :level)
+        @test named(loading, :helper1) && named(loaded, :helper1)
+        recorded = @lock W.Revise.revise_lock copy(W.Revise.included_files)
+        @test (extensions[loading], helpers[1]) in recorded && files[loading] in last.(recorded)
+        @test files[failed] ∉ last.(recorded) && extensions[failed] ∉ first.(recorded)
+        delete!(Base.pkgorigins, loading)
+        @test isnothing(Base.invokelatest(W.forget_failed_load!, loading, world))  # Julia found no file for it
+    finally
+        @lock W.Revise.revise_lock begin
+            delete!(W.Revise.pkgdatas, loaded)
+            filter!(((_, file),) -> file ∉ (files[loading], helpers...), W.Revise.included_files)
+        end
+        for id in (failed, loading, loaded)
+            delete!(Base.pkgorigins, id)
+            Base.unreference_module(id)
+        end
+    end
+end
+
+@testset "a held extension does not hide a registered initializer failure" begin
+    tree = mktempdir()
+    _, parent = load_gate_package(tree, "GateInitParent")
+    _, extension = load_gate_package(tree, "GateInitExtension")
+    extension_id, parent_id = Base.PkgId(extension), Base.PkgId(parent)
+    failed = Base.ExtensionId(extension_id, parent_id, 1, 0)
+    @lock Base.require_lock try
+        Base.EXT_PRIMED[extension_id] = [parent_id]
+        push!(Base.EXT_DORMITORY_FAILED, failed)
+        W.hold_extensions!(tree)
+        @test failed in Base.EXT_DORMITORY_FAILED
+        @test failed ∉ W.HELD_EXTENSIONS
+    finally
+        delete!(Base.EXT_PRIMED, extension_id)
+        filter!(!=(failed), Base.EXT_DORMITORY_FAILED)
+        filter!(!=(failed), W.HELD_EXTENSIONS)
+        filter!(!=(tree), LOAD_PATH)
+    end
+end
+
+@testset "an extension of an outside package can depend on a revised tree package" begin
+    tree, outside = mktempdir(), mktempdir()
+    _, trigger = load_gate_package(tree, "GateTreeTrigger")
+    _, parent = load_gate_package(outside, "GateOutsideParent")
+    trigger_id, parent_id = Base.PkgId(trigger), Base.PkgId(parent)
+    unloaded = Base.PkgId(Base.UUID(rand(UInt128)), "GateUnloadedTrigger")
+    extension_id = Base.PkgId(Base.UUID(rand(UInt128)), "GateOutsideExtension")
+    pending = Base.ExtensionId(extension_id, parent_id, 3, 1)
+    @lock Base.require_lock begin
+        Base.EXT_PRIMED[extension_id] = [parent_id, trigger_id, unloaded]
+        Base.EXT_DORMITORY[unloaded] = [pending]
+        try
+            W.hold_extensions!(tree)
+            @test pending in W.HELD_EXTENSIONS
+            @test isempty(Base.EXT_DORMITORY[unloaded])
+        finally
+            delete!(Base.EXT_PRIMED, pending.id)
+            delete!(Base.EXT_DORMITORY, unloaded)
+            filter!(!=(pending), W.HELD_EXTENSIONS)
+            filter!(path -> path != tree && path != outside, LOAD_PATH)
+        end
+    end
+end
+
+@testset "a removed package folder does not break extension discovery" begin
+    tree = mktempdir()
+    _, package = load_gate_package(tree, "GateRemovedExtensionParent")
+    id = Base.PkgId(package)
+    folder = joinpath(tree, "GateRemovedExtensionParent")
+    @test W.in_tree(id, tree)
+    @lock W.Revise.revise_lock begin
+        mv(folder, folder * ".moved")
+        try
+            @test !W.in_tree(id, tree)
+        finally
+            mv(folder * ".moved", folder)
+            filter!(!=(tree), LOAD_PATH)
+        end
+    end
+end
+
 @testset "a file stamp changes when a sync replaces the file" begin
     path = joinpath(mktempdir(), "file.jl")
     write(path, "answer() = 1\n")
