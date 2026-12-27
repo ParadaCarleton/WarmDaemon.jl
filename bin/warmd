@@ -30,6 +30,7 @@ import contextlib
 import fcntl
 import filecmp
 import hashlib
+import json
 import os
 import re
 import secrets
@@ -136,8 +137,10 @@ def hashed_files(config: Config) -> tuple[str, ...]:
 
 
 def config_hash(root: Path) -> str:
-    """Identify the launch settings in warmd.toml."""
-    return hashlib.sha1((root / CONFIG_FILE).read_bytes()).hexdigest()
+    """Identify the settings of warmd.toml that a daemon reads only at its start: all but the options of `test`, which each run reads."""
+    table = tomllib.loads((root / CONFIG_FILE).read_text())
+    launch = {**table, "test": table["test"]["mode"]}
+    return hashlib.sha1(json.dumps(launch, sort_keys=True).encode()).hexdigest()
 
 
 def code_hash(code: Path = CODE) -> str:

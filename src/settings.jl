@@ -57,5 +57,19 @@ function read_settings(tree::AbstractString)::Settings
                     get(table, "gpu_packages", String[]), get(table, "startup", ""), suite)
 end
 
-"""The settings of this daemon's tree; `load!` sets them."""
+"""The settings of this daemon's tree. `load!` sets them, and `reread_settings!` before each later run."""
 const SETTINGS = Ref{Union{Nothing, Settings}}(nothing)
+
+"""
+Read the settings of the tree at `tree` again, and return the problem of a wrong one.
+Only the options of `test` can differ from the loaded settings: the client restarts the daemon for any other change.
+"""
+function reread_settings!(tree::AbstractString)::Union{Nothing, String}
+    try
+        SETTINGS[] = read_settings(tree)
+    catch problem
+        problem isa ErrorException || rethrow()
+        return problem.msg
+    end
+    return nothing
+end

@@ -269,7 +269,8 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - Restart if a dropped package returns from another source.
 - Restart if the preferences of a loaded package change.
 - Edits to your own source files reload in the running daemon.
-- The daemon restarts after a change to `warmd.toml`.
+- The daemon restarts after a change to a setting in `warmd.toml`. A changed comment or `test` option keeps it, except `test.mode`.
+- Each run reads the `test` options again.
 - A new installed warmd or system image applies when the daemon next starts.
 - A daemon on Julia's default image restarts when the installed image matches the tree.
 - It does not restart again for an image that its Julia refused.

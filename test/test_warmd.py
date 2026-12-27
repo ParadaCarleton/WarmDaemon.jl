@@ -1301,6 +1301,21 @@ def test_the_client_stops_a_daemon_with_old_launch_settings(state: Path, tmp_pat
     assert requests == [["STOP"]]
 
 
+def test_only_a_setting_that_the_start_reads_changes_the_launch_hash(tmp_path: Path) -> None:
+    repo = make_repo(tmp_path)
+    before = repo_hash(repo)
+    def changed(text: str) -> bool:
+        assert text != CONFIG
+        (repo / "warmd.toml").write_text(text)
+        return repo_hash(repo) != before
+
+    assert not changed("# a comment\n" + CONFIG)
+    assert not changed(CONFIG + 'skip_sources = ["src"]\n')
+    assert changed(CONFIG.replace('project = "test"', 'project = "."'))
+    assert changed('startup = "1 + 1"\n' + CONFIG)
+    assert changed(re.sub(r"\[test\].*", '[test]\nmode = "script"\nentry = "run.jl"\n', CONFIG, flags=re.DOTALL))
+
+
 def test_the_client_restarts_a_daemon_without_an_image_once_the_trees_packages_match_it(state: Path, tmp_path: Path) -> None:
     """Regression: a daemon that started on another branch's files served later jobs cold, on Julia's default image."""
     repo = make_repo(tmp_path)
@@ -3256,6 +3271,16 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
         assert names == {"twice", "broken"} and "keeps 1: runs changed `twice`" in edited.stdout, edited.stdout + edited.stderr
         names, all_items = ran("--all")
         assert names == everything and "WARMD-SKIPS" not in all_items.stdout, all_items.stdout + all_items.stderr
+        # The daemon stays through a change of the test options, and the next run follows them.
+        daemon = tomllib.loads((state / "toy/status").read_text())["pid"]
+        (repo / "warmd.toml").write_text(LIVE_CONFIG)
+        names, switched_off = ran()
+        assert names == everything and "WARMD-SKIPS" not in switched_off.stdout, switched_off.stdout + switched_off.stderr
+        (repo / "warmd.toml").write_text(LIVE_CONFIG + 'skip_sources = ["missing"]\n')
+        names, wrong = ran()
+        assert not names and wrong.returncode == 1 and "must name a directory inside the tree" in wrong.stdout, wrong.stdout + wrong.stderr
+        (repo / "warmd.toml").write_text(LIVE_CONFIG + 'skip_sources = ["src"]\n')
+        assert tomllib.loads((state / "toy/status").read_text())["pid"] == daemon
         # The change breaks `thrice` through the setup, and the fixed `broken` passes.
         (repo / "Toy/src/Toy.jl").write_text(source.replace("broken(x) = x", "broken(x) = x + 1"))
         (repo / test_file).write_text(tests.replace("value() = 1", "value() = 2"))
