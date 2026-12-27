@@ -8,7 +8,7 @@ const defaults = G.Limits()
 
 @testset "the collector step follows free memory, or is Julia's default" begin
     """Find the step without heap or swap constraints."""
-    step(free::Integer)::Int = G.bounded_step(free, false, defaults)
+    step(free::Integer)::Integer = G.bounded_step(free, defaults)
     @test step(-gib) == 0
     @test step(2gib) == 0
     @test step(4gib - 2) == 0  # a step under 1 GiB
@@ -16,14 +16,14 @@ const defaults = G.Limits()
     @test step(7gib) == 5gib ÷ 2
     @test step(10gib) == 4gib
     @test step(100gib) == 4gib
-    @test step(big(4gib)) == gib
+    @test step(big(4gib)) === gib
     @test step(typemin(Int)) == 0
 end
 
 @testset "a repository's limits replace the defaults" begin
-    @test G.bounded_step(20gib, false, G.Limits(; largest = 8gib)) == 8gib
-    @test G.bounded_step(20gib, false, G.Limits(; largest = 0)) == 0
-    @test G.bounded_step(4gib, false, G.Limits(; reserve = 0, smallest = 0)) == 2gib
+    @test G.bounded_step(20gib, G.Limits(; largest = 8gib)) == 8gib
+    @test G.bounded_step(20gib, G.Limits(; largest = 0)) == 0
+    @test G.bounded_step(4gib, G.Limits(; reserve = 0, smallest = 0)) == 2gib
     @test !G.release_due(0, nothing, 0, G.Limits(; pressure = 0))
     @test G.release_due(-gib, nothing, 0, G.Limits(; pressure = 0))
     @test_throws MethodError G.Limits(; largets = 8gib)
@@ -41,7 +41,7 @@ end
                (free = 0, swapping = false), (free = -gib, swapping = false),
                (free = 100gib, swapping = true))
     for sample in samples
-        reading = G.decide(sample.free, sample.swapping, memory, 100 * second, off)
+        reading = G.decide(sample.free, 0, sample.swapping, memory, 100 * second, off)
         @test reading.step == 0
         @test reading.wanted === :none
         memory = reading.memory
@@ -55,7 +55,7 @@ end
     function readings(memory::NamedTuple, samples::NamedTuple...)::Tuple
         return map(samples) do sample
             now = sample.at * second
-            reading = G.decide(sample.free, false, memory, now, defaults)
+            reading = G.decide(sample.free, 0, false, memory, now, defaults)
             memory = reading.wanted === :release ? (; reading.memory..., released = now) : reading.memory
             (; reading.step, reading.wanted)
         end
@@ -73,12 +73,10 @@ end
            outcome(4gib, :none), outcome(0, :collect), outcome(0, :release))
     @test !G.release_due(gib, nothing, 0, defaults)
     past_step = (; released = nothing, largest = 4gib, fruitless = 0)
-    @test G.decide(4gib, false, past_step, 0, defaults) == (; step = gib, wanted = :none, memory = past_step)
-    past_free = G.decide(4gib - 1, false, past_step, 0, defaults)
+    @test G.decide(4gib, 0, false, past_step, 0, defaults) == (; step = gib, wanted = :none, memory = past_step)
+    past_free = G.decide(4gib - 1, 0, false, past_step, 0, defaults)
     @test (past_free.step, past_free.wanted, past_free.memory.largest) == (0, :collect, 0)
-    @test G.decide(4gib - 1, false, past_free.memory, second, defaults).wanted === :none
-    during_swap = G.decide(10gib, true, past_step, 0, defaults)
-    @test (during_swap.step, during_swap.wanted) == (0, :collect)
+    @test G.decide(4gib - 1, 0, false, past_free.memory, second, defaults).wanted === :none
 end
 
 @testset "setting the collector limit preserves the heap hint and allows an explicit full sweep" begin
@@ -99,9 +97,23 @@ end
     @test success(command)
 end
 
-@testset "the step stops while the box swaps" begin
-    @test G.bounded_step(10gib, false, defaults) == 4gib
-    @test G.bounded_step(10gib, true, defaults) == 0
+@testset "while the box swaps, the step counts only the memory that the kernel reports free" begin
+    past_step = (; released = nothing, largest = 4gib, fruitless = 0)
+    """Decide with 8 GiB reusable; return the step and action."""
+    function decided(headroom::Integer, swapping::Bool)::NamedTuple
+        (; step, wanted) = G.decide(headroom, 8gib, swapping, past_step, 0, defaults)
+        return (; step, wanted)
+    end
+    @test decided(2gib, false) == (; step = 4gib, wanted = :none)
+    # A small swap-out beside gigabytes of headroom leaves the step alone.
+    @test decided(10gib, true) == (; step = 4gib, wanted = :none)
+    @test decided(5gib, true) == (; step = 3gib ÷ 2, wanted = :none)
+    # The past step no longer fits the headroom.
+    @test decided(7gib ÷ 2, true) == (; step = 0, wanted = :collect)
+    @test decided(gib ÷ 2, true) == (; step = 0, wanted = :release)
+end
+
+@testset "a swap burst counts for a while, and a trickle does not" begin
     @test G.swapped_pages("pswpin 7\npswpout 42\n") == 42
     @test_throws ErrorException G.swapped_pages("pswpin 7\n")
     """Check whether each sample reads as swapping."""
@@ -192,7 +204,7 @@ end
         level!(leaf; current = 18gib)
         free = G.free_bytes(mount, "/slice/unit", 10gib)
         @test free == 7gib
-        @test G.bounded_step(free, false, defaults) == 5gib ÷ 2
+        @test G.bounded_step(free, defaults) == 5gib ÷ 2
         level!(joinpath(mount, "slice"); high = 18gib, current = 18gib, inactive = 7gib, dirty = 5gib, writeback = 2gib)
         @test G.free_bytes(mount, "/slice/unit", 10gib) == 0
     end
@@ -215,8 +227,8 @@ end
     total = 32gib
     guard = round(Int, defaults.guard_share * total)
     free_at_step = G.above_guard(guard + 4gib, total, defaults)
-    @test G.bounded_step(free_at_step, false, defaults) == gib
-    @test G.bounded_step(free_at_step - 1, false, defaults) == 0
+    @test G.bounded_step(free_at_step, defaults) == gib
+    @test G.bounded_step(free_at_step - 1, defaults) == 0
     free_at_release = G.above_guard(guard + gib, total, defaults)
     @test !G.release_due(free_at_release, nothing, 0, defaults)
     @test G.release_due(free_at_release - 1, nothing, 0, defaults)
@@ -290,14 +302,14 @@ end
         @test G.release_gap.(0:6) == [10, 20, 40, 80, 160, 160, 160]
         @test G.release_gap(big(5)) === G.release_gap(5)
         # Five fruitless releases double the gap each time: the next falls due only after the doubled gap.
-        decision = G.decide(-gib, false, G.fresh_memory(), 0, defaults)
+        decision = G.decide(-gib, 0, false, G.fresh_memory(), 0, defaults)
         @test decision.wanted === :release && decision.memory.fruitless == 0
         @test decision.memory.released === nothing
         for fruitless in 0:5
             later = (; released = 0, largest = 0, fruitless)
             gap = G.release_gap(fruitless)
-            @test G.decide(-gib, false, later, (gap - 1) * second, defaults).wanted !== :release
-            @test G.decide(-gib, false, later, (gap + 1) * second, defaults).wanted === :release
+            @test G.decide(-gib, 0, false, later, (gap - 1) * second, defaults).wanted !== :release
+            @test G.decide(-gib, 0, false, later, (gap + 1) * second, defaults).wanted === :release
         end
         """Run one turn with a release that reports `freed_bytes`."""
         run_turn(memory::NamedTuple, freed_bytes::Integer)::NamedTuple =
@@ -312,13 +324,13 @@ end
 
 @testset "a recovery clears the backoff before the next pressure episode" begin
     backed_off = (; released = 0, largest = 0, fruitless = G.MAX_BACKOFF)
-    held_room = 10gib
-    still_low = G.decide(held_room, false, backed_off, 5second, defaults; headroom = gib - 1)
+    held = 10gib
+    still_low = G.decide(gib - 1, held, false, backed_off, 5second, defaults)
     @test still_low.memory.fruitless == G.MAX_BACKOFF
-    recovered = G.decide(held_room, false, still_low.memory, 6second, defaults; headroom = gib)
+    recovered = G.decide(gib, held, false, still_low.memory, 6second, defaults)
     @test recovered.memory.fruitless == 0
-    @test G.decide(held_room, false, recovered.memory, 9second, defaults; headroom = 0).wanted !== :release
-    @test G.decide(held_room, false, recovered.memory, 11second, defaults; headroom = 0).wanted === :release
+    @test G.decide(0, held, false, recovered.memory, 9second, defaults).wanted !== :release
+    @test G.decide(0, held, false, recovered.memory, 11second, defaults).wanted === :release
 end
 
 @testset "a release counts only a drop in resident memory" begin
@@ -485,7 +497,7 @@ end
         group = mkpath(joinpath(mount, "job"))
         write(joinpath(group, "memory.max"), string(10gib, "\n"))
         write(joinpath(group, "memory.stat"), "inactive_file 0\n")
-        increment = Ref(4gib)
+        increment, trim_increment = Ref(4gib), Ref(0)
         trims, returned, readings = Ref(0), Ref(gib), NamedTuple[]
         tick = Ref(0)
         clock()::Int = (tick[] += second ÷ 100)
@@ -494,7 +506,7 @@ end
         set_increment(step::Integer)::Nothing = (increment[] = step; nothing)
         """Check the increment while a trim is in progress."""
         function trim()::Integer
-            @test increment[] == 0
+            @test increment[] == trim_increment[]
             trims[] += 1
             return returned[]
         end
@@ -528,6 +540,10 @@ end
         end
         returned[] = gib
         @test run_turn(memory, 2gib).fruitless_trims == 0
+        # Headroom permits a step during the trim, even though the box still swaps.
+        trim_increment[] = 2gib
+        run_turn(G.fresh_memory(), 6gib)
+        @test last(readings).step == 2gib && last(readings).returned.bytes == gib
     end
 end
 
@@ -572,9 +588,14 @@ end
         @test last(readings).returned.bytes == 2gib && last(readings).returned.seconds > 0 && last(readings).freed === nothing
         """What a governor knows a quarter second after a turn on a box that did not swap."""
         quiet()::NamedTuple = (; G.fresh_memory()..., swapped = 0, read_at = tick[] - second ÷ 4, swapped_at = nothing)
-        # A swap burst during the trim keeps the collector on its default target.
+        # A swap burst during the trim takes the reusable memory out of the step, and too little headroom is left without it.
         swapping = run_turn(quiet(), 8gib, 2gib; swap_out = gib)
         @test last(readings).swapping && last(readings).step == 0 && swapping.swapped == gib
+        # A collection during the trim may have set the target 3.25 GiB above the live heap.
+        @test last(readings).wanted === :collect && swapping.largest == 0
+        # The trim leaves 6.5 GiB of headroom, so the step stays up while the box still counts as swapping.
+        run_turn(quiet(), 8gib, 6gib; swap_out = gib)
+        @test last(readings).swapping && last(readings).step == 9gib ÷ 4 && last(readings).wanted === :none
         # The trim lasts 10 ms here, so 1 MiB over the trim alone would count as a burst.
         still = run_turn(quiet(), 8gib, 2gib; swap_out = 2^20)
         @test !last(readings).swapping && last(readings).step > 0 && last(readings).wanted === :none && still.swapped == 2^20
@@ -592,6 +613,8 @@ end
         released = run_turn(memory, 8gib, 2gib)
         @test actions == [:release] && released.released !== nothing
         @test last(readings).returned === nothing && last(readings).freed.bytes == gib && last(readings).freed.seconds > 0
+        run_turn(released, 8gib, 2gib)
+        @test isempty(actions)
         # The trim gives too little or nothing, or the process holds too little to trim.
         for trimmable in (gib ÷ 4, 0)
             memory = run_turn(G.fresh_memory(), 8gib, trimmable)
@@ -629,7 +652,7 @@ end
     step() = Base.JLOptions().heap_target_increment
     G.LIMITS[] = G.Limits(; reserve = 0, smallest = 0, largest = 3, guard_share = 0)
     try
-        # A swap burst holds the step at 0 for `SWAP_HOLD`, so the job waits past it.
+        # A short swap burst on a full box holds the step at 0 for `SWAP_HOLD`, so the job waits past it.
         @test G.governed(() -> timedwait(() -> step() == 3, 30) === :ok ? 0 : 2) == 0
         @test step() == 0
         sleep(3G.INTERVAL)

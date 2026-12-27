@@ -3,7 +3,7 @@ The governor sets Julia's `--heap-target-increment` from the headroom under the 
 On Linux, the step includes an estimate of reusable resident memory.
 Releases use the headroom the kernel reports.
 A nonzero increment sets the next collection target relative to the heap left after a collection.
-The governor uses a zero increment during detected swap bursts.
+During detected swap bursts, the step counts only the headroom the kernel reports.
 An automatic collection restores Julia's adaptive sizing after the increment changes to zero.
 The governor runs while a job runs: between jobs another program holds the box's CPUs.
 Each job appends its decisions to `governor.log` beside the daemon's status file.
@@ -15,11 +15,12 @@ using ..WarmDaemon: trim_heap
 const GIB = 2^30
 const INTERVAL = 0.25  # seconds between readings
 const RELEASE_GAP = 10  # seconds between releases, each a full collection
-const TRIM_GAP = 2  # seconds from a trim to the next one that may take a release's place: memory gone sooner needs a collection
+"""Minimum seconds between a trim or release and a trim before the next release."""
+const TRIM_GAP = 2
 const TRIM_MIN = GIB  # minimum estimated reusable bytes for a standalone trim
 const FRUITLESS_BYTES = GIB ÷ 4  # a release that frees less than this changes nothing the next one would not
 const MAX_BACKOFF = 4  # fruitless releases in a row that still double the gap: 10 s, 20 s, 40 s, 80 s, 160 s
-const SWAP_HOLD = 10.0  # seconds a swap-out keeps the step at 0: the kernel swaps in bursts
+const SWAP_HOLD = 10.0  # seconds a swap-out counts as swapping: the kernel swaps in bursts
 const SWAP_RATE = 16 * 2^20  # bytes swapped out per second that count as swapping; an idle desktop trickles about 1 MiB
 
 """The byte limits of a governor."""
@@ -46,12 +47,12 @@ disabled(limits::Limits)::Bool = iszero(limits.largest) && iszero(limits.pressur
 
 """
 Limit the collector step to half the free memory above the reserve and to the largest step.
-Return zero during swap activity or when the result is below the smallest step.
+Return zero when the result is below the smallest step.
 """
-function bounded_step(free::Integer, swapping::Bool, limits::Limits)::Int
-    (swapping || free <= limits.reserve) && return 0
+function bounded_step(free::Integer, limits::Limits)::Integer
+    free <= limits.reserve && return 0
     step = min((free - limits.reserve) ÷ 2, limits.largest)
-    return step < limits.smallest ? 0 : step
+    return step < limits.smallest ? 0 : Int(step)
 end
 
 """
@@ -404,20 +405,26 @@ function trim_due(held::Integer, short::Bool, trimmed::Union{Nothing, Integer}, 
            (trimmed === nothing || (now - trimmed) / 1e9 > gap)
 end
 
+"""Count reusable memory toward the collector step outside a swap burst."""
+collector_headroom(headroom::Integer, reusable::Integer, swapping::Bool)::Integer =
+    swapping ? headroom : headroom + reusable
+
 """
-Choose a step and action, then record the next reading's memory. `largest` is the largest step that may stand behind
-the collector's target. Collect when it no longer fits: past the free memory, or while the box swaps. `free` counts the
-process's reusable memory; `headroom`, the free memory the kernel sees, decides releases, since a trim gives that memory back.
+Choose a step and an action.
+Keep the largest increment that may still be in the collector's target.
+Collect if that increment exceeds the free memory.
+Use kernel headroom to decide releases.
+Count reusable memory toward the increment outside a swap burst.
+Return the decision and state for the next reading.
 """
-function decide(free::Integer, swapping::Bool, memory::NamedTuple, now::Integer, limits::Limits;
-                headroom::Integer = free)::NamedTuple
-    step = bounded_step(free, swapping, limits)
+function decide(headroom::Integer, reusable::Integer, swapping::Bool, memory::NamedTuple, now::Integer, limits::Limits)::NamedTuple
+    free = collector_headroom(headroom, reusable, swapping)
+    step = bounded_step(free, limits)
     largest = max(memory.largest, step)
     fruitless = headroom < limits.pressure ? memory.fruitless : 0
     release_due(headroom, memory, now, limits) &&
         return (; step, wanted = :release, memory = (; memory.released, largest = step, fruitless))
-    excess = !iszero(largest) && (swapping || largest > free)
-    excess && return (; step, wanted = :collect, memory = (; memory.released, largest = step, fruitless))
+    !iszero(largest) && largest > free && return (; step, wanted = :collect, memory = (; memory.released, largest = step, fruitless))
     return (; step, wanted = :none, memory = (; memory.released, largest, fruitless))
 end
 
@@ -459,13 +466,16 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     headroom = kernel_headroom(mount, group, host.available, limits)
     live = read_live()::Integer
     held = reusable(live)::Int
-    previous_largest, trimmed = memory.largest, get(memory, :trimmed, memory.released)
+    trimmed = get(memory, :trimmed, memory.released)
     fruitless_trims = get(memory, :fruitless_trims, 0)
     returned = freed = nothing
     releasing = release_due(headroom, memory, now, limits)
     gap = releasing ? TRIM_GAP : release_gap(fruitless_trims)
     if trim_due(held, swap.swapping || releasing, trimmed, now, limits; gap)
-        set_increment(bounded_step(headroom + held, swap.swapping, limits))
+        trim_step = bounded_step(collector_headroom(headroom, held, swap.swapping), limits)
+        set_increment(trim_step)
+        # A collection during the trim can use this increment.
+        memory = (; memory..., largest = max(memory.largest, trim_step))
         returned = timed_bytes(trim, clock)
         trimmed = clock()
         releasing || (fruitless_trims = count_fruitless(fruitless_trims, returned.bytes))
@@ -477,8 +487,8 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
         live = read_live()::Integer
         held = reusable(live)::Int
     end
-    free = headroom + held
-    (; step, wanted, memory) = decide(free, swap.swapping, memory, now, limits; headroom)
+    previous_largest = memory.largest
+    (; step, wanted, memory) = decide(headroom, held, swap.swapping, memory, now, limits)
     set_increment(step)
     if wanted === :collect || (wanted === :release && previous_largest > step)
         collect_for_target()
@@ -489,7 +499,7 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
         trimmed = clock()
         memory = (; memory..., released = trimmed, fruitless)
     end
-    report((; at = now, free, reusable = held, live = Int(live), swap.swapping, step, wanted, returned, freed))
+    report((; at = now, free = headroom + held, reusable = held, live = Int(live), swap.swapping, step, wanted, returned, freed))
     return (; memory..., swap.swapped, swap.read_at, swap.swapped_at, trimmed, fruitless_trims)
 end
 

@@ -200,13 +200,15 @@ A few large arrays can therefore decide a function's bytes. Read the standard er
 The daemon adjusts Julia's heap target increment based on available memory on Linux and macOS.
 It does this while a `warmd run` or `warmd test` job runs.
 This lets the heap grow further between collections when memory is available.
-The governor uses Julia's default target during detected swap bursts.
+During a detected swap burst, the governor counts only the free memory that the kernel reports.
+With default limits, 10 GiB of kernel headroom still permits the maximum increment.
 During such a burst, or when a release is due, the governor first tries a trim.
 A trim returns unused memory to the OS.
 Julia threads can continue during a trim.
 A trim needs an estimate of at least 1 GiB of reusable memory.
 A trim for swapping waits at least 10 seconds after the last trim or pressure release in the job.
-A trim before a release waits 2 seconds. If memory runs out again sooner, the governor runs the release at once.
+A trim before a release waits 2 seconds after the previous trim or release.
+If that wait blocks the trim, a due release proceeds directly.
 A pressure limit of zero disables trims.
 By default, it subtracts 10% of total RAM from available host memory before applying any cgroup limit.
 On Linux with glibc allocator counters, the governor adds an estimate of reusable memory to this headroom.
