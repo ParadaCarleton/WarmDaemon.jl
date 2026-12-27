@@ -452,20 +452,22 @@ end
 
 @testset "a turn steps by memory the process will reuse, and releases by the kernel's headroom" begin
     mktempdir() do mount
-        write(joinpath(mount, "memory.max"), string(10gib, "\n"))
-        write(joinpath(mount, "memory.current"), string(10gib - gib ÷ 2, "\n"))
-        write(joinpath(mount, "memory.stat"), "inactive_file 0\n")
+        group = mkpath(joinpath(mount, "job"))
+        write(joinpath(group, "memory.max"), string(10gib, "\n"))
+        write(joinpath(group, "memory.current"), string(10gib - gib ÷ 2, "\n"))
+        write(joinpath(group, "memory.stat"), "inactive_file 0\n")
         limits = G.Limits(; guard_share = 0)
         readings = NamedTuple[]
-        G.turn!(mount, "", Returns(nothing), Returns(0), G.fresh_memory(), limits;
-                report = Base.Fix1(push!, readings), reusable = Returns(6gib))
+        read_host = Returns((; available = 10gib, swapped = 0))
+        G.turn!(mount, "/job", Returns(nothing), Returns(0), G.fresh_memory(), limits;
+                report = Base.Fix1(push!, readings), reusable = Returns(6gib), trim = Returns(0), read_host)
         reading = only(readings)
         @test reading.reusable == 6gib && reading.free == gib ÷ 2 + 6gib
         @test reading.step == (gib ÷ 2 + 6gib - limits.reserve) ÷ 2
         @test reading.wanted === :release  # half a GiB of headroom is below the pressure line
         empty!(readings)
-        G.turn!(mount, "", Returns(nothing), Returns(0), G.fresh_memory(), limits;
-                report = Base.Fix1(push!, readings), reusable = Returns(0))
+        G.turn!(mount, "/job", Returns(nothing), Returns(0), G.fresh_memory(), limits;
+                report = Base.Fix1(push!, readings), reusable = Returns(0), read_host)
         @test only(readings).step == 0
     end
 end
