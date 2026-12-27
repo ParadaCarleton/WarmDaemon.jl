@@ -207,7 +207,7 @@ This lets the heap grow further between collections when memory is available.
 While the job compiles, Julia sizes the step itself.
 A large step then spreads the compiler's objects over many pages, and the process keeps those pages.
 The governor collects once when such a compile starts, and sets its own step again two seconds after the compile ends.
-This rule needs a Julia with `jl_get_compiling_task_count`; without it, the step ignores compiles.
+This rule applies on Julia builds with `Base.compiling_task_count`.
 During a detected swap burst, the governor counts only the free memory that the kernel reports.
 With default limits, 10 GiB of kernel headroom still permits the maximum increment.
 During such a burst, or when a release is due, the governor first tries a trim.

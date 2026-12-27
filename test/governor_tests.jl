@@ -101,9 +101,8 @@ end
 end
 
 @testset "Julia's count of compiling tasks" begin
-    @test G.compiling_tasks() >= 0
     # Where Julia has the counter, a generated function reads it from inside its own compile.
-    if G.COMPILING_TASKS() != C_NULL
+    if isdefined(Base, :compiling_task_count)
         script = """
         using WarmDaemon: Governor as G
         const counts = Int[]
@@ -112,6 +111,8 @@ end
         print(first(counts))
         """
         @test readchomp(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $script`) == "1"
+    else
+        @test G.compiling_tasks() == 0
     end
 end
 

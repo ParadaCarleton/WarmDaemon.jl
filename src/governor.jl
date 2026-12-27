@@ -411,19 +411,13 @@ end
 collector_headroom(headroom::Integer, reusable::Integer, swapping::Bool)::Integer =
     swapping ? headroom : headroom + reusable
 
-"""Julia's count of the tasks that compile now (`jl_get_compiling_task_count`), or `C_NULL` where Julia lacks it."""
-const COMPILING_TASKS = OncePerProcess{Ptr{Cvoid}}() do
-    try
-        return cglobal(:jl_get_compiling_task_count)
-    catch
-        return C_NULL
-    end
-end
-
 """Count the tasks that compile now. Return 0 where Julia does not count them."""
 function compiling_tasks()::Int
-    reader = COMPILING_TASKS()
-    return reader == C_NULL ? 0 : Int(ccall(reader, UInt32, ()))
+    @static if isdefined(Base, :compiling_task_count)
+        return Base.compiling_task_count()
+    else
+        return 0
+    end
 end
 
 """
