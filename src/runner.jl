@@ -150,9 +150,8 @@ end
 
 """The module of `item` with `__body__` defined, built again when its source, its setups or a file it includes changed."""
 function item_module(item::Item, setups::Dict{Symbol, Expr})::Module
-    foreach(name -> setup_module(name, setups), item.setups)  # evaluates changed setups before the body's `using`
-    # A rebuilt setup is a new module, so its included files are in the key.
-    key = string(item.name, ":", hash((item.body, [(hash(setups[name]), INCLUDES["setup $name"]) for name in item.setups])))
+    modules = [setup_module(name, setups) for name in item.setups]
+    key = string(item.name, ":", hash((item.body, modules)))
     haskey(MODULES, key) && unchanged(INCLUDES[key]) && return MODULES[key]
     mod = Module(:WarmItem)
     note_run_module!(mod)

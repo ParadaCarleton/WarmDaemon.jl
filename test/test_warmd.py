@@ -2474,6 +2474,34 @@ def own_daemon(repo: Path, files: dict[str, str], config: str, daemon_env: dict[
 
 
 @JULIA_TESTS
+def test_a_live_item_uses_the_current_setup_after_switching_suites(tmp_path: Path) -> None:
+    """Rebuild a cached item when switching suites replaced its setup module."""
+    repo = tmp_path / "repo"
+    files = {name: text for name, text in LIVE_FILES.items() if name.endswith("Project.toml") or name == "Toy/src/Toy.jl"}
+    files["Toy/test/a_tests.jl"] = (
+        '@testsetup module Fixture\nconst label = :first\nend\n'
+        '@testitem "first suite" setup = [Fixture] begin\n'
+        '    module Captured\n        const fixture = Main.Fixture\n    end\n'
+        '    @test Captured.fixture === Main.Fixture\nend\n'
+    )
+    files["Toy/alternate/a_tests.jl"] = (
+        '@testsetup module Fixture\nconst label = :second\nend\n'
+        '@testitem "second suite" setup = [Fixture] begin\n    @test Fixture.label === :second\nend\n'
+    )
+    with own_daemon(repo, files, LIVE_CONFIG) as state:
+        first = live_client((state, repo), "test")
+        assert first.returncode == 0 and "first suite" in first.stdout, first.stdout + first.stderr
+        pid = daemon_pid(state)
+        (repo / "warmd.toml").write_text(LIVE_CONFIG.replace('dir = "test"', 'dir = "alternate"'))
+        second = live_client((state, repo), "test")
+        assert second.returncode == 0 and "second suite" in second.stdout, second.stdout + second.stderr
+        (repo / "warmd.toml").write_text(LIVE_CONFIG)
+        again = live_client((state, repo), "test")
+        assert again.returncode == 0 and "first suite" in again.stdout, again.stdout + again.stderr
+        assert daemon_pid(state) == pid
+
+
+@JULIA_TESTS
 def test_a_profile_signal_during_a_run_leaves_the_next_run_its_output(live: tuple[Path, Path]) -> None:
     """Regression: a profile signal during a sampled run turned on Julia's compile trace for good, on that run's client socket.
     Later runs got EBADF errors in place of their lines, and the daemon aborted once the closed socket's memory was used again."""
