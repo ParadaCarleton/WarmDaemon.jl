@@ -201,18 +201,20 @@ The daemon adjusts Julia's heap target increment based on available memory on Li
 It does this while a `warmd run` or `warmd test` job runs.
 This lets the heap grow further between collections when memory is available.
 The governor uses Julia's default target during detected swap bursts.
-During such a burst, the governor tries to return memory to the OS if it estimates at least 1 GiB is reusable.
-It waits at least 10 seconds after the last trim or pressure release in the job before starting a standalone trim.
-A pressure limit of zero disables standalone trims.
+During such a burst, or with less than 1 GiB free, the governor first trims: it returns unused memory to the OS.
+A trim stops no Julia thread. It needs an estimate of at least 1 GiB of reusable memory.
+It waits at least 10 seconds after the last trim or pressure release in the job.
+A pressure limit of zero disables trims.
 By default, it subtracts 10% of total RAM from available host memory before applying any cgroup limit.
 On Linux with glibc allocator counters, the governor adds an estimate of reusable memory to this headroom.
 The estimate subtracts allocations tracked by glibc, Julia's small-object pools, and compiled code from anonymous resident memory.
 The estimate is limited to resident memory beyond the live heap.
 It uses Julia's default target with less than 4 GiB free by this count.
-It can release memory below 1 GiB free before that credit, with at least 10 seconds between releases.
+It releases memory when less than 1 GiB is still free after the trim, before that credit.
+A release runs a full collection, which stops every Julia thread. At least 10 seconds pass between releases.
 A release that reduces resident memory by less than 256 MiB doubles the gap, up to 160 seconds.
 A drop of at least 256 MiB restores the 10-second gap.
-Standalone trims double their own gap by the same rule.
+Trims double their own gap by the same rule.
 The gap also returns to 10 seconds when headroom reaches the pressure threshold.
 To set different limits, add this line to `startup`.
 
@@ -224,7 +226,8 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 8 * 2^30)
 During a governed job, read `governor.log` in the daemon's state directory, for example `~/.local/state/warmd/NAME/governor.log`.
 The governor logs changes between zero and positive increments, collections, releases, and trims.
 It also logs a reading after 30 seconds without a log entry.
-Each reading includes the increment, free memory, the reusable part of it, live heap, swap state, action, and the bytes that a trim returned.
+Each reading includes the increment, free memory, the reusable part of it, live heap, swap state, and action.
+It also gives the bytes and seconds of a trim and of a release.
 At the start of a job, the governor trims a log over 4 MiB to its last 1 MiB.
 
 At daemon start, warmd sets Julia's internal heap limit to the budget used to calculate the heap hint.

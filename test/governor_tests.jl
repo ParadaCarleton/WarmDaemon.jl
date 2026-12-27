@@ -277,7 +277,7 @@ end
         @test length(readings) == 2
         reading = first(readings)
         @test reading.step == 0 && reading.wanted === :release && reading.free < 0 && !reading.swapping
-        @test Set(keys(reading)) == Set((:at, :free, :reusable, :live, :swapping, :step, :wanted, :returned))
+        @test Set(keys(reading)) == Set((:at, :free, :reusable, :live, :swapping, :step, :wanted, :returned, :freed))
         @test last(readings).wanted === :none
     end
 end
@@ -495,28 +495,66 @@ end
         end
         # No earlier step stands, so nothing calls for a collection.
         first_turn = run_turn(G.fresh_memory(), 2gib)
-        @test trims[] == 1 && last(readings).returned == gib && last(readings).wanted === :none
+        @test trims[] == 1 && last(readings).returned.bytes == gib && last(readings).wanted === :none
         run_turn(first_turn, 2gib)
         @test trims[] == 1 && last(readings).returned === nothing
         run_turn((; G.fresh_memory()..., largest = 4gib), 2gib)
         @test trims[] == 2 && last(readings).wanted === :collect
-        # A release trims by itself and starts the trim cooldown.
+        # A release starts the trim cooldown.
         released = run_turn(G.fresh_memory(), 0)
-        @test trims[] == 2 && last(readings).wanted === :release
+        @test trims[] == 3 && last(readings).wanted === :release
         run_turn(released, 2gib)
-        @test trims[] == 2 && last(readings).returned === nothing
+        @test trims[] == 3 && last(readings).returned === nothing
         # Trims that free little back off, and one that frees memory ends the backoff.
         returned[], memory = 0, G.fresh_memory()
         for fruitless in 1:3
             memory = run_turn(memory, 2gib)
-            @test trims[] == 2 + fruitless && memory.fruitless_trims == fruitless
+            @test trims[] == 3 + fruitless && memory.fruitless_trims == fruitless
             tick[] += (G.release_gap(fruitless) - 1) * second
             memory = run_turn(memory, 2gib)
-            @test trims[] == 2 + fruitless
+            @test trims[] == 3 + fruitless
             tick[] += second
         end
         returned[] = gib
         @test run_turn(memory, 2gib).fruitless_trims == 0
+    end
+end
+
+@testset "under pressure a trim comes first, and a full collection only when it gave too little" begin
+    mktempdir() do mount
+        group = mkpath(joinpath(mount, "job"))
+        write(joinpath(group, "memory.max"), string(10gib, "\n"))
+        write(joinpath(group, "memory.stat"), "inactive_file 0\n")
+        """Leave the cgroup `room` bytes."""
+        leave_room(room::Integer) = write(joinpath(group, "memory.current"), string(10gib - room, "\n"))
+        actions, readings, tick = Symbol[], NamedTuple[], Ref(0)
+        clock()::Int = (tick[] += second ÷ 100)
+        """Run one turn with half a GiB of room and `held` reusable bytes, where a trim gives back `trimmable` bytes."""
+        function run_turn(memory::NamedTuple, held::Integer, trimmable::Integer)::NamedTuple
+            empty!(actions)
+            leave_room(gib ÷ 2)
+            trim() = (push!(actions, :trim); leave_room(gib ÷ 2 + trimmable); trimmable)
+            release() = (push!(actions, :release); gib)
+            return G.turn!(mount, "/job", Returns(nothing), release, memory, G.Limits(; guard_share = 0); reusable = Returns(held), trim,
+                           report = Base.Fix1(push!, readings), read_host = Returns((; available = 10gib, swapped = 0)), clock)
+        end
+        # The trim lifts headroom past the pressure limit: no thread stops.
+        trimmed = run_turn(G.fresh_memory(), 8gib, 2gib)
+        @test actions == [:trim] && trimmed.released === nothing
+        @test last(readings).wanted === :none && last(readings).free == gib ÷ 2 + 2gib + 8gib
+        @test last(readings).returned.bytes == 2gib && last(readings).returned.seconds > 0 && last(readings).freed === nothing
+        # Pressure is back inside the trim's gap, so the trim did not hold.
+        released = run_turn(trimmed, 8gib, 2gib)
+        @test actions == [:release] && released.released !== nothing
+        @test last(readings).returned === nothing && last(readings).freed.bytes == gib && last(readings).freed.seconds > 0
+        # The trim gives too little or nothing, or the process holds too little to trim.
+        for trimmable in (gib ÷ 4, 0)
+            memory = run_turn(G.fresh_memory(), 8gib, trimmable)
+            @test actions == [:trim, :release]
+            @test memory.fruitless == 0 && memory.fruitless_trims == (trimmable < G.FRUITLESS_BYTES)
+        end
+        run_turn(G.fresh_memory(), gib ÷ 2, 0)
+        @test actions == [:release]
     end
 end
 
@@ -559,8 +597,9 @@ end
 @testset "the decision log writes a line per change, collection, release and heartbeat" begin
     """Make a governor reading for the log."""
     function reading(; at::Integer = 0, step::Integer = 2gib, wanted::Symbol = :none,
-                     swapping::Bool = false, returned::Union{Nothing, Int} = nothing)::NamedTuple
-        return (; at, free = 5gib, reusable = 4gib, live = 18gib, swapping, step, wanted, returned)
+                     swapping::Bool = false, returned::Union{Nothing, NamedTuple} = nothing,
+                     freed::Union{Nothing, NamedTuple} = nothing)::NamedTuple
+        return (; at, free = 5gib, reusable = 4gib, live = 18gib, swapping, step, wanted, returned, freed)
     end
     stream = IOBuffer()
     log = G.DecisionLog(stream, "governor.log")
@@ -571,16 +610,17 @@ end
     G.record!(log, reading(; at = 6second, step = 0, swapping = true); time = 6)
     G.record!(log, reading(; at = 7second, step = 0, swapping = true); time = 7)
     G.record!(log, reading(; at = 8second, step = 0, wanted = :collect); time = 8)
-    G.record!(log, reading(; at = 8second, step = 0, swapping = true, returned = 2gib); time = 8)
+    G.record!(log, reading(; at = 8second, step = 0, swapping = true, returned = (; bytes = 2gib, seconds = 0.125)); time = 8)
     G.record!(log, reading(; at = 9second, step = 1gib); time = 9)
-    G.record!(log, reading(; at = 10second, step = 1gib, wanted = :release); time = 10)
+    G.record!(log, reading(; at = 10second, step = 1gib, wanted = :release, freed = (; bytes = 3gib, seconds = 2.5)); time = 10)
     G.record!(log, reading(; at = 11second, step = 1gib); time = 11)
     G.record!(log, reading(; at = 11second + round(Int, G.HEARTBEAT * second), step = 1gib); time = 41)
     entries = readlines(seekstart(stream))
     kinds = [split(line, ' ')[2] for line in entries]
     @test kinds == ["first", "zero", "collect", "trim", "step", "release", "beat"]
     @test occursin("swap=yes", entries[2])
-    @test [endswith(line, " trim=2.0GiB") for line in entries] == (kinds .== "trim")
+    @test [endswith(line, " trim=2.0GiB trim_time=0.12s") for line in entries] == (kinds .== "trim")
+    @test [endswith(line, " release=3.0GiB release_time=2.5s") for line in entries] == (kinds .== "release")
 end
 
 @testset "the log trims to its last megabyte at a job's start" begin

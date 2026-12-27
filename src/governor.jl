@@ -387,14 +387,14 @@ function release_due(free::Integer, released::Union{Nothing, Integer}, now::Inte
 end
 
 """
-Check whether the box swaps while the process holds at least `TRIM_MIN` reusable bytes.
+Check whether the box is `short` of memory (it swaps, or a release is near) while the process holds at least `TRIM_MIN` reusable bytes.
 Enable these trims when the pressure limit is positive.
 Wait `gap` seconds after the last trim or release completed at `trimmed`.
 A trim cannot return the empty cells of Julia's pool pages, which `held` counts too. So trims that free little back off.
 """
-function trim_due(held::Integer, swapping::Bool, trimmed::Union{Nothing, Integer}, now::Integer, limits::Limits;
+function trim_due(held::Integer, short::Bool, trimmed::Union{Nothing, Integer}, now::Integer, limits::Limits;
                   gap::Real = RELEASE_GAP)::Bool
-    return swapping && !iszero(limits.pressure) && held >= TRIM_MIN &&
+    return short && !iszero(limits.pressure) && held >= TRIM_MIN &&
            (trimmed === nothing || (now - trimmed) / 1e9 > gap)
 end
 
@@ -418,10 +418,25 @@ end
 """Ignore a reading: the default `report` of a turn."""
 discard(::NamedTuple)::Nothing = nothing
 
+"""The bytes the kernel would still give this process: the host's `available` bytes less the guard's reserve, under each cgroup limit."""
+function kernel_headroom(mount::AbstractString, group::AbstractString, available::Integer, limits::Limits)::Int
+    # Without a v2 path, retain libuv's cgroup v1 bound.
+    process_available = Sys.islinux() && isempty(group) ? Int(Sys.free_memory()) : typemax(Int)
+    return free_bytes(mount, group, above_guard(available, Sys.total_physical_memory(), limits; process_available))
+end
+
+"""Run `action`, which returns a count of bytes; return the count with the seconds it took."""
+function timed_bytes(action::Action, clock::Clock)::@NamedTuple{bytes::Int, seconds::Float64} where {Action, Clock}
+    started = clock()
+    bytes = Int(action()::Integer)
+    return (; bytes, seconds = (clock() - started) / 1e9)
+end
+
 """
 Read the free memory, store its step and do what `decide` asks, passing each decision to `report`; return the next memory.
 `reusable` gives the bytes the process holds and will reuse, from its live heap (`ReusableReader`).
-While the box swaps, `trim` gives them back and returns their count before a collection reads the heap (`trim_due`). A release trims by itself.
+While the box swaps or headroom is under the pressure limit, `trim` first gives them back and returns their count (`trim_due`).
+`decide` reads the memory after the trim: `release`, whose full collection stops every thread, runs only when the trim gave too little.
 """
 function turn!(mount::AbstractString, group::AbstractString, set_increment::Setter, release::Release, memory::NamedTuple,
                limits::Limits; reusable::Reusable, trim::Trim = trim_host_memory,
@@ -431,33 +446,33 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     host = read_host()
     now = clock()
     (; swapping, swapped, read_at, swapped_at) = swap_reading(memory, host.swapped, started, now)
-    # Without a v2 path, retain libuv's cgroup v1 bound.
-    process_available = Sys.islinux() && isempty(group) ? Int(Sys.free_memory()) : typemax(Int)
-    available = above_guard(host.available, Sys.total_physical_memory(), limits; process_available)
-    headroom = free_bytes(mount, group, available)
+    headroom = kernel_headroom(mount, group, host.available, limits)
     live = ccall(:jl_gc_live_bytes, Int64, ())
     held = reusable(live)::Int
-    free = headroom + held
     previous_largest, trimmed = memory.largest, get(memory, :trimmed, memory.released)
     fruitless_trims = get(memory, :fruitless_trims, 0)
+    returned = freed = nothing
+    short = swapping || headroom < limits.pressure
+    if trim_due(held, short, trimmed, now, limits; gap = release_gap(fruitless_trims))
+        returned = timed_bytes(trim, clock)
+        fruitless_trims = count_fruitless(fruitless_trims, returned.bytes)
+        headroom = kernel_headroom(mount, group, read_host().available, limits)
+        held = reusable(live)::Int
+        now = trimmed = clock()
+    end
+    free = headroom + held
     (; step, wanted, memory) = decide(free, swapping, memory, now, limits; headroom)
     set_increment(step)
-    trimming = wanted !== :release && trim_due(held, swapping, trimmed, now, limits; gap = release_gap(fruitless_trims))
-    returned = nothing
-    if trimming
-        returned = Int(trim()::Integer)
-        fruitless_trims = count_fruitless(fruitless_trims, returned)
-        trimmed = clock()
-    end
     if wanted === :collect || (wanted === :release && previous_largest > step)
         collect_for_target()
     end
     if wanted === :release
-        fruitless = count_fruitless(memory.fruitless, release()::Integer)
+        freed = timed_bytes(release, clock)
+        fruitless = count_fruitless(memory.fruitless, freed.bytes)
         trimmed = clock()
         memory = (; memory..., released = trimmed, fruitless)
     end
-    report((; at = now, free, reusable = held, live = Int(live), swapping, step, wanted, returned))
+    report((; at = now, free, reusable = held, live = Int(live), swapping, step, wanted, returned, freed))
     return (; memory..., swapped, read_at, swapped_at, trimmed, fruitless_trims)
 end
 
@@ -508,11 +523,16 @@ gib_text(bytes::Integer)::String = string(round(bytes / GIB; digits = 2), "GiB")
 """The wall-clock `time` (Unix seconds) as `HH:MM:SS`."""
 clock_text(time::Real)::String = Libc.strftime("%H:%M:%S", time)
 
+"""What the action `name` gave back and how long it took, or `""` when it did not run."""
+action_text(name::AbstractString, result::NamedTuple)::String =
+    string(" ", name, "=", gib_text(result.bytes), " ", name, "_time=", round(result.seconds; digits = 2), "s")
+action_text(::AbstractString, ::Nothing)::String = ""
+
 """The log line of `reading`, tagged `why`, at the wall-clock `time` (Unix seconds)."""
 function decision_line(time::Real, why::Symbol, reading::NamedTuple)::String
     return string(clock_text(time), " ", why, " step=", gib_text(reading.step), " free=", gib_text(reading.free),
                   " reusable=", gib_text(reading.reusable), " live=", gib_text(reading.live), " swap=", reading.swapping ? "yes" : "no",
-                  " act=", reading.wanted, reading.returned === nothing ? "" : string(" trim=", gib_text(reading.returned)))
+                  " act=", reading.wanted, action_text("trim", reading.returned), action_text("release", reading.freed))
 end
 
 """Write the line for `reading` when it changes the class of the step, calls for a collection, release or trim, or `HEARTBEAT` passed."""
