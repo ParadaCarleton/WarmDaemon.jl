@@ -982,14 +982,31 @@ def test_an_image_rejects_invalid_environment_tables(state: Path, tmp_path: Path
     assert found.path is None and "the tree's environment cannot be read" in found.problem
 
 
-def test_an_install_during_a_start_leaves_the_start_its_image(state: Path, tmp_path: Path) -> None:
+def test_an_install_during_a_start_leaves_the_start_its_image(
+    state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     tree, home = make_repo(tmp_path / "tree"), warmd.Home(state / "toy")
-    first = install(state, stamp_for(tree)).rename(state / "toy" / "first")
-    home.image.symlink_to(first)
+    stamp = stamp_for(tree)
+    first = install(state, stamp).rename(state / "toy" / "first").resolve()
+    second = install(state, stamp_for(tree, "1.14.0+new")).rename(state / "toy" / "second").resolve()
+    (second / "sysimage.so").write_text("new image")
+    home.image.symlink_to(first.name)
+    pending = home.root / "image.next"
+    pending.symlink_to(second.name)
+    read_bytes = Path.read_bytes
+
+    def read_and_publish(path: Path) -> bytes:
+        """Publish the next image after the launcher reads the first stamp."""
+        text = read_bytes(path)
+        if path in (first / "stamp.toml", home.image / "stamp.toml"):
+            pending.replace(home.image)
+        return text
+
+    monkeypatch.setattr(Path, "read_bytes", read_and_publish)
     found = warmd.find_image(home, tree)
-    home.image.unlink()
-    home.image.symlink_to(tmp_path)
-    assert found.path == first / "sysimage.so"
+    assert home.image.resolve() == second
+    assert found == warmd.Image(hashlib.sha1(stamp.encode()).hexdigest(), first / "sysimage.so", BUILD, "")
+    assert found.path.read_text() == "image"
 
 
 @pytest.mark.parametrize("stamp", ['julia = 1\nmanifest = "m"\n[sources]\n', 'manifest = "m"\n[sources]\n', 'julia = "x"\nmanifest = "m"\n[sources]\na = 1\n', 'julia = "x"\n[files]\n', "not toml =", "\xff"])
