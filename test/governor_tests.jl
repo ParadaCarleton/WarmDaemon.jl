@@ -537,9 +537,9 @@ end
         write(joinpath(group, "memory.max"), string(10gib, "\n"))
         write(joinpath(group, "memory.stat"), "inactive_file 0\n")
         """Leave the cgroup `room` bytes."""
-        leave_room(room::Integer) = write(joinpath(group, "memory.current"), string(10gib - room, "\n"))
+        leave_room(room::Integer)::Integer = write(joinpath(group, "memory.current"), string(10gib - room, "\n"))
         actions, readings, tick = Symbol[], NamedTuple[], Ref(0)
-        clock()::Int = (tick[] += second ÷ 100)
+        clock()::Integer = (tick[] += second ÷ 100)
         """Run one turn with half a GiB of room and `held` reusable bytes, where a trim gives back `trimmable` bytes."""
         function run_turn(memory::NamedTuple, held::Integer, trimmable::Integer; swap_out::Integer = 0)::NamedTuple
             empty!(actions)
@@ -622,6 +622,13 @@ end
     finally
         G.LIMITS[] = previous
     end
+end
+
+@testset "timing an action keeps the precision of its clock" begin
+    tick = Ref(big(0))
+    measured = G.timed_bytes(Returns(gib), () -> (tick[] += second))
+    @test measured.bytes == gib
+    @test measured.seconds isa BigFloat && measured.seconds == 1
 end
 
 @testset "the decision log writes a line per change, collection, release and heartbeat" begin

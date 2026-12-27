@@ -419,17 +419,17 @@ end
 discard(::NamedTuple)::Nothing = nothing
 
 """The bytes the kernel would still give this process: the host's `available` bytes less the guard's reserve, under each cgroup limit."""
-function kernel_headroom(mount::AbstractString, group::AbstractString, available::Integer, limits::Limits)::Int
+function kernel_headroom(mount::AbstractString, group::AbstractString, available::Integer, limits::Limits)::Integer
     # Without a v2 path, retain libuv's cgroup v1 bound.
     process_available = Sys.islinux() && isempty(group) ? Int(Sys.free_memory()) : typemax(Int)
     return free_bytes(mount, group, above_guard(available, Sys.total_physical_memory(), limits; process_available))
 end
 
 """Run `action`, which returns a count of bytes; return the count with the seconds it took."""
-function timed_bytes(action::Action, clock::Clock)::@NamedTuple{bytes::Int, seconds::Float64} where {Action, Clock}
+function timed_bytes(action::Action, clock::Clock)::NamedTuple where {Action, Clock}
     started = clock()
-    bytes = Int(action()::Integer)
-    return (; bytes, seconds = (clock() - started) / 1e9)
+    bytes = action()::Integer
+    return (; bytes, seconds = (clock() - started) / 1_000_000_000)
 end
 
 """
