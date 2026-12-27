@@ -204,9 +204,10 @@ A few large arrays can therefore decide a function's bytes. Read the standard er
 The daemon adjusts Julia's heap target increment based on available memory on Linux and macOS.
 It does this while a `warmd run` or `warmd test` job runs.
 This lets the heap grow further between collections when memory is available.
-While the job compiles, Julia sizes the step itself.
-A large step then spreads the compiler's objects over many pages, and the process keeps those pages.
-The governor collects once when such a compile starts, and sets its own step again two seconds after the compile ends.
+Two consecutive readings with compiling tasks let Julia size the step itself.
+A large step can spread the compiler's objects over pages that the process keeps.
+The governor collects when it enters this mode with an earlier nonzero increment still possible.
+The mode ends two seconds after the last reading with compiling tasks.
 This rule applies on Julia builds with `Base.compiling_task_count`.
 During a detected swap burst, the governor counts only the free memory that the kernel reports.
 With default limits, 10 GiB of kernel headroom still permits the maximum increment.
@@ -239,7 +240,8 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 8 * 2^30)
 During a governed job, read `governor.log` in the daemon's state directory, for example `~/.local/state/warmd/NAME/governor.log`.
 The governor logs changes between zero and positive increments, collections, releases, and trims.
 It also logs a reading after 30 seconds without a log entry.
-Each reading includes the increment, free memory, the reusable part of it, live heap, swap state, whether the job compiles, and action.
+Each reading includes the increment, free memory, reusable memory, live heap, swap state, and action.
+`compile_override=yes` means the governor leaves the increment to Julia because of current or recent compilation.
 It also gives the bytes and seconds of a trim and of a release.
 The collector's counters run from the start of the daemon.
 They count collections, nanoseconds by phase, and bytes allocated by Julia.

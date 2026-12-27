@@ -747,19 +747,19 @@ read_collector_text(text::AbstractString)::NamedTuple =
 @testset "the decision log writes a line per change, collection, release and heartbeat" begin
     """Make a governor reading for the log."""
     function reading(; at::Integer = 0, step::Integer = 2gib, wanted::Symbol = :none,
-                     swapping::Bool = false, returned::Union{Nothing, NamedTuple} = nothing,
+                     swapping::Bool = false, compiling::Bool = false, returned::Union{Nothing, NamedTuple} = nothing,
                      freed::Union{Nothing, NamedTuple} = nothing)::NamedTuple
-        return (; at, free = 5gib, reusable = 4gib, live = 18gib, swapping, compiling = false, step, wanted, returned, freed)
+        return (; at, free = 5gib, reusable = 4gib, live = 18gib, swapping, compiling, step, wanted, returned, freed)
     end
     stream = IOBuffer()
     log = G.DecisionLog(stream, "governor.log")
     G.record!(log, reading(); time = 0)
     G.record!(log, reading(; at = 5second, step = 3gib); time = 5)  # same class, inside the heartbeat
     initial_line = only(readlines(seekstart(copy(stream))))
-    @test occursin(" first step=2.0GiB free=5.0GiB reusable=4.0GiB live=18.0GiB swap=no compiling=no act=none", initial_line)
+    @test occursin(" first step=2.0GiB free=5.0GiB reusable=4.0GiB live=18.0GiB swap=no compile_override=no act=none", initial_line)
     G.record!(log, reading(; at = 6second, step = 0, swapping = true); time = 6)
     G.record!(log, reading(; at = 7second, step = 0, swapping = true); time = 7)
-    G.record!(log, reading(; at = 8second, step = 0, wanted = :collect); time = 8)
+    G.record!(log, reading(; at = 8second, step = 0, compiling = true, wanted = :collect); time = 8)
     G.record!(log, reading(; at = 8second, step = 0, swapping = true, returned = (; bytes = 2gib, seconds = 0.125)); time = 8)
     G.record!(log, reading(; at = 9second, step = 1gib); time = 9)
     G.record!(log, reading(; at = 10second, step = 1gib, wanted = :release, freed = (; bytes = 3gib, seconds = 2.5)); time = 10)
@@ -769,6 +769,7 @@ read_collector_text(text::AbstractString)::NamedTuple =
     kinds = [split(line, ' ')[2] for line in entries]
     @test kinds == ["first", "zero", "collect", "trim", "step", "release", "beat"]
     @test occursin("swap=yes", entries[2])
+    @test occursin("compile_override=yes act=collect", entries[3])
     @test [endswith(line, " trim=2.0GiB trim_time=0.12s") for line in entries] == (kinds .== "trim")
     fields = (:collections, :paused_ns, :allocated_bytes, :stop_ns, :mark_ns, :sweep_ns, :page_walk_ns)
     @test all(line -> issubset(fields, keys(read_collector_text(line))), entries)

@@ -5,7 +5,8 @@ Releases use the headroom the kernel reports.
 A nonzero increment sets the next collection target relative to the heap left after a collection.
 During detected swap bursts, the step counts only the headroom the kernel reports.
 An automatic collection restores Julia's adaptive sizing after the increment changes to zero.
-While Julia compiles, the step is zero: a large step spreads the compiler's objects over pages that the process then keeps.
+Sustained compilation leaves the step to Julia.
+A large step can spread compiler objects over pages that the process keeps.
 The governor runs while a job runs: between jobs another program holds the box's CPUs.
 Each job appends its decisions to `governor.log` beside the daemon's status file.
 """
@@ -604,7 +605,8 @@ collector_text(counts::NamedTuple = collector_counts())::String = join(" $name=$
 """The log line of `reading`, tagged `why`, at the wall-clock `time` (Unix seconds), with the collector's `counts`."""
 function decision_line(time::Real, why::Symbol, reading::NamedTuple, counts::NamedTuple)::String
     return string(clock_text(time), " ", why, " step=", gib_text(reading.step), " free=", gib_text(reading.free),
-                  " reusable=", gib_text(reading.reusable), " live=", gib_text(reading.live), " swap=", reading.swapping ? "yes" : "no", " compiling=", reading.compiling ? "yes" : "no",
+                  " reusable=", gib_text(reading.reusable), " live=", gib_text(reading.live), " swap=", reading.swapping ? "yes" : "no",
+                  " compile_override=", reading.compiling ? "yes" : "no",
                   " act=", reading.wanted, collector_text(counts), action_text("trim", reading.returned), action_text("release", reading.freed))
 end
 
