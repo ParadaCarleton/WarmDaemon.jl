@@ -43,7 +43,7 @@ import time
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, IO, Iterable, Iterator, NoReturn
+from typing import Any, IO, Iterator, NoReturn
 
 CODE = Path(__file__).resolve().parent.parent
 STATE = Path(os.environ.get("WARMD_STATE", Path.home() / ".local" / "state" / "warmd"))
@@ -714,23 +714,6 @@ def image_manifest_entries(manifest: Path) -> dict[str, list[dict[str, Any]]]:
     return listed
 
 
-def image_extension_triggers(entries: Iterable[dict[str, Any]]) -> set[str]:
-    """Collect extension trigger names from project or manifest entries."""
-    triggers: set[str] = set()
-    for entry in entries:
-        extensions = entry.get("extensions", {})
-        if not isinstance(extensions, dict):
-            raise ValueError("invalid extension table")
-        for names in extensions.values():
-            if isinstance(names, str):
-                triggers.add(names)
-            elif isinstance(names, list) and all(isinstance(name, str) for name in names):
-                triggers.update(names)
-            else:
-                raise ValueError("invalid extension trigger list")
-    return triggers
-
-
 def image_manifest_paths(stamped: Path, julia: str, projects: dict[Path, dict[str, Any]]) -> list[Path]:
     """Find the stamped manifest and the manifests selected by the tree's projects for this Julia version."""
     series = re.match(r"([0-9]+\.[0-9]+)\.", julia)
@@ -754,10 +737,14 @@ def image_manifest_paths(stamped: Path, julia: str, projects: dict[Path, dict[st
 
 
 def image_mismatch(tree: Path, manifest: str, julia: str, sources: dict[str, str]) -> str:
-    """Return why the image cannot serve the tree, or an empty string if the checks pass."""
+    """Return why the image cannot serve the tree, or an empty string if the checks pass.
+
+    A package that only the image holds does no harm: `using` it in the tree still fails, and the extensions that it
+    triggers in the tree's packages load.
+    """
     try:
         preferences: set[str] = set()
-        projects = {}
+        projects: dict[Path, dict[str, Any]] = {}
         for project in image_project_paths(tree, read_config(tree)):
             definition = tomllib.loads(project.read_text())
             projects[project] = definition
@@ -772,18 +759,12 @@ def image_mismatch(tree: Path, manifest: str, julia: str, sources: dict[str, str
                     continue
                 break
         manifests = [image_manifest_entries(path) for path in image_manifest_paths(tree / manifest, julia, projects)]
-        extra = image_extension_triggers(projects.values()) & (sources.keys() - manifests[0].keys())
-        for listed in manifests:
-            packages = (entry for entries in listed.values() for entry in entries)
-            extra.update(image_extension_triggers(packages) & (sources.keys() - listed.keys()))
     except (OSError, ValueError, ConfigError) as problem:
         return f"the tree's environment cannot be read: {problem}"
     moved = sorted({name for listed in manifests for name, source in sources.items()
                     if any(entry.get("git-tree-sha1", entry.get("path", "")) != source for entry in listed.get(name, []))})
     if moved:
         return f"the image holds other versions of {', '.join(moved)}"
-    if extra:
-        return f"the tree lacks {', '.join(sorted(extra))}, and the image activates extensions with them"
     if chosen := sorted(preferences & sources.keys()):
         return f"the tree sets preferences of {', '.join(chosen)}, which an image ignores"
     return ""

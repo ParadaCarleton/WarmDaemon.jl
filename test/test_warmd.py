@@ -930,28 +930,14 @@ def test_the_side_lane_runs_on_the_main_lanes_image(state: Path, tmp_path: Path)
     assert warmd.find_image(side, tree) == warmd.Image(identity, folder / "sysimage.so", BUILD, "")
 
 
-@pytest.mark.parametrize("triggers", ['"Dep"', '["Other", "Dep"]'])
-def test_an_image_declines_a_tree_that_lacks_a_trigger_of_an_extension(state: Path, tmp_path: Path, triggers: str) -> None:
+def test_an_image_serves_a_tree_that_dropped_one_of_its_packages(state: Path, tmp_path: Path) -> None:
+    """Regression: a tree without a package of the image started on no image when an extension could use the package."""
     tree, home = make_repo(tmp_path / "tree"), warmd.Home(state / "toy")
     install(state, stamp_for(tree))
-    extended = IMAGE_MANIFEST + f'\n[[deps.Host]]\ngit-tree-sha1 = "ffff"\n\n    [deps.Host.extensions]\n    HostDepExt = {triggers}\n'
-    (tree / "Toy" / "Manifest.toml").write_text(extended)
+    host = '\n[[deps.Host]]\ngit-tree-sha1 = "ffff"\n\n    [deps.Host.extensions]\n    HostDepExt = "Dep"\n'
+    (tree / "Toy/Manifest.toml").write_text(IMAGE_MANIFEST.replace("[[deps.Dep]]", "[[deps.Added]]") + host)
+    assert warmd.find_image(home, tree).problem == ""
     assert warmd.find_image(home, tree).path is not None
-    (tree / "Toy" / "Manifest.toml").write_text(extended.replace("[[deps.Dep]]", "[[deps.Renamed]]"))
-    (tree / "Toy/test/Manifest.toml").write_text(IMAGE_MANIFEST)
-    assert warmd.find_image(home, tree).problem == "the tree lacks Dep, and the image activates extensions with them"
-
-
-def test_an_image_declines_a_tree_that_lacks_a_project_extension_trigger(state: Path, tmp_path: Path) -> None:
-    tree, home = make_repo(tmp_path / "tree"), warmd.Home(state / "toy")
-    install(state, stamp_for(tree))
-    (tree / HASHED[0]).write_text(
-        'name = "Toy"\nuuid = "5564fd29-b046-4bb7-854c-203e6b312139"\n'
-        '[weakdeps]\nDep = "9c6b2d92-5acc-4fc4-be93-d1b43f0ee96b"\n[extensions]\nToyDepExt = "Dep"\n'
-    )
-    assert warmd.find_image(home, tree).path is not None
-    (tree / "Toy" / "Manifest.toml").write_text(IMAGE_MANIFEST.replace("[[deps.Dep]]", "[[deps.Renamed]]"))
-    assert warmd.find_image(home, tree).problem == "the tree lacks Dep, and the image activates extensions with them"
 
 
 @pytest.mark.parametrize(("package", "serves"), [("Dep", False), ("Outside", True)])
@@ -986,8 +972,6 @@ def test_an_image_declines_a_tree_without_a_readable_manifest(state: Path, tmp_p
 @pytest.mark.parametrize(("name", "contents"), [
     ("Toy/Manifest.toml", 'manifest_format = "2.0"\ndeps = 42\n'),
     ("Toy/Manifest.toml", 'manifest_format = "2.0"\n[deps]\nDep = 42\n'),
-    ("Toy/Manifest.toml", 'manifest_format = "2.0"\n[[deps.Dep]]\nextensions = 42\n'),
-    ("Toy/Manifest.toml", 'manifest_format = "2.0"\n[[deps.Dep]]\n[deps.Dep.extensions]\nDepExt = 42\n'),
     ("Toy/Project.toml", "preferences = 42\n"),
 ])
 def test_an_image_rejects_invalid_environment_tables(state: Path, tmp_path: Path, name: str, contents: str) -> None:

@@ -296,7 +296,7 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - The start compares image sources with the tree's manifests for that Julia version.
 - The tree can contain additional packages.
 - Child processes launched through `Base.julia_cmd()` use the same image.
-- The start refuses the image if a Project or Manifest extension can use an image package missing from the manifest.
+- An image package that the tree does not list changes nothing for the start. The tree still cannot load it by name.
 - The start refuses the image if a Project or local preferences file sets preferences of an image package.
 - Otherwise the start runs on Julia's default image and writes one line to stderr with the reason.
 - Install an image in a boxrun job. Rename `sysimage.so` into the image folder. Then rename `stamp.toml` into the same folder.
