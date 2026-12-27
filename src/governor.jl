@@ -15,7 +15,8 @@ using ..WarmDaemon: trim_heap
 const GIB = 2^30
 const INTERVAL = 0.25  # seconds between readings
 const RELEASE_GAP = 10  # seconds between releases, each a full collection
-const TRIM_GAP = 2  # seconds from a trim to the next one that may take a release's place: memory gone sooner needs a collection
+"""Minimum seconds between a trim or release and a trim before the next release."""
+const TRIM_GAP = 2
 const TRIM_MIN = GIB  # minimum estimated reusable bytes for a standalone trim
 const FRUITLESS_BYTES = GIB ÷ 4  # a release that frees less than this changes nothing the next one would not
 const MAX_BACKOFF = 4  # fruitless releases in a row that still double the gap: 10 s, 20 s, 40 s, 80 s, 160 s
@@ -409,10 +410,12 @@ collector_headroom(headroom::Integer, reusable::Integer, swapping::Bool)::Intege
     swapping ? headroom : headroom + reusable
 
 """
-Choose a step and action, then record the next reading's memory. `largest` is the largest step that may stand behind
-the collector's target. Collect when it no longer fits the free memory. `headroom` is the free memory the kernel sees. It
-decides releases, since a trim gives `reusable` memory back. The step counts `reusable` memory too, but not while the box
-swaps: part of the estimate may be in swap, and a small swap-out with much headroom left is no shortage.
+Choose a step and an action.
+Keep the largest increment that may still be in the collector's target.
+Collect if that increment exceeds the free memory.
+Use kernel headroom to decide releases.
+Count reusable memory toward the increment outside a swap burst.
+Return the decision and state for the next reading.
 """
 function decide(headroom::Integer, reusable::Integer, swapping::Bool, memory::NamedTuple, now::Integer, limits::Limits)::NamedTuple
     free = collector_headroom(headroom, reusable, swapping)
