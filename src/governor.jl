@@ -5,6 +5,8 @@ Releases use the headroom the kernel reports.
 A nonzero increment sets the next collection target relative to the heap left after a collection.
 During detected swap bursts, the step counts only the headroom the kernel reports.
 An automatic collection restores Julia's adaptive sizing after the increment changes to zero.
+Sustained compilation leaves the step to Julia.
+A large step can spread compiler objects over pages that the process keeps.
 The governor runs while a job runs: between jobs another program holds the box's CPUs.
 Each job appends its decisions to `governor.log` beside the daemon's status file.
 """
@@ -21,6 +23,7 @@ const TRIM_MIN = GIB  # minimum estimated reusable bytes for a standalone trim
 const FRUITLESS_BYTES = GIB ÷ 4  # a release that frees less than this changes nothing the next one would not
 const MAX_BACKOFF = 4  # fruitless releases in a row that still double the gap: 10 s, 20 s, 40 s, 80 s, 160 s
 const SWAP_HOLD = 10.0  # seconds a swap-out counts as swapping: the kernel swaps in bursts
+const COMPILE_HOLD = 2.0  # seconds a compile counts after the last reading that saw one
 const SWAP_RATE = 16 * 2^20  # bytes swapped out per second that count as swapping; an idle desktop trickles about 1 MiB
 
 """The byte limits of a governor."""
@@ -47,10 +50,10 @@ disabled(limits::Limits)::Bool = iszero(limits.largest) && iszero(limits.pressur
 
 """
 Limit the collector step to half the free memory above the reserve and to the largest step.
-Return zero when the result is below the smallest step.
+Return zero during the compilation override or when the result is below the smallest step.
 """
-function bounded_step(free::Integer, limits::Limits)::Integer
-    free <= limits.reserve && return 0
+function bounded_step(free::Integer, limits::Limits; compiling::Bool = false)::Integer
+    (compiling || free <= limits.reserve) && return 0
     step = min((free - limits.reserve) ÷ 2, limits.largest)
     return step < limits.smallest ? 0 : Int(step)
 end
@@ -409,22 +412,45 @@ end
 collector_headroom(headroom::Integer, reusable::Integer, swapping::Bool)::Integer =
     swapping ? headroom : headroom + reusable
 
+"""Count the tasks that compile now. Return 0 where Julia does not count them."""
+function compiling_tasks()::Int
+    @static if isdefined(Base, :compiling_task_count)
+        return Base.compiling_task_count()
+    else
+        return 0
+    end
+end
+
+"""
+Whether the job compiles, from the count of compiling `tasks` at `now`, and what the next reading needs.
+Two readings in a row start it, so a short compile in a warm job leaves the step alone.
+It ends `COMPILE_HOLD` seconds after the last reading that saw a compile.
+"""
+function compile_reading(memory::NamedTuple, tasks::Integer, now::Integer)::NamedTuple
+    seen, before = tasks > 0, get(memory, :compiling, false)
+    compiling = seen ? before || get(memory, :compile_seen, false) :
+                before && (now - memory.compiled_at) / 1e9 < COMPILE_HOLD
+    return (; compiling, compile_seen = seen, compiled_at = seen ? now : get(memory, :compiled_at, nothing))
+end
+
 """
 Choose a step and an action.
+While the job is `compiling`, the step is zero, which leaves the target to Julia.
 Keep the largest increment that may still be in the collector's target.
-Collect if that increment exceeds the free memory.
+Collect if that increment exceeds the free memory, or if the job starts to compile under it.
 Use kernel headroom to decide releases.
 Count reusable memory toward the increment outside a swap burst.
 Return the decision and state for the next reading.
 """
-function decide(headroom::Integer, reusable::Integer, swapping::Bool, memory::NamedTuple, now::Integer, limits::Limits)::NamedTuple
+function decide(headroom::Integer, reusable::Integer, swapping::Bool, memory::NamedTuple, now::Integer, limits::Limits;
+                compiling::Bool = false)::NamedTuple
     free = collector_headroom(headroom, reusable, swapping)
-    step = bounded_step(free, limits)
+    step = bounded_step(free, limits; compiling)
     largest = max(memory.largest, step)
     fruitless = headroom < limits.pressure ? memory.fruitless : 0
     release_due(headroom, memory, now, limits) &&
         return (; step, wanted = :release, memory = (; memory.released, largest = step, fruitless))
-    !iszero(largest) && largest > free && return (; step, wanted = :collect, memory = (; memory.released, largest = step, fruitless))
+    !iszero(largest) && (compiling || largest > free) && return (; step, wanted = :collect, memory = (; memory.released, largest = step, fruitless))
     return (; step, wanted = :none, memory = (; memory.released, largest, fruitless))
 end
 
@@ -458,11 +484,13 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
                limits::Limits; reusable::Reusable, trim::Trim = trim_host_memory,
                report::Report = discard, read_host::Host = host_memory,
                read_live::Live = () -> ccall(:jl_gc_live_bytes, Int64, ()),
-               clock::Clock = time_ns)::NamedTuple where {Setter, Release, Report, Reusable, Trim, Host, Live, Clock}
+               count_compiling::CountCompiling = compiling_tasks,
+               clock::Clock = time_ns)::NamedTuple where {Setter, Release, Report, Reusable, Trim, Host, Live, CountCompiling, Clock}
     started = clock()
     host = read_host()
     now = clock()
     swap = swap_reading(memory, host.swapped, started, now)
+    compile = compile_reading(memory, count_compiling()::Integer, now)
     headroom = kernel_headroom(mount, group, host.available, limits)
     live = read_live()::Integer
     held = reusable(live)::Int
@@ -472,7 +500,7 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     releasing = release_due(headroom, memory, now, limits)
     gap = releasing ? TRIM_GAP : release_gap(fruitless_trims)
     if trim_due(held, swap.swapping || releasing, trimmed, now, limits; gap)
-        trim_step = bounded_step(collector_headroom(headroom, held, swap.swapping), limits)
+        trim_step = bounded_step(collector_headroom(headroom, held, swap.swapping), limits; compile.compiling)
         set_increment(trim_step)
         # A collection during the trim can use this increment.
         memory = (; memory..., largest = max(memory.largest, trim_step))
@@ -483,12 +511,14 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
         now = clock()
         # Take the rate since the last turn: over a short trim alone, a few pages would count as a burst.
         swap = swap_reading((; memory..., swap.swapped_at), host.swapped, trimmed, now)
+        # Keep the turn's earlier override and its last observed compile. Debounce against the preceding turn.
+        compile = compile_reading((; memory..., compile.compiling, compile.compiled_at), count_compiling()::Integer, now)
         headroom = kernel_headroom(mount, group, host.available, limits)
         live = read_live()::Integer
         held = reusable(live)::Int
     end
     previous_largest = memory.largest
-    (; step, wanted, memory) = decide(headroom, held, swap.swapping, memory, now, limits)
+    (; step, wanted, memory) = decide(headroom, held, swap.swapping, memory, now, limits; compile.compiling)
     set_increment(step)
     if wanted === :collect || (wanted === :release && previous_largest > step)
         collect_for_target()
@@ -499,8 +529,8 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
         trimmed = clock()
         memory = (; memory..., released = trimmed, fruitless)
     end
-    report((; at = now, free = headroom + held, reusable = held, live = Int(live), swap.swapping, step, wanted, returned, freed))
-    return (; memory..., swap.swapped, swap.read_at, swap.swapped_at, trimmed, fruitless_trims)
+    report((; at = now, free = headroom + held, reusable = held, live = Int(live), swap.swapping, compile.compiling, step, wanted, returned, freed))
+    return (; memory..., compile..., swap.swapped, swap.read_at, swap.swapped_at, trimmed, fruitless_trims)
 end
 
 const HEARTBEAT = 30.0  # seconds between log lines while nothing changes
@@ -576,6 +606,7 @@ collector_text(counts::NamedTuple = collector_counts())::String = join(" $name=$
 function decision_line(time::Real, why::Symbol, reading::NamedTuple, counts::NamedTuple)::String
     return string(clock_text(time), " ", why, " step=", gib_text(reading.step), " free=", gib_text(reading.free),
                   " reusable=", gib_text(reading.reusable), " live=", gib_text(reading.live), " swap=", reading.swapping ? "yes" : "no",
+                  " compile_override=", reading.compiling ? "yes" : "no",
                   " act=", reading.wanted, collector_text(counts), action_text("trim", reading.returned), action_text("release", reading.freed))
 end
 

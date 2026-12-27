@@ -79,6 +79,45 @@ end
     @test G.decide(4gib - 1, 0, false, past_free.memory, second, defaults).wanted === :none
 end
 
+@testset "Julia sizes the collector's step while a job compiles" begin
+    """Take turns `seconds` apart with `counts` compiling tasks. Return each turn's step and action."""
+    function turns(counts::Integer...; seconds::Real = G.INTERVAL)::AbstractVector{<:NamedTuple}
+        readings, tick = NamedTuple[], Ref(UInt64(0))
+        mktempdir() do mount
+            foldl(counts; init = G.fresh_memory()) do memory, tasks
+                tick[] += round(UInt64, seconds * second)
+                return G.turn!(mount, "/job", Returns(nothing), Returns(gib), memory, G.Limits(; guard_share = 0);
+                               reusable = Returns(0), report = Base.Fix1(push!, readings), count_compiling = Returns(tasks),
+                               read_host = Returns((available = 20gib, swapped = 0)), read_live = Returns(gib), clock = () -> tick[])
+            end
+        end
+        return [(; reading.step, reading.wanted) for reading in readings]
+    end
+    governed = (; step = 4gib, wanted = :none)
+    dropped = (; step = 0, wanted = :collect)
+    own = (; step = 0, wanted = :none)
+    @test turns(0, 3, 0, 1, 0) == fill(governed, 5)  # one reading alone is a short compile
+    @test turns(0, 3, 1, 2) == [governed, governed, dropped, own]
+    @test turns(1, 1, 0, 1; seconds = G.COMPILE_HOLD / 2) == [governed, dropped, own, own]
+    @test turns(1, 1, 0, 0; seconds = G.COMPILE_HOLD / 2) == [governed, dropped, own, governed]
+end
+
+@testset "Julia's count of compiling tasks" begin
+    # Where Julia has the counter, a generated function reads it from inside its own compile.
+    if isdefined(Base, :compiling_task_count)
+        script = """
+        using WarmDaemon: Governor as G
+        const counts = Int[]
+        @generated inside(x) = (push!(counts, G.compiling_tasks()); :x)
+        G.compiling_tasks(); inside(1)
+        print(first(counts))
+        """
+        @test readchomp(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $script`) == "1"
+    else
+        @test G.compiling_tasks() == 0
+    end
+end
+
 @testset "setting the collector limit preserves the heap hint and allows an explicit full sweep" begin
     script = """
     using Test
@@ -289,7 +328,7 @@ end
         @test length(readings) == 2
         reading = first(readings)
         @test reading.step == 0 && reading.wanted === :release && reading.free < 0 && !reading.swapping
-        @test Set(keys(reading)) == Set((:at, :free, :reusable, :live, :swapping, :step, :wanted, :returned, :freed))
+        @test Set(keys(reading)) == Set((:at, :free, :reusable, :live, :swapping, :compiling, :step, :wanted, :returned, :freed))
         @test last(readings).wanted === :none
     end
 end
@@ -511,10 +550,12 @@ end
             return returned[]
         end
         """Run one turn of a swapping box whose cgroup has `room` bytes left."""
-        function run_turn(memory::NamedTuple, room::Integer)::NamedTuple
+        function run_turn(memory::NamedTuple, room::Integer;
+                          count_compiling::CountCompiling = Returns(0))::NamedTuple where {CountCompiling}
             write(joinpath(group, "memory.current"), string(10gib - room, "\n"))
             return G.turn!(mount, "/job", set_increment, Returns(gib), (; memory..., swapped_at = tick[]), G.Limits(; guard_share = 0);
-                           reusable = Returns(8gib), trim, report = Base.Fix1(push!, readings), read_host, clock)
+                           reusable = Returns(8gib), trim, report = Base.Fix1(push!, readings), read_host, clock,
+                           count_compiling)
         end
         # No earlier step stands, so nothing calls for a collection.
         first_turn = run_turn(G.fresh_memory(), 2gib)
@@ -544,6 +585,14 @@ end
         trim_increment[] = 2gib
         run_turn(G.fresh_memory(), 6gib)
         @test last(readings).step == 2gib && last(readings).returned.bytes == gib
+        trim_increment[] = 0
+        run_turn((; G.fresh_memory()..., compile_seen = true), 6gib; count_compiling = Returns(1))
+        @test last(readings).compiling && last(readings).step == 0 && last(readings).returned.bytes == gib
+        trim_increment[] = 2gib
+        run_turn((; G.fresh_memory()..., compile_seen = true), 6gib; count_compiling = Base.Fix1(popfirst!, [0, 1]))
+        @test last(readings).compiling && last(readings).step == 0 && last(readings).wanted === :collect
+        run_turn(G.fresh_memory(), 6gib; count_compiling = Returns(1))
+        @test !last(readings).compiling && last(readings).step == 2gib
     end
 end
 
@@ -698,19 +747,19 @@ read_collector_text(text::AbstractString)::NamedTuple =
 @testset "the decision log writes a line per change, collection, release and heartbeat" begin
     """Make a governor reading for the log."""
     function reading(; at::Integer = 0, step::Integer = 2gib, wanted::Symbol = :none,
-                     swapping::Bool = false, returned::Union{Nothing, NamedTuple} = nothing,
+                     swapping::Bool = false, compiling::Bool = false, returned::Union{Nothing, NamedTuple} = nothing,
                      freed::Union{Nothing, NamedTuple} = nothing)::NamedTuple
-        return (; at, free = 5gib, reusable = 4gib, live = 18gib, swapping, step, wanted, returned, freed)
+        return (; at, free = 5gib, reusable = 4gib, live = 18gib, swapping, compiling, step, wanted, returned, freed)
     end
     stream = IOBuffer()
     log = G.DecisionLog(stream, "governor.log")
     G.record!(log, reading(); time = 0)
     G.record!(log, reading(; at = 5second, step = 3gib); time = 5)  # same class, inside the heartbeat
     initial_line = only(readlines(seekstart(copy(stream))))
-    @test occursin(" first step=2.0GiB free=5.0GiB reusable=4.0GiB live=18.0GiB swap=no act=none", initial_line)
+    @test occursin(" first step=2.0GiB free=5.0GiB reusable=4.0GiB live=18.0GiB swap=no compile_override=no act=none", initial_line)
     G.record!(log, reading(; at = 6second, step = 0, swapping = true); time = 6)
     G.record!(log, reading(; at = 7second, step = 0, swapping = true); time = 7)
-    G.record!(log, reading(; at = 8second, step = 0, wanted = :collect); time = 8)
+    G.record!(log, reading(; at = 8second, step = 0, compiling = true, wanted = :collect); time = 8)
     G.record!(log, reading(; at = 8second, step = 0, swapping = true, returned = (; bytes = 2gib, seconds = 0.125)); time = 8)
     G.record!(log, reading(; at = 9second, step = 1gib); time = 9)
     G.record!(log, reading(; at = 10second, step = 1gib, wanted = :release, freed = (; bytes = 3gib, seconds = 2.5)); time = 10)
@@ -720,6 +769,7 @@ read_collector_text(text::AbstractString)::NamedTuple =
     kinds = [split(line, ' ')[2] for line in entries]
     @test kinds == ["first", "zero", "collect", "trim", "step", "release", "beat"]
     @test occursin("swap=yes", entries[2])
+    @test occursin("compile_override=yes act=collect", entries[3])
     @test [endswith(line, " trim=2.0GiB trim_time=0.12s") for line in entries] == (kinds .== "trim")
     fields = (:collections, :paused_ns, :allocated_bytes, :stop_ns, :mark_ns, :sweep_ns, :page_walk_ns)
     @test all(line -> issubset(fields, keys(read_collector_text(line))), entries)
