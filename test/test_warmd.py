@@ -1043,6 +1043,24 @@ def image_start(state: Path, tmp_path: Path, built_by: str, *, linked: bool = Fa
     return done, " ".join(arguments), image
 
 
+def test_a_daemon_holds_its_image_folder_while_it_serves(state: Path, tmp_path: Path) -> None:
+    folder = install(state, stamp_for(make_repo(state / "toy" / "tree")))
+    probe = f"""import fcntl, os
+try:
+    fcntl.flock(os.open({str(folder)!r}, os.O_RDONLY), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    print("free")
+except BlockingIOError:
+    print("held")
+"""
+    (tmp_path / "probe.py").write_text(probe)
+    look = f"{sys.executable} {tmp_path / 'probe.py'}"
+    body = (f'[[ $ARGV == *GIT_VERSION_INFO* ]] && {{ printf %s "{BUILD}"; exit 0; }}\n'
+            f'[[ $* == *serve* ]] && {{ {look} > {tmp_path / "during"}; touch "$WARMD_STATUS"; }}\nexit 0')
+    assert start(state, WARMD_THREADS="2", PATH=fake_julia(tmp_path, body)).returncode == 0
+    assert (tmp_path / "during").read_text() == "held\n"
+    assert subprocess.run(look.split(), capture_output=True, text=True, check=True).stdout == "free\n"
+
+
 @pytest.mark.parametrize("linked", [False, True])
 def test_the_daemon_starts_on_the_trees_image_when_its_julia_built_it(state: Path, tmp_path: Path, linked: bool) -> None:
     done, arguments, image = image_start(state, tmp_path, BUILD, linked=linked)

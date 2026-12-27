@@ -1124,6 +1124,10 @@ def daemon(name: str) -> int:
         print(f"warmd daemon {name}: starting without a system image: {problem}", file=sys.stderr, flush=True)
     # Julia's `Base.julia_cmd()` names the image, so precompile workers and children run on it too.
     sysimage = [] if problem else [f"--sysimage={image.path}"]
+    # An installer deletes no image folder that a daemon holds: child processes open the image by name for as long as the server runs.
+    image_folder = None if problem or image.path is None else os.open(image.path.parent, os.O_RDONLY)
+    if image_folder is not None:
+        fcntl.flock(image_folder, fcntl.LOCK_SH)
     # Julia marks on half of `-t` by default, which idles cores in allocation-heavy jobs; mark on all of them.
     try:
         budget = memory_budget()
@@ -1136,7 +1140,7 @@ def daemon(name: str) -> int:
     environment["WARMD_DAEMON_LOCK_FD"] = str(lock_fd)
     environment["WARMD_SYNC_LOCK_FD"] = str(sync.fileno())
     server = subprocess.Popen([*julia, *sysimage, "--startup-file=no", f"--project={project}", "-t", threads, f"--gcthreads={threads}", f"--heap-size-hint={heap}M", "-e", SERVE],
-                              env=environment, pass_fds=(lock_fd, sync.fileno()))
+                              env=environment, pass_fds=(lock_fd, sync.fileno(), *([] if image_folder is None else [image_folder])))
     sync.close()
     code = supervise(server, home, name)
     # An exit after the server wrote its status (a stop, a failed revision or load) leaves no fault.
