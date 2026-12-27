@@ -56,22 +56,27 @@ end
 
 """
 Undo a failed load of the package `id` that began at `world`: delete its methods, and Revise's records of its files.
-A method that the package evaluated into another module carries one of its files.
+With those records Revise would track each file twice after a later load, and delete each edited method twice.
+A method that the package evaluated into another module carries one of its files. Two extensions can share a name or include
+the same file, so a method in another extension's module stays.
 """
 function forget_failed_load!(id::Base.PkgId, world::UInt)::Nothing
-    from_package(mod::Module)::Bool = Base.PkgId(Base.moduleroot(mod)) == id
-    # Two extensions can share a name, and Julia includes a package's main file from outside the package.
-    files = @lock Revise.revise_lock Set{Symbol}(Symbol(file) for (mod, file) in Revise.included_files if from_package(mod))
-    push!(files, Symbol(Base.pkgorigins[id].path))
+    package(mod::Module)::Base.PkgId = Base.PkgId(Base.moduleroot(mod))
+    main_file = get(Base.pkgorigins, id, Base.PkgOrigin()).path  # Julia includes it from outside the package
+    own_record((mod, file)::Tuple{Module, String})::Bool = package(mod) == id || file == main_file
+    files = @lock Revise.revise_lock begin
+        records = filter(own_record, Revise.included_files)
+        filter!(!own_record, Revise.included_files)
+        Set{Symbol}(Symbol(file) for (_, file) in records)
+    end
     partial = Method[]
     Base.visit(Core.methodtable) do method
-        own = method.file in files || from_package(method.module)
+        owner = package(method.module)
+        own = owner == id || (method.file in files && !haskey(Base.EXT_PRIMED, owner))
         method.primary_world > world && own && push!(partial, method)
         return
     end
     foreach(delete_enabled_method, partial)
-    # Else Revise tracks each file twice after a later load, and deletes each edited method twice.
-    @lock Revise.revise_lock filter!(((_, file),) -> Symbol(file) ∉ files, Revise.included_files)
     return nothing
 end
 
