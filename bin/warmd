@@ -822,6 +822,7 @@ def julia_build(julia: list[str]) -> str:
 # run loads the tree. warmd's dependencies resolve in the tree's Manifest first, which may pin a source this depot lacks;
 # the sync lock keeps a client's sync off that Manifest until warmd has loaded.
 SERVE = """using Pkg
+include(joinpath(ENV["WARMD_CODE"], "src", "instantiate.jl"))
 let (daemon_lock, sync_lock) = (parse(Cint, pop!(ENV, name)) for name in ("WARMD_DAEMON_LOCK_FD", "WARMD_SYNC_LOCK_FD"))
     for lock in (daemon_lock, sync_lock)
         # F_SETFD = 2 and FD_CLOEXEC = 1 on Linux and macOS.
@@ -829,7 +830,8 @@ let (daemon_lock, sync_lock) = (parse(Cint, pop!(ENV, name)) for name in ("WARMD
         Base.systemerror("mark a lock close-on-exec", result != 0)
     end
     Pkg.activate(ENV["WARMD_CODE"]; io = devnull); Pkg.instantiate()
-    Pkg.activate(ENV["WARMD_PROJECT"]; io = devnull); Pkg.instantiate(; allow_autoprecomp = false, workspace = true)
+    instantiate_project!(ENV["WARMD_PROJECT"], stderr)
+    Pkg.activate(ENV["WARMD_PROJECT"]; io = devnull)
     @eval using WarmDaemon
     # warmd's own dependencies and the image's packages are loaded now, for this tree: the first run compares against it.
     @eval WarmDaemon.record_environment!(ENV["WARMD_TREE"])

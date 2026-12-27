@@ -16,6 +16,168 @@ function replace_file(path::String, text::String)::Nothing
     return nothing
 end
 
+@testset "overlapping loads from source leave compiled modules on" begin
+    compiled() = Base.JLOptions().use_compiled_modules
+    before = compiled()
+    started, ended = [Base.Event() for _ in 1:2], [Base.Event() for _ in 1:2]
+    # As Julia does while it evaluates a package, each load drops the lock.
+    loads = [Threads.@spawn @lock Base.require_lock W.from_source() do
+        unlock(Base.require_lock)
+        notify(started[number])
+        wait(ended[number])
+        lock(Base.require_lock)
+        compiled()
+    end for number in 1:2]
+    foreach(wait, started)
+    for number in 1:2
+        @test compiled() == 0
+        notify(ended[number])
+        @test fetch(loads[number]) == 0
+    end
+    @test compiled() == before
+end
+
+@testset "an extension declared by an edit is held before Revise can load it" begin
+    tree = mktempdir()
+    _, parent = load_gate_package(tree, "GateDeclaringParent")
+    _, trigger = load_gate_package(tree, "GateDeclaredTrigger")
+    parent_id, trigger_id = Base.PkgId(parent), Base.PkgId(trigger)
+    @test all(id -> haskey(W.Revise.pkgdatas, id), (parent_id, trigger_id))
+    open(joinpath(tree, "GateDeclaringParent", "Project.toml"), "a") do io
+        println(io, "[weakdeps]\nGateDeclaredTrigger = \"$(trigger_id.uuid)\"\n[extensions]\nGateDeclaredExt = \"GateDeclaredTrigger\"")
+    end
+    try
+        W.hold_extensions!(tree)
+        @test [extension.id.name for extension in W.HELD_EXTENSIONS] == ["GateDeclaredExt"]
+        @test !any(extension -> extension.id.name == "GateDeclaredExt", Iterators.flatten(values(Base.EXT_DORMITORY)))
+    finally
+        empty!(W.HELD_EXTENSIONS)
+        filter!(!=(tree), LOAD_PATH)
+    end
+end
+
+@testset "a package that a run loads counts as edited only after an edit" begin
+    tree = mktempdir()
+    source, package = load_gate_package(tree, "GateLoadedInRun")
+    W.record_load_stamps!(Base.PkgId(package))
+    @test !any(W.edited_since_read, W.source_stamps(tree))
+    replace_file(source, "module GateLoadedInRun\nanswer() = 2\nend\n")
+    @test any(W.edited_since_read, W.source_stamps(tree))
+    filter!(!=(tree), LOAD_PATH)
+end
+
+@testset "undoing a failed load spares each file that another package includes" begin
+    helpers = [joinpath(mktempdir(), "helper$number.jl") for number in 1:2]
+    failed, loading, loaded = (Base.PkgId(Base.UUID(rand(UInt128)), "GateSharedExt") for _ in 1:3)
+    files = Dict(id => joinpath(mktempdir(), "GateSharedExt.jl") for id in (failed, loading, loaded))
+    world = Base.get_world_counter()
+    extensions = Dict(map((failed, loading, loaded)) do id
+        identify(uuid::NTuple{2, UInt64}) = ccall(:jl_set_module_uuid, Cvoid, (Any, NTuple{2, UInt64}), Base.__toplevel__, uuid)
+        identify(convert(NTuple{2, UInt64}, id.uuid))  # as Julia's loader names a package's module
+        try
+            id => Core.eval(Base.__toplevel__, :(module GateSharedExt end))
+        finally
+            identify((UInt64(0), UInt64(0)))
+        end
+    end)
+    record(mod::Module, file::AbstractString) = @lock W.Revise.revise_lock push!(W.Revise.included_files, (mod, file))
+    # The failed load shares one helper with a package that still loads, and one with a package that Revise already tracks.
+    for (id, shared) in (failed => helpers, loading => helpers[1:1], loaded => helpers[2:2])
+        Base.pkgorigins[id] = Base.PkgOrigin(files[id], nothing, nothing)
+        for (number, helper) in enumerate(shared)
+            Base.include_string(extensions[id], "helper$number() = 1", helper)
+            id == loaded || record(extensions[id], helper)
+        end
+    end
+    record(Base.__toplevel__, files[loading])
+    record(Base.__toplevel__, files[failed])
+    @lock W.Revise.revise_lock W.Revise.pkgdatas[loaded] = W.Revise.PkgData(loaded, dirname(helpers[2]))
+    push!(W.Revise.pkgdatas[loaded].info.files, basename(helpers[2]))
+    # It also evaluates a method into another package from its main file.
+    Base.include_string(extensions[loading], "level(x) = 1", files[failed])
+    named(id::Base.PkgId, name::Symbol)::Bool = Base.invokelatest(() -> isdefined(extensions[id], name) && !isempty(methods(getfield(extensions[id], name))))
+    try
+        Base.invokelatest(W.forget_failed_load!, failed, world)
+        @test !named(failed, :helper1) && !named(failed, :helper2) && !named(loading, :level)
+        @test named(loading, :helper1) && named(loaded, :helper1)
+        recorded = @lock W.Revise.revise_lock copy(W.Revise.included_files)
+        @test (extensions[loading], helpers[1]) in recorded && files[loading] in last.(recorded)
+        @test files[failed] ∉ last.(recorded) && extensions[failed] ∉ first.(recorded)
+        delete!(Base.pkgorigins, loading)
+        @test isnothing(Base.invokelatest(W.forget_failed_load!, loading, world))  # Julia found no file for it
+    finally
+        @lock W.Revise.revise_lock begin
+            delete!(W.Revise.pkgdatas, loaded)
+            filter!(((_, file),) -> file ∉ (files[loading], helpers...), W.Revise.included_files)
+        end
+        for id in (failed, loading, loaded)
+            delete!(Base.pkgorigins, id)
+            Base.unreference_module(id)
+        end
+    end
+end
+
+@testset "a held extension does not hide a registered initializer failure" begin
+    tree = mktempdir()
+    _, parent = load_gate_package(tree, "GateInitParent")
+    _, extension = load_gate_package(tree, "GateInitExtension")
+    extension_id, parent_id = Base.PkgId(extension), Base.PkgId(parent)
+    failed = Base.ExtensionId(extension_id, parent_id, 1, 0)
+    @lock Base.require_lock try
+        Base.EXT_PRIMED[extension_id] = [parent_id]
+        push!(Base.EXT_DORMITORY_FAILED, failed)
+        W.hold_extensions!(tree)
+        @test failed in Base.EXT_DORMITORY_FAILED
+        @test failed ∉ W.HELD_EXTENSIONS
+    finally
+        delete!(Base.EXT_PRIMED, extension_id)
+        filter!(!=(failed), Base.EXT_DORMITORY_FAILED)
+        filter!(!=(failed), W.HELD_EXTENSIONS)
+        filter!(!=(tree), LOAD_PATH)
+    end
+end
+
+@testset "an extension of an outside package can depend on a revised tree package" begin
+    tree, outside = mktempdir(), mktempdir()
+    _, trigger = load_gate_package(tree, "GateTreeTrigger")
+    _, parent = load_gate_package(outside, "GateOutsideParent")
+    trigger_id, parent_id = Base.PkgId(trigger), Base.PkgId(parent)
+    unloaded = Base.PkgId(Base.UUID(rand(UInt128)), "GateUnloadedTrigger")
+    extension_id = Base.PkgId(Base.UUID(rand(UInt128)), "GateOutsideExtension")
+    pending = Base.ExtensionId(extension_id, parent_id, 3, 1)
+    @lock Base.require_lock begin
+        Base.EXT_PRIMED[extension_id] = [parent_id, trigger_id, unloaded]
+        Base.EXT_DORMITORY[unloaded] = [pending]
+        try
+            W.hold_extensions!(tree)
+            @test pending in W.HELD_EXTENSIONS
+            @test isempty(Base.EXT_DORMITORY[unloaded])
+        finally
+            delete!(Base.EXT_PRIMED, pending.id)
+            delete!(Base.EXT_DORMITORY, unloaded)
+            filter!(!=(pending), W.HELD_EXTENSIONS)
+            filter!(path -> path != tree && path != outside, LOAD_PATH)
+        end
+    end
+end
+
+@testset "a removed package folder does not break extension discovery" begin
+    tree = mktempdir()
+    _, package = load_gate_package(tree, "GateRemovedExtensionParent")
+    id = Base.PkgId(package)
+    folder = joinpath(tree, "GateRemovedExtensionParent")
+    @test W.in_tree(id, tree)
+    @lock W.Revise.revise_lock begin
+        mv(folder, folder * ".moved")
+        try
+            @test !W.in_tree(id, tree)
+        finally
+            mv(folder * ".moved", folder)
+            filter!(!=(tree), LOAD_PATH)
+        end
+    end
+end
+
 @testset "a file stamp changes when a sync replaces the file" begin
     path = joinpath(mktempdir(), "file.jl")
     write(path, "answer() = 1\n")
@@ -563,4 +725,160 @@ end
     @test startswith(W.device_problem(Function[() -> 1]), "A device probe threw:\nTypeError")
     # Without CUDACore loaded, the core registers no probe.
     @test isempty(W.DEVICE_PROBES)
+end
+
+@testset "a process with its own system image installs without it" begin
+    # Regression: an image loads each package that it holds, and an artifact selector fails when its own package is loaded.
+    # Julia resolves a symbolic link to its image, so a hard link beside the depot stands in for another image.
+    mktempdir(first(DEPOT_PATH)) do directory
+        image = joinpath(directory, "image." * Base.Libc.Libdl.dlext)
+        stock = realpath(unsafe_string(Base.JLOptions().image_file))
+        # Some Julia builds keep the image's heap in a second file.
+        for ending in filter(ending -> isfile(stock * ending), ["", ".ji"])
+            try
+                hardlink(stock * ending, image * ending)
+            catch problem
+                problem isa Base.IOError || rethrow()
+                cp(stock * ending, image * ending)  # another filesystem
+            end
+        end
+        package = joinpath(directory, "Selecting")
+        mkpath(joinpath(package, "src"))
+        mkpath(joinpath(package, ".pkg"))
+        write(joinpath(package, "Project.toml"), "name = \"Selecting\"\nuuid = \"0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a11\"\nversion = \"0.1.0\"\n")
+        compiled = joinpath(directory, "compiled")
+        write(joinpath(package, "src", "Selecting.jl"), "module Selecting\nwrite($(repr(compiled)), \"compiled\")\nend\n")
+        write(joinpath(package, "Artifacts.toml"), "")
+        seen = joinpath(directory, "seen")
+        context = joinpath(directory, "context")
+        write(joinpath(package, ".pkg", "select_artifacts.jl"), """
+        open($(repr(seen)); append = true) do io
+            println(io, unsafe_string(Base.JLOptions().image_file))
+        end
+        open($(repr(context)), "w") do io
+            println(io, first(DEPOT_PATH))
+            println(io, ENV["JULIA_PKG_OFFLINE"])
+            println(io, ENV["JULIA_NUM_THREADS"])
+        end
+        """)
+        project = joinpath(directory, "Project.toml")
+        # Only a member of the workspace needs the package: Julia 1.14 installs just the active project by default.
+        write(project, "[workspace]\nprojects = [\"member\"]\n")
+        write(joinpath(mkpath(joinpath(directory, "member")), "Project.toml"),
+              "[deps]\nSelecting = \"0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a11\"\n\n[sources]\nSelecting = {path = \"../Selecting\"}\n")
+        """Run `code` on Julia with `flags` in the project; return its images' names, one for each selector run."""
+        function images(flags::Cmd, code::AbstractString)::Vector{String}
+            rm(seen; force = true)
+            load_path = join(["@", dirname(@__DIR__), "@stdlib"], Sys.iswindows() ? ';' : ':')
+            run(addenv(`$(joinpath(Sys.BINDIR, Base.julia_exename())) $flags --threads=2 --startup-file=no --project=$project -e $code`,
+                       "JULIA_LOAD_PATH" => load_path, "JULIA_PKG_PRECOMPILE_AUTO" => "0",
+                       "JULIA_PKG_OFFLINE" => "false", "JULIA_NUM_THREADS" => "8"))
+            return basename.(readlines(seen))
+        end
+        images(``, "using Pkg; Pkg.resolve(io = devnull)")
+        @test basename(image) in images(`--sysimage=$image`, "using Pkg; Pkg.instantiate(workspace = true, io = devnull)")
+        helper = repr(joinpath(dirname(@__DIR__), "src", "instantiate.jl"))
+        bootstrap = images(`--sysimage=$image`, "using Pkg; include($helper); instantiate_project!(Base.active_project(), devnull)")
+        @test !isempty(bootstrap) && basename(image) ∉ bootstrap
+        depot = mkpath(joinpath(directory, "depot"))
+        installed = images(`--sysimage=$image`, """
+            using Pkg, WarmDaemon
+            pushfirst!(DEPOT_PATH, $(repr(depot)))
+            Pkg.offline(true)
+            WarmDaemon.install_environment!(devnull)
+            """)
+        @test !isempty(installed) && basename(image) ∉ installed
+        @test readlines(context) == [depot, "true", "2"]
+        @test !isfile(compiled)
+    end
+end
+
+@testset "the exit kills the processes below a child too" begin
+    # Regression: the installer's artifact selector would have run on after the client left.
+    alive(pid::Integer)::Bool = ccall(:kill, Cint, (Cint, Cint), pid, 0) == 0
+    """Start a shell with a process below it; return both."""
+    function family()::Tuple{Base.Process, Int}
+        parent = run(`sh -c "sleep 300 & wait"`; wait = false)
+        @test timedwait(() -> !isempty(W.child_pids(getpid(parent))), 30) === :ok
+        return parent, parse(Int, only(W.child_pids(getpid(parent))))
+    end
+    ended(parent::Base.Process, below::Integer)::Bool = timedwait(() -> !alive(below) && process_exited(parent), 30) === :ok
+
+    parent, below = family()
+    @test alive(below) && below in W.descendant_pids()
+    @test !W.halted(below)
+    ccall(:kill, Cint, (Cint, Cint), below, Sys.isapple() ? 17 : 19)  # SIGSTOP
+    @test timedwait(() -> W.halted(below), 30) === :ok
+    W.kill_children()
+    @test ended(parent, below)
+    @test isempty(W.child_pids(below)) && W.halted(below)
+
+    # A scan that misses a process, as after a fork that a stop did not catch, and a later one that shows it.
+    parent, below = family()
+    scans = 0
+    W.kill_children(() -> (scans += 1; scans < 3 ? [getpid(parent)] : [getpid(parent), below]))
+    @test ended(parent, below)
+
+    # A listing that fails leaves no stopped process behind.
+    parent, below = family()
+    listings = Channel{Vector{Int}}(1)
+    put!(listings, [getpid(parent), below])
+    close(listings)
+    @test_throws InvalidStateException W.kill_children(() -> take!(listings))
+    @test ended(parent, below)
+end
+
+@testset "no installer outlives the exit" begin
+    mktempdir() do directory
+        # The artifact selector of the project's package runs in the installer's own processes, so it records each start.
+        project, mark = joinpath(directory, "Project.toml"), joinpath(directory, "started")
+        package = joinpath(directory, "Selecting")
+        mkpath(joinpath(package, "src"))
+        mkpath(joinpath(package, ".pkg"))
+        write(joinpath(package, "Project.toml"), "name = \"Selecting\"\nuuid = \"0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a11\"\nversion = \"0.1.0\"\n")
+        write(joinpath(package, "src", "Selecting.jl"), "module Selecting end\n")
+        write(joinpath(package, "Artifacts.toml"), "")
+        write(joinpath(package, ".pkg", "select_artifacts.jl"), "write($(repr(mark)), \"started\")\n")
+        write(project, "[deps]\nSelecting = \"0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a11\"\n\n[sources]\nSelecting = {path = \"Selecting\"}\n")
+        """Julia in `environment`. `Pkg.test` hides the standard library, which a daemon's load path has."""
+        julia(environment::AbstractString)::Cmd = addenv(`$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$environment`,
+                                                         "JULIA_LOAD_PATH" => join(("@", "@stdlib"), Sys.iswindows() ? ';' : ':'))
+        run(`$(julia(directory)) -e "using Pkg; Pkg.resolve(io = devnull)"`)
+        """Run `code` in a process that has loaded warmd; return its exit code and output."""
+        function finished(code::AbstractString)::@NamedTuple{exitcode::Int, output::String}
+            output = IOBuffer()
+            process = run(pipeline(ignorestatus(`$(julia(dirname(@__DIR__))) -e $("using WarmDaemon\n" * code)`); stdout = output, stderr = devnull))
+            return (; process.exitcode, output = String(take!(output)))
+        end
+        rm(mark; force = true)
+        install = "WarmDaemon.instantiate_project!($(repr(project)), devnull)"
+        @test finished(install).exitcode == 0
+        @test isfile(mark)  # an installer that starts leaves the mark
+        rm(mark)
+
+        # The last scan is over when another task asks for an install.
+        late = """
+            WarmDaemon.eval(:(kill_children() = (Threads.@spawn(instantiate_project!($(repr(project)), devnull)); sleep(4))))
+            Base.invokelatest(WarmDaemon.hard_exit, 7)
+            """
+        @test finished(late).exitcode == 7
+        @test !isfile(mark)
+
+        # A launch holds the lock when the exit begins. The exit waits for it, then ends what it launched.
+        launching = """
+            held = Channel{Nothing}(1)
+            Threads.@spawn @lock WarmDaemon.INSTALLER_LAUNCH begin
+                put!(held, nothing)
+                sleep(3)
+                println(getpid(run(`sleep 300`; wait = false)))
+                flush(stdout)
+            end
+            take!(held)
+            WarmDaemon.hard_exit(7)
+            """
+        ended = finished(launching)
+        @test ended.exitcode == 7
+        launched = parse(Int, ended.output)
+        @test timedwait(() -> ccall(:kill, Cint, (Cint, Cint), launched, 0) != 0, 30) === :ok
+    end
 end

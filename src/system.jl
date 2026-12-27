@@ -39,6 +39,7 @@ Leave at once, skipping `atexit` hooks and finalizers, which can hang a process 
 such as the precompile of a load whose client left, die first: they would run on outside any job.
 """
 function hard_exit(code::Integer)::Union{}
+    lock(INSTALLER_LAUNCH)  # a launch in progress ends first; its installer is a child by then
     try
         kill_children()
     catch problem
@@ -51,21 +52,66 @@ function hard_exit(code::Integer)::Union{}
     ccall(:_exit, Union{}, (Cint,), code)
 end
 
-"""The process ids of this process's children: Linux lists them per thread that started them, macOS through `pgrep -P`."""
-function child_pids()::Vector{String}
+"""
+The process ids of the children of process `parent`: Linux lists them per thread that started them, macOS through
+`pgrep -P`. A process that has ended has none.
+"""
+function child_pids(parent::Integer = getpid())::Vector{String}
     if !Sys.islinux()
         listing = IOBuffer()
-        done = run(pipeline(ignorestatus(`pgrep -P $(getpid())`); stdout = listing))
+        done = run(pipeline(ignorestatus(`pgrep -P $parent`); stdout = listing))
         done.exitcode in (0, 1) || error("pgrep exited $(done.exitcode), so the children are unknown")  # 1: none
         return split(String(take!(listing)))
     end
-    return [child for thread in readdir("/proc/self/task") for child in split(read("/proc/self/task/$thread/children", String))]
+    try
+        return [child for thread in readdir("/proc/$parent/task") for child in split(read("/proc/$parent/task/$thread/children", String))]
+    catch problem
+        (problem isa Union{SystemError, Base.IOError} && parent != getpid()) || rethrow()
+        return String[]
+    end
 end
 
-"""Kill each child process of this one."""
-function kill_children()::Nothing
-    for child in child_pids()
-        ccall(:kill, Cint, (Cint, Cint), parse(Cint, child), 9)  # 9 is SIGKILL
+"""The processes below process `parent`, each parent before its children."""
+function descendant_pids(parent::Integer = getpid())::Vector{Int}
+    children = parse.(Int, child_pids(parent))
+    return reduce(vcat, map(descendant_pids, children); init = children)
+end
+
+"""Whether no thread of process `pid` runs: each is stopped or has ended."""
+function halted(pid::Integer)::Bool
+    # The state is the letter after the name, which stands in parentheses and can hold any character.
+    state(stat::AbstractString)::Char = stat[nextind(stat, findlast(')', stat), 2)]
+    if !Sys.islinux()
+        return startswith(strip(read(ignorestatus(`ps -o state= -p $pid`), String)), r"[TZ]|$")
+    end
+    try
+        return all(thread -> state(read("/proc/$pid/task/$thread/stat", String)) in "TtZXx", readdir("/proc/$pid/task"))
+    catch problem
+        problem isa Union{SystemError, Base.IOError} || rethrow()
+        return !ispath("/proc/$pid")
+    end
+end
+
+"""
+Kill every process below this one; `descendants` lists them. Each stops first, so it starts no child of its own. A stop
+can arrive during a fork, so the scan repeats until all have halted and two scans in a row show nothing new.
+A failed listing still kills the processes found before it.
+"""
+function kill_children(descendants::Function = descendant_pids)::Nothing
+    signal(pid::Integer, number::Integer)::Cint = ccall(:kill, Cint, (Cint, Cint), pid, number)
+    stopped, quiet_scans = Set{Int}(), 0
+    try
+        for _ in 1:100
+            still = all(halted, stopped)  # before the listing: a halted process starts nothing after it
+            fresh = setdiff(descendants(), stopped)
+            quiet_scans = still && isempty(fresh) ? quiet_scans + 1 : 0
+            quiet_scans == 2 && break
+            foreach(pid -> signal(pid, Sys.isapple() ? 17 : 19), fresh)  # SIGSTOP
+            union!(stopped, fresh)
+            Libc.systemsleep(0.005)  # no other task of this process runs meanwhile
+        end
+    finally
+        foreach(pid -> signal(pid, 9), stopped)  # SIGKILL
     end
     return nothing
 end
