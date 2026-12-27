@@ -678,11 +678,14 @@ end
         write(joinpath(package, "Artifacts.toml"), "")
         write(joinpath(package, ".pkg", "select_artifacts.jl"), "write($(repr(mark)), \"started\")\n")
         write(project, "[deps]\nSelecting = \"0b8c4b9e-6f4e-4d6a-9a77-3f1d2c5e8a11\"\n\n[sources]\nSelecting = {path = \"Selecting\"}\n")
-        run(`$(Base.julia_cmd()) --startup-file=no --project=$directory -e "using Pkg; Pkg.resolve(io = devnull)"`)
+        """Julia in `environment`. `Pkg.test` hides the standard library, which a daemon's load path has."""
+        julia(environment::AbstractString)::Cmd = addenv(`$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$environment`,
+                                                         "JULIA_LOAD_PATH" => join(("@", "@stdlib"), Sys.iswindows() ? ';' : ':'))
+        run(`$(julia(directory)) -e "using Pkg; Pkg.resolve(io = devnull)"`)
         """Run `code` in a process that has loaded warmd; return its exit code and output."""
         function finished(code::AbstractString)::@NamedTuple{exitcode::Int, output::String}
             output = IOBuffer()
-            process = run(pipeline(ignorestatus(`$(Base.julia_cmd()) --startup-file=no --threads=2 --project=$(dirname(@__DIR__)) -e $("using WarmDaemon\n" * code)`); stdout = output, stderr = devnull))
+            process = run(pipeline(ignorestatus(`$(julia(dirname(@__DIR__))) -e $("using WarmDaemon\n" * code)`); stdout = output, stderr = devnull))
             return (; process.exitcode, output = String(take!(output)))
         end
         rm(mark; force = true)
