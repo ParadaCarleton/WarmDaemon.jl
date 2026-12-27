@@ -717,20 +717,15 @@ end
     @test kinds == ["first", "zero", "collect", "trim", "step", "release", "beat"]
     @test occursin("swap=yes", entries[2])
     @test [endswith(line, " trim=2.0GiB trim_time=0.12s") for line in entries] == (kinds .== "trim")
-    @test all(contains(r" act=\w+ collections=\d+ paused_ns=\d+ allocated_bytes=\d+( |$)"), entries)
+    @test all(contains(r" act=\w+ collections=\d+ paused_ns=\d+ allocated_bytes=\d+ stop_ns=\d+ mark_ns=\d+ sweep_ns=\d+ page_walk_ns=\d+( |$)"), entries)
     @test [endswith(line, " release=3.0GiB release_time=2.5s") for line in entries] == (kinds .== "release")
 end
 
-"""Read the collections, nanoseconds, and bytes at the end of a log line."""
-function read_collector_text(text::AbstractString)::NamedTuple
-    found = something(match(r" collections=(?<collections>\d+) paused_ns=(?<paused_ns>\d+) allocated_bytes=(?<allocated_bytes>\d+)$", text))
-    return (; collections = parse(Int, found["collections"]), paused_ns = parse(Int, found["paused_ns"]),
-              allocated_bytes = parse(Int, found["allocated_bytes"]))
-end
+"""Read the collector's counts in a log line."""
+read_collector_text(text::AbstractString)::NamedTuple =
+    (; (Symbol(found[1]) => parse(Int, found[2]) for found in eachmatch(r" (\w+)=(\d+)(?= |$)", text))...)
 
 @testset "two readings of the collector's counters show the collections and the bytes between them" begin
-    small_change = (; collections = 1, paused_ns = 100, allocated_bytes = 1024)
-    @test read_collector_text(G.collector_text(small_change)) == small_change
     before = G.collector_counts()
     bytes = 64 * 1024
     Base.donotdelete(zeros(UInt8, bytes))
@@ -740,6 +735,10 @@ end
     @test earlier == before && later == after
     @test later.collections > earlier.collections
     @test later.allocated_bytes - earlier.allocated_bytes >= bytes
+    spent = map(-, later, earlier)
+    @test spent.mark_ns > 0 && spent.page_walk_ns > 0
+    @test spent.mark_ns + spent.sweep_ns <= spent.paused_ns
+    @test spent.page_walk_ns <= spent.sweep_ns
 end
 
 @testset "the log trims to its last megabyte at a job's start" begin
