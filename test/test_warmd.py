@@ -457,6 +457,37 @@ def test_a_silent_daemon_holds_a_client_no_longer_than_its_wait(state: Path, tmp
 
 
 @pytest.mark.parametrize("restart", [False, True])
+def test_a_stop_respects_an_old_daemons_watchdog_budget(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                      restart: bool) -> None:
+    """An upgraded client may still stop a daemon from an older install."""
+    monkeypatch.chdir(make_repo(tmp_path))
+    monkeypatch.setattr(warmd, "STATE", state)
+    monkeypatch.setattr(warmd, "WAIT_SECONDS", 1200)
+    monkeypatch.setattr(warmd, "time", SimpleNamespace(monotonic=lambda: 0.0, time=lambda: 0.0, sleep=lambda seconds: None))
+    monkeypatch.setenv("WARMD_LANE", "main")
+    monkeypatch.setenv("OMP_NUM_THREADS", "2")
+    home = warmd.Home(state / "toy")
+    home.root.mkdir()
+    home.job.write_text('client_pid = 41\nlease = "old"\nkill_seconds = 660.0\n')
+    found = warmd.Status(hash="old", code_hash="", pid=41, threads=2, image="none")
+    monkeypatch.setattr(warmd, "read_status", lambda home: found)
+    waits: list[float] = []
+
+    def send_stop(home: warmd.Home, seconds: float) -> None:
+        """Record the budget and publish a replacement server."""
+        nonlocal found
+        waits.append(seconds)
+        found = warmd.Status(hash="new", code_hash="", pid=42, threads=2, image="none")
+
+    monkeypatch.setattr(warmd, "send_stop", send_stop)
+    if restart:
+        assert warmd.wait_for_daemon(home, "new").pid == 42
+    else:
+        assert warmd.stop() == 0
+    assert waits == [720]
+
+
+@pytest.mark.parametrize("restart", [False, True])
 def test_a_stop_timeout_exits_with_the_wait_code(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                 capsys: pytest.CaptureFixture[str], restart: bool) -> None:
     """Report a stop timeout as exit 73 from either client path."""
