@@ -454,6 +454,7 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     returned = freed = nothing
     short = swapping || headroom < limits.pressure
     if trim_due(held, short, trimmed, now, limits; gap = release_gap(fruitless_trims))
+        set_increment(bounded_step(headroom + held, swapping, limits))
         returned = timed_bytes(trim, clock)
         fruitless_trims = count_fruitless(fruitless_trims, returned.bytes)
         headroom = kernel_headroom(mount, group, read_host().available, limits)

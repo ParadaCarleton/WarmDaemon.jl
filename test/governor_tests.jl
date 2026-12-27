@@ -483,15 +483,24 @@ end
         group = mkpath(joinpath(mount, "job"))
         write(joinpath(group, "memory.max"), string(10gib, "\n"))
         write(joinpath(group, "memory.stat"), "inactive_file 0\n")
+        increment = Ref(4gib)
         trims, returned, readings = Ref(0), Ref(gib), NamedTuple[]
         tick = Ref(0)
         clock()::Int = (tick[] += second ÷ 100)
         read_host = Returns((; available = 10gib, swapped = 0))
+        """Record the increment that the collector can read."""
+        set_increment(step::Integer)::Nothing = (increment[] = step; nothing)
+        """Check the increment while a trim is in progress."""
+        function trim()::Integer
+            @test increment[] == 0
+            trims[] += 1
+            return returned[]
+        end
         """Run one turn of a swapping box whose cgroup has `room` bytes left."""
         function run_turn(memory::NamedTuple, room::Integer)::NamedTuple
             write(joinpath(group, "memory.current"), string(10gib - room, "\n"))
-            return G.turn!(mount, "/job", Returns(nothing), Returns(gib), (; memory..., swapped_at = tick[]), G.Limits(; guard_share = 0);
-                           reusable = Returns(8gib), trim = () -> (trims[] += 1; returned[]), report = Base.Fix1(push!, readings), read_host, clock)
+            return G.turn!(mount, "/job", set_increment, Returns(gib), (; memory..., swapped_at = tick[]), G.Limits(; guard_share = 0);
+                           reusable = Returns(8gib), trim, report = Base.Fix1(push!, readings), read_host, clock)
         end
         # No earlier step stands, so nothing calls for a collection.
         first_turn = run_turn(G.fresh_memory(), 2gib)
