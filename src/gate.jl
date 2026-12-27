@@ -129,7 +129,7 @@ function check_file!(problems::AbstractVector{String}, checked::AbstractSet{Stri
             end
         elseif Meta.isexpr(statement, :module)
             visit(statement.args[end], loaded_module(statement.args[end - 1], mod, root), line)
-        elseif Meta.isexpr(statement, :macrocall) && first(statement.args) == GlobalRef(Core, Symbol("@doc"))
+        elseif is_docstring(statement)
             source = statement.args[2]
             visit(last(statement.args), mod, source isa LineNumberNode ? source.line : line)
         else

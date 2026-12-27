@@ -54,6 +54,11 @@ function imported_names(statements::Vector{Any})::Set{Symbol}
     return Set(last(path.args) for statement in imports if Meta.isexpr(statement.args[1], :(:)) for path in statement.args[1].args[2:end])
 end
 
+"""Check whether `node` supplies text and a definition to `macro_name`. Julia parses a docstring as `Core.@doc`."""
+function is_docstring(node::Expr, macro_name::Union{GlobalRef, Symbol} = GlobalRef(Core, Symbol("@doc")))::Bool
+    return Meta.isexpr(node, :macrocall, 4) && first(node.args) == macro_name
+end
+
 """
 Whether `statement` must live at module level: a type, an `include`, or a method that extends a qualified or imported name.
 An included name defined inside `__body__` would be newer than the body's world age, so the body could not see it.
@@ -66,7 +71,7 @@ function hoistable(statement::Any, imported::Set{Symbol})::Bool
         name = signature_name(statement.args[1])
         return name isa Expr || name in imported
     end
-    return statement.head === :macrocall && statement.args[1] == GlobalRef(Core, Symbol("@doc")) && hoistable(last(statement.args), imported)
+    return is_docstring(statement) && hoistable(last(statement.args), imported)
 end
 
 """The name of a `module ... end` expression: next to last, as Julia 1.14 may put a syntax version first."""
@@ -149,9 +154,10 @@ adds its module's docs table, a global, when it runs, which moves the world age;
 """
 function without_docstrings(expression::Any)::Any
     (expression isa Expr && expression.head !== :quote) || return expression
-    # A docstring is `@doc` with a line, its text and its definition; a query has no text.
-    documented = expression.head === :macrocall && expression.args[1] in (GlobalRef(Core, Symbol("@doc")), Symbol("@doc")) && length(expression.args) == 4
-    return documented ? without_docstrings(expression.args[end]) : Expr(expression.head, map(without_docstrings, expression.args)...)
+    if is_docstring(expression) || is_docstring(expression, Symbol("@doc"))
+        return without_docstrings(last(expression.args))
+    end
+    return Expr(expression.head, map(without_docstrings, expression.args)...)
 end
 
 """The module of `item` with `__body__` defined, built again when its source, its setups or a file it includes changed."""
@@ -278,12 +284,15 @@ function may_shadow_environment_read(node::Any)::Bool
     return any(may_shadow_environment_read, node.args)
 end
 
-"""Find a serial-only symbol. Ignore the environment operand of a recognized read when allowed."""
+"""
+Find a serial-only symbol. Ignore the environment operand of a recognized read when allowed.
+A macro can rewrite a read, so allow none inside a macro call other than a docstring.
+"""
 function uses_alone_symbol(node::Any, allow_reads::Bool, saw_read::Ref{Bool})::Bool
     node isa Symbol && return node in ALONE_SYMBOLS
     node isa QuoteNode && return uses_alone_symbol(node.value, false, saw_read)
     node isa Expr && !isempty(node.args) || return false
-    allow_reads &= node.head ∉ (:macrocall, :quote, :inert)
+    allow_reads &= node.head ∉ (:macrocall, :quote, :inert) || is_docstring(node)
     first_child = firstindex(node.args)
     if allow_reads
         if Meta.isexpr(node, :ref, 2) && first(node.args) === :ENV && last(node.args) isa String
