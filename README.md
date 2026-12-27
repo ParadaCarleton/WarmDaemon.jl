@@ -235,8 +235,8 @@ Each reading includes the increment, free memory, the reusable part of it, live 
 It also gives the bytes and seconds of a trim and of a release.
 The collector's counters run from the start of the daemon.
 They count collections, nanoseconds in collection, and bytes allocated by Julia.
-Subtract two readings from the same daemon process to measure collections and allocations between them.
-For a job, subtract the start line from the end line.
+Subtract two lines of one job to measure collections and allocations between them.
+For the whole job, subtract the start line from the end line.
 The end line includes the collection that restores adaptive sizing.
 At the start of a job, the governor trims a log over 4 MiB to its last 1 MiB.
 

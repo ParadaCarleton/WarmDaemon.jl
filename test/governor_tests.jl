@@ -665,7 +665,7 @@ end
 end
 
 @testset "a failed governor fails a passing job and keeps a failing job's own result" begin
-    broken(::Timer, ::G.Limits) = error("the governor failed")
+    broken(::Timer, ::G.Limits, ::NamedTuple) = error("the governor failed")
     @test G.governed(() -> 0, broken) == 1
     @test G.governed(() -> 7, broken) == 7
     @test_throws ArgumentError G.governed(() -> throw(ArgumentError("the job failed")), broken)
@@ -673,7 +673,7 @@ end
 
 @testset "an opted-out job starts no governor" begin
     """Fail if the job starts the governor."""
-    unexpected_governor(::Timer, ::G.Limits)::Union{} = error("the governor started")
+    unexpected_governor(::Timer, ::G.Limits, ::NamedTuple)::Union{} = error("the governor started")
     previous = G.LIMITS[]
     G.LIMITS[] = G.Limits(; largest = 0, pressure = 0)
     try

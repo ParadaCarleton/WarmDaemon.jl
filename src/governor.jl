@@ -636,8 +636,11 @@ function govern(timer::Timer, mount::AbstractString, group::AbstractString, set_
     end
 end
 
-"""Govern this process's collector from the host's memory until `timer` closes. A Julia without the option throws."""
-function govern_host(timer::Timer, limits::Limits, baseline::Union{Nothing, NamedTuple} = nothing)::Nothing
+"""
+Govern this process's collector from the host's memory until `timer` closes. A Julia without the option throws.
+`start` has the time and the collector's counts from before the job.
+"""
+function govern_host(timer::Timer, limits::Limits, start::NamedTuple)::Nothing
     store_increment!(0)
     mount, group = "/sys/fs/cgroup", isfile("/proc/self/cgroup") ? cgroup_path(read("/proc/self/cgroup", String)) : ""
     path = LOG_PATH[]
@@ -653,7 +656,6 @@ function govern_host(timer::Timer, limits::Limits, baseline::Union{Nothing, Name
     stream === nothing && return govern(timer, mount, group, store_increment!, release_host_memory, limits)
     log = DecisionLog(stream, path)
     try
-        start = isnothing(baseline) ? (; time = time(), counts = collector_counts()) : baseline
         append_log!(log, string(Libc.strftime("%F %T", start.time), " job start reserve=", gib_text(limits.reserve),
                                " smallest=", gib_text(limits.smallest), " largest=", gib_text(limits.largest),
                                " pressure=", gib_text(limits.pressure), " guard_share=", limits.guard_share,
@@ -678,13 +680,8 @@ function governed(job::Job, governor::Governing = govern_host)::Int where {Job, 
     limits = LIMITS[]
     disabled(limits) && return job()::Int
     timer = Timer(INTERVAL; interval = INTERVAL)
-    task = if governor === govern_host
-        baseline = isnothing(LOG_PATH[]) ? nothing : (; time = time(), counts = collector_counts())
-        Threads.@spawn :interactive govern_host(timer, limits, baseline)
-    else
-        Threads.@spawn :interactive governor(timer, limits)
-    end
-    errormonitor(task)
+    start = (; time = time(), counts = collector_counts())
+    task = errormonitor(Threads.@spawn :interactive governor(timer, limits, start))
     code, failed = 0, false
     try
         code = job()::Int
