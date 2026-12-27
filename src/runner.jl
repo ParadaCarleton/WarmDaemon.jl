@@ -278,12 +278,18 @@ function may_shadow_environment_read(node::Any)::Bool
     return any(may_shadow_environment_read, node.args)
 end
 
-"""Find a serial-only symbol. Ignore the environment operand of a recognized read when allowed."""
+"""Whether `node` is a docstring with its definition, which Julia parses as a call of `Core.@doc`."""
+documents(node::Expr)::Bool = node.head === :macrocall && first(node.args) == GlobalRef(Core, Symbol("@doc"))
+
+"""
+Find a serial-only symbol. Ignore the environment operand of a recognized read when allowed.
+A macro can rewrite a read, so allow none inside a macro call other than a docstring.
+"""
 function uses_alone_symbol(node::Any, allow_reads::Bool, saw_read::Ref{Bool})::Bool
     node isa Symbol && return node in ALONE_SYMBOLS
     node isa QuoteNode && return uses_alone_symbol(node.value, false, saw_read)
     node isa Expr && !isempty(node.args) || return false
-    allow_reads &= node.head ∉ (:macrocall, :quote, :inert)
+    allow_reads &= documents(node) || node.head ∉ (:macrocall, :quote, :inert)
     first_child = firstindex(node.args)
     if allow_reads
         if Meta.isexpr(node, :ref, 2) && first(node.args) === :ENV && last(node.args) isa String
