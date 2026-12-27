@@ -1052,13 +1052,15 @@ try:
 except BlockingIOError:
     print("held")
 """
-    (tmp_path / "probe.py").write_text(probe)
-    look = f"{sys.executable} {tmp_path / 'probe.py'}"
+    probe_path = tmp_path / "lock probe.py"
+    probe_path.write_text(probe)
+    command = [sys.executable, str(probe_path)]
+    during = tmp_path / "lock state"
     body = (f'[[ $ARGV == *GIT_VERSION_INFO* ]] && {{ printf %s "{BUILD}"; exit 0; }}\n'
-            f'[[ $* == *serve* ]] && {{ {look} > {tmp_path / "during"}; touch "$WARMD_STATUS"; }}\nexit 0')
+            f'[[ $* == *serve* ]] && {{ {shlex.join(command)} > {shlex.quote(str(during))}; touch "$WARMD_STATUS"; }}\nexit 0')
     assert start(state, WARMD_THREADS="2", PATH=fake_julia(tmp_path, body)).returncode == 0
-    assert (tmp_path / "during").read_text() == "held\n"
-    assert subprocess.run(look.split(), capture_output=True, text=True, check=True).stdout == "free\n"
+    assert during.read_text() == "held\n"
+    assert subprocess.run(command, capture_output=True, text=True, check=True).stdout == "free\n"
 
 
 def test_a_daemon_pins_the_selected_image_before_the_julia_build_probe(
