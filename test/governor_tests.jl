@@ -11,8 +11,7 @@ const defaults = G.Limits()
     step(free::Integer)::Integer = G.bounded_step(free, defaults)
     @test step(-gib) == 0
     @test step(2gib) == 0
-    @test step(4gib - 2) == 0  # a step under 1 GiB
-    @test step(4gib) == gib
+    @test step(2gib + 1) == step(3gib) == step(4gib) == gib  # at least the smallest step
     @test step(7gib) == 5gib ÷ 2
     @test step(10gib) == 4gib
     @test step(100gib) == 4gib
@@ -31,6 +30,8 @@ end
     @test_throws ArgumentError G.Limits(; smallest = -1)
     @test_throws ArgumentError G.Limits(; largest = -1)
     @test_throws ArgumentError G.Limits(; pressure = -1)
+    @test_throws ArgumentError G.Limits(; smallest = 3gib)
+    @test G.bounded_step(20gib, G.Limits(; largest = gib ÷ 2)) == 0  # below the smallest step
     @test G.LIMITS[] == defaults
 end
 
@@ -64,18 +65,19 @@ end
     outcome(step::Integer, wanted::Symbol)::NamedTuple = (; step, wanted)
     start = G.fresh_memory()
     @test readings(start, sample(10gib, 0), sample(5gib, 1), sample(3gib, 2), sample(3gib, 3)) ==
-          (outcome(4gib, :none), outcome(3gib ÷ 2, :none), outcome(0, :collect), outcome(0, :none))
-    @test readings(start, sample(4gib, 0), sample(4gib - 1, 1)) == (outcome(gib, :none), outcome(0, :none))
+          (outcome(4gib, :none), outcome(3gib ÷ 2, :none), outcome(gib, :collect), outcome(gib, :none))
+    # The smallest step still fits the reserve, so nothing calls for a collection there.
+    @test readings(start, sample(4gib, 0), sample(2gib, 1)) == (outcome(gib, :none), outcome(0, :none))
     # Release once per gap, also under a limit set below the usage; collect after a recovery inside the gap.
     @test readings(start, sample(gib - 1, 20), sample(gib - 1, 21), sample(-gib, 22),
                    sample(10gib, 23), sample(3gib, 24), sample(-gib, 31)) ==
           (outcome(0, :release), outcome(0, :none), outcome(0, :none),
-           outcome(4gib, :none), outcome(0, :collect), outcome(0, :release))
+           outcome(4gib, :none), outcome(gib, :collect), outcome(0, :release))
     @test !G.release_due(gib, nothing, 0, defaults)
     past_step = (; released = nothing, largest = 4gib, fruitless = 0)
     @test G.decide(4gib, 0, false, past_step, 0, defaults) == (; step = gib, wanted = :none, memory = past_step)
     past_free = G.decide(4gib - 1, 0, false, past_step, 0, defaults)
-    @test (past_free.step, past_free.wanted, past_free.memory.largest) == (0, :collect, 0)
+    @test (past_free.step, past_free.wanted, past_free.memory.largest) == (gib, :collect, gib)
     @test G.decide(4gib - 1, 0, false, past_free.memory, second, defaults).wanted === :none
 end
 
@@ -109,7 +111,8 @@ end
     @test decided(10gib, true) == (; step = 4gib, wanted = :none)
     @test decided(5gib, true) == (; step = 3gib ÷ 2, wanted = :none)
     # The past step no longer fits the headroom.
-    @test decided(7gib ÷ 2, true) == (; step = 0, wanted = :collect)
+    @test decided(7gib ÷ 2, true) == (; step = gib, wanted = :collect)
+    @test decided(2gib, true) == (; step = 0, wanted = :collect)
     @test decided(gib ÷ 2, true) == (; step = 0, wanted = :release)
 end
 
@@ -226,9 +229,9 @@ end
     end
     total = 32gib
     guard = round(Int, defaults.guard_share * total)
-    free_at_step = G.above_guard(guard + 4gib, total, defaults)
-    @test G.bounded_step(free_at_step, defaults) == gib
-    @test G.bounded_step(free_at_step - 1, defaults) == 0
+    free_at_step = G.above_guard(guard + 2gib, total, defaults)
+    @test G.bounded_step(free_at_step + 1, defaults) == gib
+    @test G.bounded_step(free_at_step, defaults) == 0
     free_at_release = G.above_guard(guard + gib, total, defaults)
     @test !G.release_due(free_at_release, nothing, 0, defaults)
     @test G.release_due(free_at_release - 1, nothing, 0, defaults)
@@ -588,11 +591,11 @@ end
         @test last(readings).returned.bytes == 2gib && last(readings).returned.seconds > 0 && last(readings).freed === nothing
         """What a governor knows a quarter second after a turn on a box that did not swap."""
         quiet()::NamedTuple = (; G.fresh_memory()..., swapped = 0, read_at = tick[] - second ÷ 4, swapped_at = nothing)
-        # A swap burst during the trim takes the reusable memory out of the step, and too little headroom is left without it.
+        # A swap burst during the trim takes the reusable memory out of the step, and 2.5 GiB of headroom gives the smallest one.
         swapping = run_turn(quiet(), 8gib, 2gib; swap_out = gib)
-        @test last(readings).swapping && last(readings).step == 0 && swapping.swapped == gib
+        @test last(readings).swapping && last(readings).step == gib && swapping.swapped == gib
         # A collection during the trim may have set the target 3.25 GiB above the live heap.
-        @test last(readings).wanted === :collect && swapping.largest == 0
+        @test last(readings).wanted === :collect && swapping.largest == gib
         # The trim leaves 6.5 GiB of headroom, so the step stays up while the box still counts as swapping.
         run_turn(quiet(), 8gib, 6gib; swap_out = gib)
         @test last(readings).swapping && last(readings).step == 9gib ÷ 4 && last(readings).wanted === :none
@@ -601,7 +604,7 @@ end
         @test !last(readings).swapping && last(readings).step > 0 && last(readings).wanted === :none && still.swapped == 2^20
         # The first reading spans 0.27 s and the second 0.31 s. A burst that only the first one shows still counts.
         run_turn((; quiet()..., swapped = -round(Int, 0.29 * G.SWAP_RATE)), 8gib, 2gib)
-        @test last(readings).swapping && last(readings).step == 0
+        @test last(readings).swapping && last(readings).step == gib
         # The job fills the returned memory in a few seconds, again and again: trims alone keep up.
         memory = trimmed
         for _ in 1:3

@@ -25,7 +25,7 @@ const SWAP_RATE = 16 * 2^20  # bytes swapped out per second that count as swappi
 
 """The byte limits of a governor."""
 @kwdef struct Limits{Share <: Real}
-    reserve::Int = 2GIB  # free memory left alone
+    reserve::Int = 2GIB  # with no more free memory than this, Julia's own default sets the collector's target
     smallest::Int = GIB  # a smaller step collects more often than Julia's default
     largest::Int = 4GIB
     pressure::Int = GIB  # with less free memory, release memory
@@ -34,6 +34,7 @@ const SWAP_RATE = 16 * 2^20  # bytes swapped out per second that count as swappi
     function Limits(reserve::Integer, smallest::Integer, largest::Integer, pressure::Integer,
                     guard_share::Share) where {Share <: Real}
         min(reserve, smallest, largest, pressure) >= 0 || throw(ArgumentError("governor limits must be nonnegative"))
+        smallest <= reserve || throw(ArgumentError("the smallest step must fit in the reserve, or a step can exceed the free memory"))
         0 <= guard_share <= 1 || throw(ArgumentError("guard_share must be a share of RAM, from 0 to 1"))
         return new{Share}(reserve, smallest, largest, pressure, guard_share)
     end
@@ -46,12 +47,13 @@ const LIMITS = Ref{Limits}(Limits())
 disabled(limits::Limits)::Bool = iszero(limits.largest) && iszero(limits.pressure)
 
 """
-Limit the collector step to half the free memory above the reserve and to the largest step.
-Return zero when the result is below the smallest step.
+Take half the free memory above the reserve as the collector step, within the smallest and the largest step.
+Return zero without free memory above the reserve.
+Julia's default target collects more often than the smallest step, for about the same peak memory.
 """
 function bounded_step(free::Integer, limits::Limits)::Integer
     free <= limits.reserve && return 0
-    step = min((free - limits.reserve) ÷ 2, limits.largest)
+    step = min(max((free - limits.reserve) ÷ 2, limits.smallest), limits.largest)
     return step < limits.smallest ? 0 : Int(step)
 end
 
