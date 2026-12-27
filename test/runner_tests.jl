@@ -165,6 +165,10 @@ end
     @test W.runs_alone(item, Dict(:EnvLookup => documented("choose!() = (ENV[\"A\"] = \"1\")")))
     @test W.runs_alone(item, Dict(:EnvLookup => documented("choose!() = @write_to ENV[\"A\"]")))
     @test W.runs_alone(item, Dict(:EnvLookup => documented("get(env, key, default) = (env[key] = default)")))
+    query = Expr(:macrocall, GlobalRef(Core, Symbol("@doc")), LineNumberNode(1), :(haskey(ENV, "A")))
+    @test alone(query)
+    @test W.without_docstrings(query) == query
+    @test alone(Meta.parse("@doc \"Describe it.\" chosen() = haskey(ENV, \"A\")"))
     @test alone(:(@write_to ENV["A"]))
     @test alone(:(read_before_expansion = @write_to ENV["A"]))
     @test alone(:(eval(quote @write_to ENV["A"] end)))
