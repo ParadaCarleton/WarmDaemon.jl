@@ -2985,7 +2985,8 @@ def test_a_live_first_load_of_a_trigger_after_an_edit_extends_the_new_function(t
 
 
 @JULIA_TESTS
-def test_a_live_extension_that_fails_halfway_leaves_no_method_behind(tmp_path: Path) -> None:
+@pytest.mark.parametrize("method", ["Toy.level(::Int) = 1", "@eval Toy level(::Int) = 1"])
+def test_a_live_extension_that_fails_halfway_leaves_no_method_behind(tmp_path: Path, method: str) -> None:
     """Regression: a method that an extension gave its parent before it threw stayed after the fix removed it."""
     repo, trigger = tmp_path / "repo", 'Trigger = "3c9e7a5d-1b2f-4d6e-8a0c-5e7f9b1d3a2c"\n'
     extension = "module ToyTriggerExt\nusing Toy, Trigger\n{}\nend\n"
@@ -2999,7 +3000,7 @@ def test_a_live_extension_that_fails_halfway_leaves_no_method_behind(tmp_path: P
         assert live_client((state, repo), "run", "args.jl").returncode == 0
         pid = daemon_pid(state)
         (repo / "Toy/src/Toy.jl").write_text("module Toy\nlevel(x) = 0\nend\n")
-        (repo / "Toy/ext/ToyTriggerExt.jl").write_text(extension.format('Toy.level(::Int) = 1\nerror("halfway")'))
+        (repo / "Toy/ext/ToyTriggerExt.jl").write_text(extension.format(f'{method}\nerror("halfway")'))
         assert live_client((state, repo), "run", "trigger.jl").returncode == 1
         (repo / "Toy/ext/ToyTriggerExt.jl").write_text(extension.format(""))
         done = live_client((state, repo), "run", "trigger.jl")

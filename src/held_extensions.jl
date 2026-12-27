@@ -54,11 +54,17 @@ function from_source(load::Function)::Any
     end
 end
 
-"""Undo a failed load of the package `id` that began at `world`: delete its methods, and Revise's records of its files."""
+"""
+Undo a failed load of the package `id` that began at `world`: delete its methods, and Revise's records of its files.
+A method that the package evaluated into another module carries one of its files.
+"""
 function forget_failed_load!(id::Base.PkgId, world::UInt)::Nothing
+    files = @lock Revise.revise_lock Set{Symbol}(Symbol(file) for (mod, file) in Revise.included_files
+                                                 if startswith(string(mod), id.name) || endswith(file, "$(id.name).jl"))
     partial = Method[]
     Base.visit(Core.methodtable) do method
-        method.primary_world > world && Base.PkgId(Base.moduleroot(method.module)) == id && push!(partial, method)
+        own = method.file in files || Base.PkgId(Base.moduleroot(method.module)) == id
+        method.primary_world > world && own && push!(partial, method)
         return
     end
     foreach(delete_enabled_method, partial)
