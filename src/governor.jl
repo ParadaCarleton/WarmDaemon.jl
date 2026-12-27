@@ -51,7 +51,7 @@ disabled(limits::Limits)::Bool = iszero(limits.largest) && iszero(limits.pressur
 """
 Take half the free memory above the reserve as the collector step, within the smallest and the largest step.
 Return zero without free memory above the reserve.
-Julia's default target collects more often than the smallest step, for about the same peak memory.
+Julia applies the increment when it sets the next target during a collection.
 """
 function bounded_step(free::Integer, limits::Limits)::Integer
     free <= limits.reserve && return 0

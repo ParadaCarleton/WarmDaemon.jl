@@ -214,7 +214,9 @@ By default, it subtracts 10% of total RAM from available host memory before appl
 On Linux with glibc allocator counters, the governor adds an estimate of reusable memory to this headroom.
 The estimate subtracts allocations tracked by glibc, Julia's small-object pools, and compiled code from anonymous resident memory.
 The estimate is limited to resident memory beyond the live heap.
-It uses Julia's default target with 2 GiB or less free by this count, and a target increment of at least 1 GiB above that.
+With default limits, the governor sets the increment to zero at 2 GiB or less free by this count.
+Julia resumes adaptive sizing at the next automatic collection.
+Above 2 GiB, the governor sets an increment of at least 1 GiB.
 It releases memory when less than 1 GiB is still free after the trim, before that credit.
 A release runs a full collection, which stops every Julia thread. At least 10 seconds pass between releases.
 A release that reduces resident memory by less than 256 MiB doubles the gap, up to 160 seconds.
@@ -228,6 +230,7 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 8 * 2^30)
 ```
 
 `src/governor.jl` lists the limits.
+Set `smallest` at or below `reserve` when `largest` permits a positive increment.
 During a governed job, read `governor.log` in the daemon's state directory, for example `~/.local/state/warmd/NAME/governor.log`.
 The governor logs changes between zero and positive increments, collections, releases, and trims.
 It also logs a reading after 30 seconds without a log entry.
