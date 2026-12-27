@@ -27,6 +27,7 @@ Lanes: `WARMD_LANE=side` sends `run`, `test` and `stop` to the daemon NAME-side,
 beside a job that holds the other CPUs. The default lane is the daemon NAME on every core.
 """
 import contextlib
+import errno
 import fcntl
 import filecmp
 import hashlib
@@ -775,11 +776,15 @@ def find_image(home: Home, tree: Path) -> Image:
 
     Follow a link once: an install can move it while the daemon starts, and the stamp must describe the file that Julia opens.
     """
-    folder = home.image.resolve()
     try:
+        folder = Path(os.path.realpath(home.image, strict=True))
         text = (folder / "stamp.toml").read_bytes()
     except FileNotFoundError:
         return Image("none", None, "", "no system image installed")
+    except OSError as problem:
+        if problem.errno not in (errno.ELOOP, errno.ENOTDIR):
+            raise
+        return Image("none", None, "", f"invalid image path {home.image}: {problem}")
     try:
         stamp = tomllib.loads(text.decode())
         julia, manifest, sources = stamp["julia"], stamp["manifest"], stamp["sources"]

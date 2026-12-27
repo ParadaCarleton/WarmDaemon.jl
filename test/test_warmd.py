@@ -1009,6 +1009,17 @@ def test_an_install_during_a_start_leaves_the_start_its_image(
     assert found.path.read_text() == "image"
 
 
+@pytest.mark.parametrize("link_target", ["image", "image-file"])
+def test_a_bad_image_link_allows_a_default_image_start(state: Path, tmp_path: Path, link_target: str) -> None:
+    tree, home = make_repo(tmp_path / "tree"), warmd.Home(state / "toy")
+    home.root.mkdir()
+    (home.root / "image-file").write_bytes(b"image")
+    home.image.symlink_to(link_target)
+    found = warmd.find_image(home, tree)
+    assert found.identity == "none" and found.path is None
+    assert f"invalid image path {home.image}" in found.problem
+
+
 @pytest.mark.parametrize("stamp", ['julia = 1\nmanifest = "m"\n[sources]\n', 'manifest = "m"\n[sources]\n', 'julia = "x"\nmanifest = "m"\n[sources]\na = 1\n', 'julia = "x"\n[files]\n', "not toml =", "\xff"])
 def test_a_malformed_stamp_serves_no_tree(state: Path, tmp_path: Path, stamp: str) -> None:
     tree = make_repo(tmp_path / "tree")
