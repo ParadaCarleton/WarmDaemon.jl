@@ -581,8 +581,15 @@ end
         # The first reading spans 0.27 s and the second 0.31 s. A burst that only the first one shows still counts.
         run_turn((; quiet()..., swapped = -round(Int, 0.29 * G.SWAP_RATE)), 8gib, 2gib)
         @test last(readings).swapping && last(readings).step == 0
+        # The job fills the returned memory in a few seconds, again and again: trims alone keep up.
+        memory = trimmed
+        for _ in 1:3
+            tick[] += (G.TRIM_GAP + 1) * second
+            memory = run_turn(memory, 8gib, 2gib)
+            @test actions == [:trim] && memory.released === nothing
+        end
         # Pressure is back inside the trim's gap, so the trim did not hold.
-        released = run_turn(trimmed, 8gib, 2gib)
+        released = run_turn(memory, 8gib, 2gib)
         @test actions == [:release] && released.released !== nothing
         @test last(readings).returned === nothing && last(readings).freed.bytes == gib && last(readings).freed.seconds > 0
         # The trim gives too little or nothing, or the process holds too little to trim.
