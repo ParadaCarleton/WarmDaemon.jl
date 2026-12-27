@@ -754,6 +754,26 @@ end
     @test Base.invokelatest(() -> setup.ready())
 end
 
+@testset "named imports from Main build and track their setups" begin
+    setups = Dict(
+        :MainImportOuter => :(module MainImportOuter
+            import Main: MainImportInner as Inner
+            answer() = Inner.answer()
+        end),
+        :MainImportInner => :(module MainImportInner
+            answer() = 1
+        end),
+    )
+    original = W.setup_module(:MainImportOuter, setups)
+    @test Base.invokelatest(() -> original.answer()) == 1
+    setups[:MainImportInner] = :(module MainImportInner
+        answer() = 2
+    end)
+    rebuilt = W.setup_module(:MainImportOuter, setups)
+    @test rebuilt !== original
+    @test Base.invokelatest(() -> rebuilt.answer()) == 2
+end
+
 @testset "forgetting cached modules clears their include records" begin
     @test !isempty(W.INCLUDES["setup IncludingSetup"])
     @test any(startswith("an item and its setup include files:"), keys(W.INCLUDES))

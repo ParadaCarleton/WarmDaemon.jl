@@ -158,8 +158,15 @@ function used_setups!(used::AbstractVector{Symbol}, code::Any, names::AbstractSe
     code.head in (:quote, :inert) && return nothing
     if code.head in (:using, :import)
         for path in code.args
-            root = setup_import_root(path, depth)
-            root in names && push!(used, root)
+            if Meta.isexpr(path, :(:)) && Meta.isexpr(first(path.args), :., 1) && only(first(path.args).args) === :Main
+                for imported in Iterators.drop(path.args, 1)
+                    root = import_root(imported)
+                    root in names && push!(used, root)
+                end
+            else
+                root = setup_import_root(path, depth)
+                root in names && push!(used, root)
+            end
         end
     elseif code.head === :module
         used_setups!(used, last(code.args), names, depth + 1)
