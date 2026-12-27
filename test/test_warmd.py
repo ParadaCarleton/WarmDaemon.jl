@@ -867,7 +867,7 @@ def test_an_image_serves_a_tree_whose_manifest_lists_its_packages(state: Path, t
     assert warmd.find_image(home, tree) == warmd.Image("none", None, "", "no system image installed")
     folder = install(state, stamp_for(tree))
     identity = hashlib.sha1(stamp_for(tree).encode()).hexdigest()
-    assert warmd.find_image(home, tree) == warmd.Image(identity, folder / "sysimage.so", BUILD, "")
+    assert warmd.find_image(home, tree) == warmd.Image(identity, folder.resolve() / "sysimage.so", BUILD, "")
 
 
 @pytest.mark.parametrize(("edit", "moved"), [
@@ -918,7 +918,7 @@ def test_an_image_from_another_os_is_ineligible_even_with_the_same_julia_build(s
     assert found.problem == f"the system image was built for {image_os}, and this box runs {host_os}"
 
     native = install(state, f'os = "{host_os}"\n' + stamp_for(tree))
-    assert warmd.find_image(home, tree).path == native / "sysimage.so"
+    assert warmd.find_image(home, tree).path == native.resolve() / "sysimage.so"
 
 
 def test_the_side_lane_runs_on_the_main_lanes_image(state: Path, tmp_path: Path) -> None:
@@ -927,7 +927,7 @@ def test_the_side_lane_runs_on_the_main_lanes_image(state: Path, tmp_path: Path)
     identity = hashlib.sha1(stamp_for(tree).encode()).hexdigest()
     side = warmd.Home(state / "toy-side")
     assert side.image == folder
-    assert warmd.find_image(side, tree) == warmd.Image(identity, folder / "sysimage.so", BUILD, "")
+    assert warmd.find_image(side, tree) == warmd.Image(identity, folder.resolve() / "sysimage.so", BUILD, "")
 
 
 def test_an_image_serves_a_tree_that_dropped_one_of_its_packages(state: Path, tmp_path: Path) -> None:
@@ -1031,7 +1031,8 @@ def image_start(state: Path, tmp_path: Path, built_by: str) -> tuple[subprocess.
 
 def test_the_daemon_starts_on_the_trees_image_when_its_julia_built_it(state: Path, tmp_path: Path) -> None:
     done, arguments, image = image_start(state, tmp_path, BUILD)
-    assert done.returncode == 0 and f"--sysimage={state / 'toy' / 'image' / 'sysimage.so'}" in arguments
+    folder = (state / "toy" / "image").resolve()
+    assert done.returncode == 0 and f"--sysimage={folder / 'sysimage.so'}" in arguments
     assert image == hashlib.sha1((state / "toy" / "image" / "stamp.toml").read_bytes()).hexdigest()
     assert "without a system image" not in done.stderr
 
