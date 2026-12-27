@@ -212,6 +212,7 @@ It uses Julia's default target with less than 4 GiB free by this count.
 It can release memory below 1 GiB free before that credit, with at least 10 seconds between releases.
 A release that reduces resident memory by less than 256 MiB doubles the gap, up to 160 seconds.
 A drop of at least 256 MiB restores the 10-second gap.
+Standalone trims double their own gap by the same rule.
 The gap also returns to 10 seconds when headroom reaches the pressure threshold.
 To set different limits, add this line to `startup`.
 
@@ -223,7 +224,7 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 8 * 2^30)
 During a governed job, read `governor.log` in the daemon's state directory, for example `~/.local/state/warmd/NAME/governor.log`.
 The governor logs changes between zero and positive increments, collections, releases, and trims.
 It also logs a reading after 30 seconds without a log entry.
-Each reading includes the increment, free memory, the reusable part of it, live heap, swap state, and action.
+Each reading includes the increment, free memory, the reusable part of it, live heap, swap state, action, and the bytes that a trim returned.
 At the start of a job, the governor trims a log over 4 MiB to its last 1 MiB.
 
 At daemon start, warmd sets Julia's internal heap limit to the budget used to calculate the heap hint.

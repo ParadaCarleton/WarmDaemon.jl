@@ -358,6 +358,16 @@ function release_host_memory(read_resident::ReadResident = resident_bytes)::Int 
     return max(0, before - read_resident())
 end
 
+"""Trim glibc's free lists. Return the observed drop in resident bytes."""
+function trim_host_memory(read_resident::ReadResident = resident_bytes)::Int where {ReadResident}
+    before = read_resident()
+    trim_heap()
+    return max(0, before - read_resident())
+end
+
+"""Count the releases or trims in a row that freed little, after `earlier` of them and one that freed `freed` bytes."""
+count_fruitless(earlier::Integer, freed::Integer)::Int = freed < FRUITLESS_BYTES ? min(earlier + 1, MAX_BACKOFF) : 0
+
 """Collect in automatic mode to recompute the heap target."""
 function collect_for_target()::Nothing
     ccall(:jl_gc_collect, Cvoid, (Cint,), GC.GC_AUTO)
@@ -379,11 +389,13 @@ end
 """
 Check whether the box swaps while the process holds at least `TRIM_MIN` reusable bytes.
 Enable these trims when the pressure limit is positive.
-Wait `RELEASE_GAP` seconds after the last trim or release completed at `trimmed`.
+Wait `gap` seconds after the last trim or release completed at `trimmed`.
+A trim cannot return the empty cells of Julia's pool pages, which `held` counts too. So trims that free little back off.
 """
-function trim_due(held::Integer, swapping::Bool, trimmed::Union{Nothing, Integer}, now::Integer, limits::Limits)::Bool
+function trim_due(held::Integer, swapping::Bool, trimmed::Union{Nothing, Integer}, now::Integer, limits::Limits;
+                  gap::Real = RELEASE_GAP)::Bool
     return swapping && !iszero(limits.pressure) && held >= TRIM_MIN &&
-           (trimmed === nothing || (now - trimmed) / 1e9 > RELEASE_GAP)
+           (trimmed === nothing || (now - trimmed) / 1e9 > gap)
 end
 
 """
@@ -409,10 +421,10 @@ discard(::NamedTuple)::Nothing = nothing
 """
 Read the free memory, store its step and do what `decide` asks, passing each decision to `report`; return the next memory.
 `reusable` gives the bytes the process holds and will reuse, from its live heap (`ReusableReader`).
-While the box swaps, `trim` gives them back before a collection reads the heap (`trim_due`). A release trims by itself.
+While the box swaps, `trim` gives them back and returns their count before a collection reads the heap (`trim_due`). A release trims by itself.
 """
 function turn!(mount::AbstractString, group::AbstractString, set_increment::Setter, release::Release, memory::NamedTuple,
-               limits::Limits; reusable::Reusable, trim::Trim = trim_heap,
+               limits::Limits; reusable::Reusable, trim::Trim = trim_host_memory,
                report::Report = discard, read_host::Host = host_memory,
                clock::Clock = time_ns)::NamedTuple where {Setter, Release, Report, Reusable, Trim, Host, Clock}
     started = clock()
@@ -427,24 +439,26 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     held = reusable(live)::Int
     free = headroom + held
     previous_largest, trimmed = memory.largest, get(memory, :trimmed, memory.released)
+    fruitless_trims = get(memory, :fruitless_trims, 0)
     (; step, wanted, memory) = decide(free, swapping, memory, now, limits; headroom)
     set_increment(step)
-    trimming = wanted !== :release && trim_due(held, swapping, trimmed, now, limits)
+    trimming = wanted !== :release && trim_due(held, swapping, trimmed, now, limits; gap = release_gap(fruitless_trims))
+    returned = nothing
     if trimming
-        trim()
+        returned = Int(trim()::Integer)
+        fruitless_trims = count_fruitless(fruitless_trims, returned)
         trimmed = clock()
     end
     if wanted === :collect || (wanted === :release && previous_largest > step)
         collect_for_target()
     end
     if wanted === :release
-        freed = release()::Integer
-        fruitless = freed < FRUITLESS_BYTES ? min(memory.fruitless + 1, MAX_BACKOFF) : 0
+        fruitless = count_fruitless(memory.fruitless, release()::Integer)
         trimmed = clock()
         memory = (; memory..., released = trimmed, fruitless)
     end
-    report((; at = now, free, reusable = held, live = Int(live), swapping, step, wanted, trimming))
-    return (; memory..., swapped, read_at, swapped_at, trimmed)
+    report((; at = now, free, reusable = held, live = Int(live), swapping, step, wanted, returned))
+    return (; memory..., swapped, read_at, swapped_at, trimmed, fruitless_trims)
 end
 
 const HEARTBEAT = 30.0  # seconds between log lines while nothing changes
@@ -498,7 +512,7 @@ clock_text(time::Real)::String = Libc.strftime("%H:%M:%S", time)
 function decision_line(time::Real, why::Symbol, reading::NamedTuple)::String
     return string(clock_text(time), " ", why, " step=", gib_text(reading.step), " free=", gib_text(reading.free),
                   " reusable=", gib_text(reading.reusable), " live=", gib_text(reading.live), " swap=", reading.swapping ? "yes" : "no",
-                  " act=", reading.wanted, reading.trimming ? " trim=yes" : "")
+                  " act=", reading.wanted, reading.returned === nothing ? "" : string(" trim=", gib_text(reading.returned)))
 end
 
 """Write the line for `reading` when it changes the class of the step, calls for a collection, release or trim, or `HEARTBEAT` passed."""
@@ -509,7 +523,7 @@ function record!(log::DecisionLog, reading::NamedTuple; time::Real = Base.time()
         :first
     elseif reading.wanted !== :none
         reading.wanted
-    elseif reading.trimming
+    elseif reading.returned !== nothing
         :trim
     elseif zero_step != log.zero_step
         zero_step ? :zero : :step
