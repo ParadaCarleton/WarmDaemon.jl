@@ -81,7 +81,7 @@ end
 
 @testset "Julia sizes the collector's step while a job compiles" begin
     """Take turns `seconds` apart with `counts` compiling tasks. Return each turn's step and action."""
-    function turns(counts::Integer...; seconds::Real = G.INTERVAL)::Vector{Tuple{Int, Symbol}}
+    function turns(counts::Integer...; seconds::Real = G.INTERVAL)::AbstractVector{<:NamedTuple}
         readings, tick = NamedTuple[], Ref(UInt64(0))
         mktempdir() do mount
             foldl(counts; init = G.fresh_memory()) do memory, tasks
@@ -91,9 +91,11 @@ end
                                read_host = Returns((available = 20gib, swapped = 0)), read_live = Returns(gib), clock = () -> tick[])
             end
         end
-        return [(reading.step, reading.wanted) for reading in readings]
+        return [(; reading.step, reading.wanted) for reading in readings]
     end
-    governed, dropped, own = (4gib, :none), (0, :collect), (0, :none)
+    governed = (; step = 4gib, wanted = :none)
+    dropped = (; step = 0, wanted = :collect)
+    own = (; step = 0, wanted = :none)
     @test turns(0, 3, 0, 1, 0) == fill(governed, 5)  # one reading alone is a short compile
     @test turns(0, 3, 1, 2) == [governed, governed, dropped, own]
     @test turns(1, 1, 0, 1; seconds = G.COMPILE_HOLD / 2) == [governed, dropped, own, own]
