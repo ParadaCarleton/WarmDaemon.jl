@@ -11,7 +11,7 @@ using Base.StackTraces: StackFrame
 using Profile: Profile
 using TOML: TOML
 
-using ..WarmDaemon: JOURNAL, Pkg, journal, journal_or_drop
+using ..WarmDaemon: JOURNAL, Pkg, UnwindCache, journal, journal_or_drop
 
 """
 Seconds between samples: each one stops every thread for a moment, so a fast profiler would slow the run it measures.
@@ -402,7 +402,7 @@ function start_samples(own::Sources, delay::Real)::Function
         full = Profile.is_buffer_full()  # Julia stops the timer when the buffer fills
         current_words, current_delay = Profile.init()
         ours = current_words == sample_words && current_delay == sample_delay && (full || Profile.is_running())
-        Profile.stop_timer()
+        UnwindCache.stop_sampler()
         try
             lines = full ? ["threads: the sample buffer filled, so the samples miss the end of the run"] : String[]
             if ours

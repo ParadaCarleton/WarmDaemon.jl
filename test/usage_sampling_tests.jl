@@ -43,6 +43,36 @@ const FOLDED_LINE = r"^[^ ].* \d+$"
 """Allocate a vector in a named frame."""
 @noinline fresh_vector(count::Integer)::AbstractVector = Vector{typeof(count)}(undef, count)
 
+@testset "a stopped sampler leaves its buffer before the caller frees it" begin
+    # A sampler that still writes kills the process with signal 11.
+    script = """
+    using Profile: Profile
+    using WarmDaemon: UnwindCache
+    deep(level) = level == 0 ? sum(rand(200)) : deep(level - 1) + 1.0e-9
+    running = Threads.Atomic{Bool}(true)
+    busy = [Threads.@spawn(while running[]; deep(60); end) for _ in 2:Threads.nthreads()]
+    for round in 1:200
+        Profile.init(; n = 40_000_000, delay = 0.0005)
+        Profile.start_timer()
+        stop_at = time() + 0.004 + 0.002 * rand()
+        while time() < stop_at
+            deep(20)
+        end
+        UnwindCache.stop_sampler()
+        Profile.init(; n = 10_000_000, delay = 0.001)
+        println("round ", round)
+    end
+    running[] = false
+    foreach(wait, busy)
+    println("every sampler ended")
+    """
+    report = IOBuffer()
+    julia = `$(Base.julia_cmd()) --startup-file=no --threads=4 --project=$(Base.active_project())`
+    ran = run(pipeline(ignorestatus(`$julia -e $script`); stdout = report, stderr = report))
+    text = String(take!(report))
+    @test success(ran) && occursin("every sampler ended", text) || (print(text); false)
+end
+
 @testset "a suite profile writes flamegraph stacks and frees both samplers" begin
     own = Usage.sources(@__DIR__, nothing, nothing)
     mktempdir() do directory

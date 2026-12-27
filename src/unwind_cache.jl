@@ -46,6 +46,20 @@ function set_size!(cache::CacheAPI, entries::Integer)::Nothing
     return nothing
 end
 
+"""Seconds that a stopped sampler gets to leave its last sample. It writes the stack of one thread at most."""
+const LAST_SAMPLE_SECONDS = 0.05
+
+"""
+Stop the profiler's timer, and wait until its last sample is written.
+`Profile.stop_timer` returns during that sample. `Profile.init` then frees the buffer under the sampler, and the process
+ends with signal 11 in `do_profile`.
+"""
+function stop_sampler()::Nothing
+    Profile.stop_timer()
+    Libc.systemsleep(LAST_SAMPLE_SECONDS)
+    return nothing
+end
+
 """Take one sample to initialize the listener's cache. Leave an existing profile alone."""
 function prime_profiler!(start_timer::F = Profile.start_timer)::Nothing where {F <: Function}
     (Profile.is_running() || Profile.len_data() > 0) && return nothing
@@ -60,7 +74,7 @@ function prime_profiler!(start_timer::F = Profile.start_timer)::Nothing where {F
         sampled = timedwait(() -> Profile.len_data() > 0, 10; pollint = 0.01)
         sampled === :ok || journal_or_drop("warmd: could not warm the profiler's unwind cache: no sample in 10 s")
     finally
-        Profile.stop_timer()
+        stop_sampler()
         Profile.clear()
     end
     return nothing
