@@ -721,21 +721,22 @@ end
     @test [endswith(line, " release=3.0GiB release_time=2.5s") for line in entries] == (kinds .== "release")
 end
 
+"""Read the collections, nanoseconds, and bytes at the end of a log line."""
+function read_collector_text(text::AbstractString)::NamedTuple
+    found = something(match(r" collections=(?<collections>\d+) paused_ns=(?<paused_ns>\d+) allocated_bytes=(?<allocated_bytes>\d+)$", text))
+    return (; collections = parse(Int, found["collections"]), paused_ns = parse(Int, found["paused_ns"]),
+              allocated_bytes = parse(Int, found["allocated_bytes"]))
+end
+
 @testset "two readings of the collector's counters show the collections and the bytes between them" begin
-    """Read the collections, nanoseconds, and bytes from the counter text."""
-    function read_text(text::AbstractString)::NamedTuple
-        found = something(match(r" collections=(?<collections>\d+) paused_ns=(?<paused_ns>\d+) allocated_bytes=(?<allocated_bytes>\d+)$", text))
-        return (; collections = parse(Int, found["collections"]), paused_ns = parse(Int, found["paused_ns"]),
-                  allocated_bytes = parse(Int, found["allocated_bytes"]))
-    end
     small_change = (; collections = 1, paused_ns = 100, allocated_bytes = 1024)
-    @test read_text(G.collector_text(small_change)) == small_change
+    @test read_collector_text(G.collector_text(small_change)) == small_change
     before = G.collector_counts()
     bytes = 64 * 1024
     Base.donotdelete(zeros(UInt8, bytes))
     GC.gc(true)
     after = G.collector_counts()
-    earlier, later = read_text(G.collector_text(before)), read_text(G.collector_text(after))
+    earlier, later = read_collector_text(G.collector_text(before)), read_collector_text(G.collector_text(after))
     @test earlier == before && later == after
     @test later.collections > earlier.collections
     @test later.allocated_bytes - earlier.allocated_bytes >= bytes
@@ -768,18 +769,23 @@ end
         previous_path = G.LOG_PATH[]
         G.LOG_PATH[] = joinpath(directory, "governor.log")
         G.LIMITS[] = G.Limits(; reserve = 0, smallest = 0, largest = 3)
+        bytes = 64 * 1024
         try
             @test G.governed(() -> (sleep(4G.INTERVAL); 0)) == 0
-            @test G.governed(() -> (sleep(2G.INTERVAL); 0)) == 0
+            @test G.governed(() -> (Base.donotdelete(zeros(UInt8, bytes)); 0)) == 0
         finally
             G.LIMITS[] = defaults
             G.LOG_PATH[] = previous_path
         end
         lines = readlines(joinpath(directory, "governor.log"))
         starts = filter(contains(" job start "), lines)
-        @test length(starts) == 2 && count(contains(" job end collections="), lines) == 2
+        ends = filter(contains(" job end collections="), lines)
+        @test length(starts) == 2 && length(ends) == 2
         @test all(contains("largest=0.0GiB"), starts)
         @test all(contains(" collection_limit=$(G.gib_text(G.collection_limit()))"), starts)
         @test any(contains(" first step="), lines)
+        before = read_collector_text(last(starts))
+        after = read_collector_text(last(ends))
+        @test after.allocated_bytes - before.allocated_bytes >= bytes
     end
 end
