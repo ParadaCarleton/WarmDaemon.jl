@@ -555,11 +555,22 @@ action_text(name::AbstractString, result::NamedTuple)::String =
     string(" ", name, "=", gib_text(result.bytes), " ", name, "_time=", round(result.seconds; digits = 2), "s")
 action_text(::AbstractString, ::Nothing)::String = ""
 
-"""The log line of `reading`, tagged `why`, at the wall-clock `time` (Unix seconds)."""
-function decision_line(time::Real, why::Symbol, reading::NamedTuple)::String
+"""Read the collector's cumulative counts."""
+function collector_counts()::NamedTuple
+    counts = Base.gc_num()
+    return (; collections = counts.pause, paused_ns = counts.total_time, allocated_bytes = Base.gc_total_bytes(counts))
+end
+
+"""Format the collector's cumulative counts."""
+collector_text(counts::NamedTuple = collector_counts())::String =
+    string(" collections=", counts.collections, " paused_ns=", counts.paused_ns,
+           " allocated_bytes=", counts.allocated_bytes)
+
+"""The log line of `reading`, tagged `why`, at the wall-clock `time` (Unix seconds), with the collector's `counts`."""
+function decision_line(time::Real, why::Symbol, reading::NamedTuple, counts::NamedTuple)::String
     return string(clock_text(time), " ", why, " step=", gib_text(reading.step), " free=", gib_text(reading.free),
                   " reusable=", gib_text(reading.reusable), " live=", gib_text(reading.live), " swap=", reading.swapping ? "yes" : "no",
-                  " act=", reading.wanted, action_text("trim", reading.returned), action_text("release", reading.freed))
+                  " act=", reading.wanted, collector_text(counts), action_text("trim", reading.returned), action_text("release", reading.freed))
 end
 
 """Write the line for `reading` when it changes the class of the step, calls for a collection, release or trim, or `HEARTBEAT` passed."""
@@ -579,7 +590,7 @@ function record!(log::DecisionLog, reading::NamedTuple; time::Real = Base.time()
     else
         return nothing
     end
-    append_log!(log, decision_line(time, why, reading))
+    append_log!(log, decision_line(time, why, reading, collector_counts()))
     log.zero_step, log.logged_at = zero_step, reading.at
     return nothing
 end
@@ -625,8 +636,11 @@ function govern(timer::Timer, mount::AbstractString, group::AbstractString, set_
     end
 end
 
-"""Govern this process's collector from the host's memory until `timer` closes. A Julia without the option throws."""
-function govern_host(timer::Timer, limits::Limits)::Nothing
+"""
+Govern this process's collector from the host's memory until `timer` closes. A Julia without the option throws.
+`start` has the time and the collector's counts from before the job.
+"""
+function govern_host(timer::Timer, limits::Limits, start::NamedTuple)::Nothing
     store_increment!(0)
     mount, group = "/sys/fs/cgroup", isfile("/proc/self/cgroup") ? cgroup_path(read("/proc/self/cgroup", String)) : ""
     path = LOG_PATH[]
@@ -642,14 +656,14 @@ function govern_host(timer::Timer, limits::Limits)::Nothing
     stream === nothing && return govern(timer, mount, group, store_increment!, release_host_memory, limits)
     log = DecisionLog(stream, path)
     try
-        append_log!(log, string(Libc.strftime("%F %T", time()), " job start reserve=", gib_text(limits.reserve),
+        append_log!(log, string(Libc.strftime("%F %T", start.time), " job start reserve=", gib_text(limits.reserve),
                                " smallest=", gib_text(limits.smallest), " largest=", gib_text(limits.largest),
                                " pressure=", gib_text(limits.pressure), " guard_share=", limits.guard_share,
-                               " collection_limit=", gib_text(collection_limit())))
+                               " collection_limit=", gib_text(collection_limit()), collector_text(start.counts)))
         govern(timer, mount, group, store_increment!, release_host_memory, limits; report = Base.Fix1(record!, log))
     finally
         try
-            append_log!(log, clock_text(time()) * " job end")
+            append_log!(log, clock_text(time()) * " job end" * collector_text())
         finally
             try_log_io(() -> close(stream), path)
         end
@@ -666,7 +680,8 @@ function governed(job::Job, governor::Governing = govern_host)::Int where {Job, 
     limits = LIMITS[]
     disabled(limits) && return job()::Int
     timer = Timer(INTERVAL; interval = INTERVAL)
-    task = errormonitor(Threads.@spawn :interactive governor(timer, limits))
+    start = (; time = time(), counts = collector_counts())
+    task = errormonitor(Threads.@spawn :interactive governor(timer, limits, start))
     code, failed = 0, false
     try
         code = job()::Int

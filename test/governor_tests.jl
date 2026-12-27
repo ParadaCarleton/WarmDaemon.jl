@@ -665,7 +665,7 @@ end
 end
 
 @testset "a failed governor fails a passing job and keeps a failing job's own result" begin
-    broken(::Timer, ::G.Limits) = error("the governor failed")
+    broken(::Timer, ::G.Limits, ::NamedTuple) = error("the governor failed")
     @test G.governed(() -> 0, broken) == 1
     @test G.governed(() -> 7, broken) == 7
     @test_throws ArgumentError G.governed(() -> throw(ArgumentError("the job failed")), broken)
@@ -673,7 +673,7 @@ end
 
 @testset "an opted-out job starts no governor" begin
     """Fail if the job starts the governor."""
-    unexpected_governor(::Timer, ::G.Limits)::Union{} = error("the governor started")
+    unexpected_governor(::Timer, ::G.Limits, ::NamedTuple)::Union{} = error("the governor started")
     previous = G.LIMITS[]
     G.LIMITS[] = G.Limits(; largest = 0, pressure = 0)
     try
@@ -717,7 +717,29 @@ end
     @test kinds == ["first", "zero", "collect", "trim", "step", "release", "beat"]
     @test occursin("swap=yes", entries[2])
     @test [endswith(line, " trim=2.0GiB trim_time=0.12s") for line in entries] == (kinds .== "trim")
+    @test all(contains(r" act=\w+ collections=\d+ paused_ns=\d+ allocated_bytes=\d+( |$)"), entries)
     @test [endswith(line, " release=3.0GiB release_time=2.5s") for line in entries] == (kinds .== "release")
+end
+
+"""Read the collections, nanoseconds, and bytes at the end of a log line."""
+function read_collector_text(text::AbstractString)::NamedTuple
+    found = something(match(r" collections=(?<collections>\d+) paused_ns=(?<paused_ns>\d+) allocated_bytes=(?<allocated_bytes>\d+)$", text))
+    return (; collections = parse(Int, found["collections"]), paused_ns = parse(Int, found["paused_ns"]),
+              allocated_bytes = parse(Int, found["allocated_bytes"]))
+end
+
+@testset "two readings of the collector's counters show the collections and the bytes between them" begin
+    small_change = (; collections = 1, paused_ns = 100, allocated_bytes = 1024)
+    @test read_collector_text(G.collector_text(small_change)) == small_change
+    before = G.collector_counts()
+    bytes = 64 * 1024
+    Base.donotdelete(zeros(UInt8, bytes))
+    GC.gc(true)
+    after = G.collector_counts()
+    earlier, later = read_collector_text(G.collector_text(before)), read_collector_text(G.collector_text(after))
+    @test earlier == before && later == after
+    @test later.collections > earlier.collections
+    @test later.allocated_bytes - earlier.allocated_bytes >= bytes
 end
 
 @testset "the log trims to its last megabyte at a job's start" begin
@@ -747,18 +769,23 @@ end
         previous_path = G.LOG_PATH[]
         G.LOG_PATH[] = joinpath(directory, "governor.log")
         G.LIMITS[] = G.Limits(; reserve = 0, smallest = 0, largest = 3)
+        bytes = 64 * 1024
         try
             @test G.governed(() -> (sleep(4G.INTERVAL); 0)) == 0
-            @test G.governed(() -> (sleep(2G.INTERVAL); 0)) == 0
+            @test G.governed(() -> (Base.donotdelete(zeros(UInt8, bytes)); 0)) == 0
         finally
             G.LIMITS[] = defaults
             G.LOG_PATH[] = previous_path
         end
         lines = readlines(joinpath(directory, "governor.log"))
         starts = filter(contains(" job start "), lines)
-        @test length(starts) == 2 && count(contains(" job end"), lines) == 2
+        ends = filter(contains(" job end collections="), lines)
+        @test length(starts) == 2 && length(ends) == 2
         @test all(contains("largest=0.0GiB"), starts)
         @test all(contains(" collection_limit=$(G.gib_text(G.collection_limit()))"), starts)
         @test any(contains(" first step="), lines)
+        before = read_collector_text(last(starts))
+        after = read_collector_text(last(ends))
+        @test after.allocated_bytes - before.allocated_bytes >= bytes
     end
 end
