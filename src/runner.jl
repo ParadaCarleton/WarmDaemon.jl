@@ -379,7 +379,8 @@ function run_recorded!(progress::Progress, prepared::Prepared)::ItemTiming
         end
         Test.record(progress.results, testset)
         progress.finished[] += 1
-        println("DONE ($(progress.finished[])/$(progress.total)) $(round(seconds; digits = 1)) secs $(prepared.item.name)")
+        # `println` writes the newline by itself, and another item's output can come before it.
+        print("DONE ($(progress.finished[])/$(progress.total)) $(round(seconds; digits = 1)) secs $(prepared.item.name)\n")
     end
     return (; started, stopped)
 end
