@@ -3765,14 +3765,7 @@ def test_a_live_daemon_restarts_after_a_revision_throws_while_evaluating(tmp_pat
         assert "DEVICE PROBE" not in fixed.stderr
 
 
-@JULIA_TESTS
-def test_a_live_script_subprocess_does_not_inherit_the_daemon_lock(
-    live: tuple[Path, Path], tmp_path: Path
-) -> None:
-    """Check that a subprocess of a warmd job cannot retain the daemon lock."""
-    state, repo = live
-    probe = tmp_path / "probe.py"
-    probe.write_text("""import errno
+LOCK_DESCRIPTOR_PROBE = """import errno
 import os
 import sys
 
@@ -3787,8 +3780,18 @@ for entry in os.listdir("/dev/fd"):
             raise
         continue
     if os.path.samestat(opened, lock):
-        sys.exit("the subprocess inherited daemon.lock")
-""")
+        sys.exit(f"the subprocess inherited a lock on {sys.argv[1]}")
+"""
+
+
+@JULIA_TESTS
+def test_a_live_script_subprocess_does_not_inherit_the_daemon_lock(
+    live: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Check that a subprocess of a warmd job cannot retain the daemon lock."""
+    state, repo = live
+    probe = tmp_path / "probe.py"
+    probe.write_text(LOCK_DESCRIPTOR_PROBE)
     script = repo / "lock_probe.jl"
     script.write_text("run(Cmd(ARGS))\n")
     try:
@@ -3796,6 +3799,32 @@ for entry in os.listdir("/dev/fd"):
         assert done.returncode == 0, done.stdout + done.stderr
     finally:
         script.unlink()
+
+
+@JULIA_TESTS
+def test_a_live_script_subprocess_does_not_inherit_the_image_lock(tmp_path: Path) -> None:
+    query = 'println(VERSION, "+", Base.GIT_VERSION_INFO.commit_short); println(unsafe_string(Base.JLOptions().image_file))'
+    julia = subprocess.run(["julia", "--startup-file=no", "-e", query], capture_output=True, check=True, text=True, timeout=30)
+    build, default_image = julia.stdout.splitlines()
+    probe = tmp_path / "probe.py"
+    probe.write_text(LOCK_DESCRIPTOR_PROBE)
+    repo = tmp_path / "repo"
+    files = {name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/")}
+    files["Toy/Manifest.toml"] = 'manifest_format = "2.0"\n'
+    files["lock_probe.jl"] = "run(Cmd(ARGS))\n"
+    with own_daemon(repo, files, LIVE_CONFIG) as state:
+        home = warmd.Home(state / "toy")
+        folder = home.root / "image-first"
+        folder.mkdir()
+        (folder / "sysimage.so").symlink_to(default_image)
+        stamp = f'julia = "{build}"\nmanifest = "Toy/Manifest.toml"\n[sources]\n'
+        (folder / "stamp.toml").write_text(stamp)
+        home.image.symlink_to(folder.name)
+
+        done = live_client((state, repo), "run", "lock_probe.jl", sys.executable, str(probe), str(folder), WARMD_SAMPLE="no")
+        assert done.returncode == 0, done.stdout + done.stderr
+        status = tomllib.loads(home.status.read_text())
+        assert status["image"] == hashlib.sha1(stamp.encode()).hexdigest()
 
 
 @JULIA_TESTS

@@ -841,14 +841,18 @@ def julia_build(julia: list[str]) -> str:
 # Julia code the daemon start runs: install warmd's environment and the tree's packages, load warmd, then serve; the first
 # run loads the tree. warmd's dependencies resolve in the tree's Manifest first, which may pin a source this depot lacks;
 # the sync lock keeps a client's sync off that Manifest until warmd has loaded.
-SERVE = """using Pkg
+SERVE = """for name in ("WARMD_DAEMON_LOCK_FD", "WARMD_SYNC_LOCK_FD", "WARMD_IMAGE_LOCK_FD")
+    lock = get(ENV, name, nothing)
+    isnothing(lock) && continue
+    # F_SETFD = 2 and FD_CLOEXEC = 1 on Linux and macOS.
+    result = ccall(:fcntl, Cint, (Cint, Cint, Cint...), parse(Cint, lock), Cint(2), Cint(1))
+    Base.systemerror("mark a lock close-on-exec", result != 0)
+end
+using Pkg
 include(joinpath(ENV["WARMD_CODE"], "src", "instantiate.jl"))
-let (daemon_lock, sync_lock) = (parse(Cint, pop!(ENV, name)) for name in ("WARMD_DAEMON_LOCK_FD", "WARMD_SYNC_LOCK_FD"))
-    for lock in (daemon_lock, sync_lock)
-        # F_SETFD = 2 and FD_CLOEXEC = 1 on Linux and macOS.
-        result = ccall(:fcntl, Cint, (Cint, Cint, Cint...), lock, Cint(2), Cint(1))
-        Base.systemerror("mark a lock close-on-exec", result != 0)
-    end
+let sync_lock = parse(Cint, pop!(ENV, "WARMD_SYNC_LOCK_FD"))
+    pop!(ENV, "WARMD_DAEMON_LOCK_FD")
+    pop!(ENV, "WARMD_IMAGE_LOCK_FD", nothing)
     Pkg.activate(ENV["WARMD_CODE"]; io = devnull); Pkg.instantiate()
     instantiate_project!(ENV["WARMD_PROJECT"], stderr)
     Pkg.activate(ENV["WARMD_PROJECT"]; io = devnull)
@@ -1164,6 +1168,10 @@ def daemon(name: str) -> int:
         # Julia's `Base.julia_cmd()` names the image, so precompile workers and children run on it too.
         sysimage = [] if problem else [f"--sysimage={image.path}"]
         image_fds = () if problem or pinned.folder_fd is None else (pinned.folder_fd,)
+        if image_fds:
+            environment["WARMD_IMAGE_LOCK_FD"] = str(pinned.folder_fd)
+        else:
+            environment.pop("WARMD_IMAGE_LOCK_FD", None)
         server = subprocess.Popen([*julia, *sysimage, "--startup-file=no", f"--project={project}", "-t", threads, f"--gcthreads={threads}", f"--heap-size-hint={heap}M", "-e", SERVE],
                                   env=environment, pass_fds=(lock_fd, sync.fileno(), *image_fds))
     sync.close()
