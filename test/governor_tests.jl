@@ -541,7 +541,7 @@ end
         actions, readings, tick = Symbol[], NamedTuple[], Ref(0)
         clock()::Integer = (tick[] += second ÷ 100)
         """Run one turn with half a GiB of room and `held` reusable bytes, where a trim gives back `trimmable` bytes."""
-        function run_turn(memory::NamedTuple, held::Integer, trimmable::Integer; swap_out::Integer = 0)::NamedTuple
+        function run_turn(memory::NamedTuple, held::Integer, trimmable::Integer; swap_out::Integer = 0, collectable::Integer = gib)::NamedTuple
             empty!(actions)
             leave_room(gib ÷ 2)
             heap, swapped = Ref(2gib), Ref(0)
@@ -554,7 +554,7 @@ end
                 return trimmable
             end
             """Record a full collection and return its freed bytes."""
-            release()::Integer = (push!(actions, :release); gib)
+            release()::Integer = (push!(actions, :release); collectable)
             """Report the host swap counter."""
             read_host()::NamedTuple = (; available = 10gib, swapped = swapped[])
             """Report the live heap."""
@@ -589,8 +589,30 @@ end
         for trimmable in (gib ÷ 4, 0)
             memory = run_turn(G.fresh_memory(), 8gib, trimmable)
             @test actions == [:trim, :release]
-            @test memory.fruitless == 0 && memory.fruitless_trims == (trimmable < G.FRUITLESS_BYTES)
+            @test memory.fruitless == 0 && memory.fruitless_trims == 0
         end
+        # Releases that free memory keep their short gap, and a trim still comes before each.
+        memory = G.fresh_memory()
+        for _ in 1:3
+            memory = run_turn(memory, 8gib, 0)
+            @test actions == [:trim, :release]
+            tick[] += (G.RELEASE_GAP + 1) * second
+        end
+        # Under pressure alone, nothing helps, and the releases back off with the trims before them.
+        memory = G.fresh_memory()
+        for fruitless in 1:G.MAX_BACKOFF
+            memory = run_turn(memory, 8gib, 0; collectable = 0)
+            @test actions == [:trim, :release] && memory.fruitless == fruitless
+            tick[] += (G.release_gap(fruitless) - 1) * second
+            memory = run_turn(memory, 8gib, 0; collectable = 0)
+            @test isempty(actions)
+            fruitless < G.MAX_BACKOFF && (tick[] += 2second)
+        end
+        # Swapping starts before the next release is due, and the process has memory to give back again.
+        memory = (; memory..., released = tick[] - 20second, trimmed = tick[] - 20second, swapped_at = tick[])
+        memory = run_turn(memory, 8gib, 2gib)
+        @test actions == [:trim] && last(readings).swapping && last(readings).returned.bytes == 2gib
+        @test memory.fruitless_trims == 0
         run_turn(G.fresh_memory(), gib ÷ 2, 0)
         @test actions == [:release]
     end

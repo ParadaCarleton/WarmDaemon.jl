@@ -386,13 +386,16 @@ function release_due(free::Integer, released::Union{Nothing, Integer}, now::Inte
     return !disabled(limits) && free < limits.pressure && (released === nothing || (now - released) / 1e9 > gap)
 end
 
+"""Check whether `headroom` calls for a release, after the releases that `memory` records."""
+release_due(headroom::Integer, memory::NamedTuple, now::Integer, limits::Limits)::Bool =
+    release_due(headroom, memory.released, now, limits; gap = release_gap(memory.fruitless))
+
 """
-Check whether the box is `short` of memory.
-The box is short when it swaps or headroom falls below the pressure limit.
+Check whether to trim a process on a box that is `short` of memory: it swaps, or a release is due.
 Require at least `TRIM_MIN` reusable bytes.
 Enable these trims when the pressure limit is positive.
 Wait `gap` seconds after the last trim or release completed at `trimmed`.
-A trim cannot return the empty cells of Julia's pool pages, which `held` counts too. So trims that free little back off.
+A trim cannot return the empty cells of Julia's pool pages, which `held` counts too. So trims for swapping that free little back off.
 """
 function trim_due(held::Integer, short::Bool, trimmed::Union{Nothing, Integer}, now::Integer, limits::Limits;
                   gap::Real = RELEASE_GAP)::Bool
@@ -410,7 +413,7 @@ function decide(free::Integer, swapping::Bool, memory::NamedTuple, now::Integer,
     step = bounded_step(free, swapping, limits)
     largest = max(memory.largest, step)
     fruitless = headroom < limits.pressure ? memory.fruitless : 0
-    release_due(headroom, memory.released, now, limits; gap = release_gap(fruitless)) &&
+    release_due(headroom, memory, now, limits) &&
         return (; step, wanted = :release, memory = (; memory.released, largest = step, fruitless))
     excess = !iszero(largest) && (swapping || largest > free)
     excess && return (; step, wanted = :collect, memory = (; memory.released, largest = step, fruitless))
@@ -437,7 +440,8 @@ end
 """
 Read free memory and store the collector step.
 `reusable` gives the bytes the process holds and will reuse, from its live heap (`ReusableReader`).
-Try `trim` first when the box swaps or headroom falls below the pressure limit.
+Try `trim` first when the box swaps or a release is due.
+A trim before a release waits only `RELEASE_GAP`, and leaves the back-off of the trims for swapping alone.
 Read memory again after a trim.
 Execute the action from `decide` and pass the reading to `report`.
 Return the state for the next turn.
@@ -457,12 +461,13 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     previous_largest, trimmed = memory.largest, get(memory, :trimmed, memory.released)
     fruitless_trims = get(memory, :fruitless_trims, 0)
     returned = freed = nothing
-    short = swap.swapping || headroom < limits.pressure
-    if trim_due(held, short, trimmed, now, limits; gap = release_gap(fruitless_trims))
+    releasing = release_due(headroom, memory, now, limits)
+    gap = releasing ? RELEASE_GAP : release_gap(fruitless_trims)
+    if trim_due(held, swap.swapping || releasing, trimmed, now, limits; gap)
         set_increment(bounded_step(headroom + held, swap.swapping, limits))
         returned = timed_bytes(trim, clock)
         trimmed = clock()
-        fruitless_trims = count_fruitless(fruitless_trims, returned.bytes)
+        releasing || (fruitless_trims = count_fruitless(fruitless_trims, returned.bytes))
         host = read_host()
         now = clock()
         # Take the rate since the last turn: over a short trim alone, a few pages would count as a burst.
