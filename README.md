@@ -201,8 +201,10 @@ The daemon adjusts Julia's heap target increment based on available memory on Li
 It does this while a `warmd run` or `warmd test` job runs.
 This lets the heap grow further between collections when memory is available.
 The governor uses Julia's default target during detected swap bursts.
-During such a burst, or with less than 1 GiB free, the governor first trims: it returns unused memory to the OS.
-A trim stops no Julia thread. It needs an estimate of at least 1 GiB of reusable memory.
+During such a burst, or with less than 1 GiB free, the governor first tries a trim.
+A trim returns unused memory to the OS.
+Julia threads can continue during a trim.
+A trim needs an estimate of at least 1 GiB of reusable memory.
 It waits at least 10 seconds after the last trim or pressure release in the job.
 A pressure limit of zero disables trims.
 By default, it subtracts 10% of total RAM from available host memory before applying any cgroup limit.

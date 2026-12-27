@@ -387,7 +387,9 @@ function release_due(free::Integer, released::Union{Nothing, Integer}, now::Inte
 end
 
 """
-Check whether the box is `short` of memory (it swaps, or a release is near) while the process holds at least `TRIM_MIN` reusable bytes.
+Check whether the box is `short` of memory.
+The box is short when it swaps or headroom falls below the pressure limit.
+Require at least `TRIM_MIN` reusable bytes.
 Enable these trims when the pressure limit is positive.
 Wait `gap` seconds after the last trim or release completed at `trimmed`.
 A trim cannot return the empty cells of Julia's pool pages, which `held` counts too. So trims that free little back off.
@@ -418,7 +420,7 @@ end
 """Ignore a reading: the default `report` of a turn."""
 discard(::NamedTuple)::Nothing = nothing
 
-"""The bytes the kernel would still give this process: the host's `available` bytes less the guard's reserve, under each cgroup limit."""
+"""Subtract the guard's reserve from the host's `available` bytes. Apply each cgroup limit."""
 function kernel_headroom(mount::AbstractString, group::AbstractString, available::Integer, limits::Limits)::Integer
     # Without a v2 path, retain libuv's cgroup v1 bound.
     process_available = Sys.islinux() && isempty(group) ? Int(Sys.free_memory()) : typemax(Int)
@@ -433,10 +435,12 @@ function timed_bytes(action::Action, clock::Clock)::NamedTuple where {Action, Cl
 end
 
 """
-Read the free memory, store its step and do what `decide` asks, passing each decision to `report`; return the next memory.
+Read free memory and store the collector step.
 `reusable` gives the bytes the process holds and will reuse, from its live heap (`ReusableReader`).
-While the box swaps or headroom is under the pressure limit, `trim` first gives them back and returns their count (`trim_due`).
-`decide` reads the memory after the trim: `release`, whose full collection stops every thread, runs only when the trim gave too little.
+Try `trim` first when the box swaps or headroom falls below the pressure limit.
+Read memory again after a trim.
+Execute the action from `decide` and pass the reading to `report`.
+Return the state for the next turn.
 """
 function turn!(mount::AbstractString, group::AbstractString, set_increment::Setter, release::Release, memory::NamedTuple,
                limits::Limits; reusable::Reusable, trim::Trim = trim_host_memory,
