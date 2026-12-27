@@ -510,6 +510,8 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
         now = clock()
         # Take the rate since the last turn: over a short trim alone, a few pages would count as a burst.
         swap = swap_reading((; memory..., swap.swapped_at), host.swapped, trimmed, now)
+        # Keep the turn's earlier override and its last observed compile. Debounce against the preceding turn.
+        compile = compile_reading((; memory..., compile.compiling, compile.compiled_at), count_compiling()::Integer, now)
         headroom = kernel_headroom(mount, group, host.available, limits)
         live = read_live()::Integer
         held = reusable(live)::Int
