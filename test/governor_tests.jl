@@ -494,9 +494,11 @@ end
         @test trims[] == 1 && !last(readings).trimming
         run_turn((; G.fresh_memory()..., largest = 4gib), 2gib)
         @test trims[] == 2 && last(readings).wanted === :collect
-        # A release trims by itself.
-        run_turn(G.fresh_memory(), 0)
+        # A release trims by itself and starts the trim cooldown.
+        released = run_turn(G.fresh_memory(), 0)
         @test trims[] == 2 && last(readings).wanted === :release
+        run_turn(released, 2gib)
+        @test trims[] == 2 && !last(readings).trimming
     end
 end
 

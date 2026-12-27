@@ -424,7 +424,7 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     live = ccall(:jl_gc_live_bytes, Int64, ())
     held = reusable(live)::Int
     free = headroom + held
-    previous_largest, trimmed = memory.largest, get(memory, :trimmed, nothing)
+    previous_largest, trimmed = memory.largest, get(memory, :trimmed, memory.released)
     (; step, wanted, memory) = decide(free, swapping, memory, now, limits; headroom)
     set_increment(step)
     trimming = wanted !== :release && trim_due(held, swapping, trimmed, now, limits)
@@ -438,7 +438,8 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     if wanted === :release
         freed = release()::Integer
         fruitless = freed < FRUITLESS_BYTES ? min(memory.fruitless + 1, MAX_BACKOFF) : 0
-        memory = (; memory..., released = time_ns(), fruitless)
+        trimmed = time_ns()
+        memory = (; memory..., released = trimmed, fruitless)
     end
     report((; at = now, free, reusable = held, live = Int(live), swapping, step, wanted, trimming))
     return (; memory..., swapped, read_at, swapped_at, trimmed)
