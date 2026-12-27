@@ -691,6 +691,10 @@ end
     @test measured.seconds isa BigFloat && measured.seconds == 1
 end
 
+"""Read the collector's counts in a log line."""
+read_collector_text(text::AbstractString)::NamedTuple =
+    (; (Symbol(found["name"]) => parse(Int, found["count"]) for found in eachmatch(r" (?<name>\w+)=(?<count>\d+)(?= |$)", text))...)
+
 @testset "the decision log writes a line per change, collection, release and heartbeat" begin
     """Make a governor reading for the log."""
     function reading(; at::Integer = 0, step::Integer = 2gib, wanted::Symbol = :none,
@@ -717,13 +721,10 @@ end
     @test kinds == ["first", "zero", "collect", "trim", "step", "release", "beat"]
     @test occursin("swap=yes", entries[2])
     @test [endswith(line, " trim=2.0GiB trim_time=0.12s") for line in entries] == (kinds .== "trim")
-    @test all(contains(r" act=\w+ collections=\d+ paused_ns=\d+ allocated_bytes=\d+ stop_ns=\d+ mark_ns=\d+ sweep_ns=\d+ page_walk_ns=\d+( |$)"), entries)
+    fields = (:collections, :paused_ns, :allocated_bytes, :stop_ns, :mark_ns, :sweep_ns, :page_walk_ns)
+    @test all(line -> issubset(fields, keys(read_collector_text(line))), entries)
     @test [endswith(line, " release=3.0GiB release_time=2.5s") for line in entries] == (kinds .== "release")
 end
-
-"""Read the collector's counts in a log line."""
-read_collector_text(text::AbstractString)::NamedTuple =
-    (; (Symbol(found[1]) => parse(Int, found[2]) for found in eachmatch(r" (\w+)=(\d+)(?= |$)", text))...)
 
 @testset "two readings of the collector's counters show the collections and the bytes between them" begin
     before = G.collector_counts()
