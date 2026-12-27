@@ -2985,6 +2985,28 @@ def test_a_live_first_load_of_a_trigger_after_an_edit_extends_the_new_function(t
 
 
 @JULIA_TESTS
+def test_a_live_extension_that_fails_halfway_leaves_no_method_behind(tmp_path: Path) -> None:
+    """Regression: a method that an extension gave its parent before it threw stayed after the fix removed it."""
+    repo, trigger = tmp_path / "repo", 'Trigger = "3c9e7a5d-1b2f-4d6e-8a0c-5e7f9b1d3a2c"\n'
+    extension = "module ToyTriggerExt\nusing Toy, Trigger\n{}\nend\n"
+    files = {"Toy/Project.toml": LIVE_FILES["Toy/Project.toml"] + "\n[weakdeps]\n" + trigger + '\n[extensions]\nToyTriggerExt = "Trigger"\n',
+             "Toy/src/Toy.jl": "module Toy\nend\n", "Toy/ext/ToyTriggerExt.jl": extension.format(""),
+             "Toy/test/Project.toml": LIVE_FILES["Toy/test/Project.toml"].replace("[deps]\n", "[deps]\n" + trigger) + 'Trigger = {path = "../../Trigger"}\n',
+             "Trigger/Project.toml": 'name = "Trigger"\nuuid = "3c9e7a5d-1b2f-4d6e-8a0c-5e7f9b1d3a2c"\nversion = "0.1.0"\n',
+             "Trigger/src/Trigger.jl": "module Trigger\nend\n", "args.jl": LIVE_FILES["args.jl"],
+             "trigger.jl": 'using Toy, Trigger\nprintln("LEVEL ", Base.invokelatest(Toy.level, 1))\n'}
+    with own_daemon(repo, files, LIVE_CONFIG) as state:
+        assert live_client((state, repo), "run", "args.jl").returncode == 0
+        pid = daemon_pid(state)
+        (repo / "Toy/src/Toy.jl").write_text("module Toy\nlevel(x) = 0\nend\n")
+        (repo / "Toy/ext/ToyTriggerExt.jl").write_text(extension.format('Toy.level(::Int) = 1\nerror("halfway")'))
+        assert live_client((state, repo), "run", "trigger.jl").returncode == 1
+        (repo / "Toy/ext/ToyTriggerExt.jl").write_text(extension.format(""))
+        done = live_client((state, repo), "run", "trigger.jl")
+        assert done.returncode == 0 and "LEVEL 0" in done.stdout and daemon_pid(state) == pid, done.stdout + done.stderr
+
+
+@JULIA_TESTS
 def test_a_live_run_writes_a_relative_output_into_the_job_directory(live: tuple[Path, Path]) -> None:
     """Regression: the daemon ran scripts in its tree, so a relative output path wrote into home."""
     state, repo = live

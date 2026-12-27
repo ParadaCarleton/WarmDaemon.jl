@@ -16,6 +16,56 @@ function replace_file(path::String, text::String)::Nothing
     return nothing
 end
 
+@testset "overlapping loads from source leave compiled modules on" begin
+    compiled() = Base.JLOptions().use_compiled_modules
+    before = compiled()
+    started, ended = [Base.Event() for _ in 1:2], [Base.Event() for _ in 1:2]
+    # As Julia does while it evaluates a package, each load drops the lock.
+    loads = [Threads.@spawn @lock Base.require_lock W.from_source() do
+        unlock(Base.require_lock)
+        notify(started[number])
+        wait(ended[number])
+        lock(Base.require_lock)
+        compiled()
+    end for number in 1:2]
+    foreach(wait, started)
+    for number in 1:2
+        @test compiled() == 0
+        notify(ended[number])
+        @test fetch(loads[number]) == 0
+    end
+    @test compiled() == before
+end
+
+@testset "an extension declared by an edit is held before Revise can load it" begin
+    tree = mktempdir()
+    _, parent = load_gate_package(tree, "GateDeclaringParent")
+    _, trigger = load_gate_package(tree, "GateDeclaredTrigger")
+    parent_id, trigger_id = Base.PkgId(parent), Base.PkgId(trigger)
+    @test all(id -> haskey(W.Revise.pkgdatas, id), (parent_id, trigger_id))
+    open(joinpath(tree, "GateDeclaringParent", "Project.toml"), "a") do io
+        println(io, "[weakdeps]\nGateDeclaredTrigger = \"$(trigger_id.uuid)\"\n[extensions]\nGateDeclaredExt = \"GateDeclaredTrigger\"")
+    end
+    try
+        W.hold_extensions!(tree)
+        @test [extension.id.name for extension in W.HELD_EXTENSIONS] == ["GateDeclaredExt"]
+        @test !any(extension -> extension.id.name == "GateDeclaredExt", Iterators.flatten(values(Base.EXT_DORMITORY)))
+    finally
+        empty!(W.HELD_EXTENSIONS)
+        filter!(!=(tree), LOAD_PATH)
+    end
+end
+
+@testset "a package that a run loads counts as edited only after an edit" begin
+    tree = mktempdir()
+    source, package = load_gate_package(tree, "GateLoadedInRun")
+    W.record_load_stamps!(Base.PkgId(package))
+    @test !any(W.edited_since_read, W.source_stamps(tree))
+    replace_file(source, "module GateLoadedInRun\nanswer() = 2\nend\n")
+    @test any(W.edited_since_read, W.source_stamps(tree))
+    filter!(!=(tree), LOAD_PATH)
+end
+
 @testset "a held extension does not hide a registered initializer failure" begin
     tree = mktempdir()
     _, parent = load_gate_package(tree, "GateInitParent")

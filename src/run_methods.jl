@@ -144,6 +144,16 @@ function shared_files(script_run::ScriptRun)::Set{Symbol}
     return shared
 end
 
+"""Delete `method`, unless the code that defined it has deleted it."""
+function delete_enabled_method(method::Method)::Nothing
+    try
+        Base.delete_method(method)
+    catch problem
+        problem isa ErrorException && occursin("already disabled", problem.msg) || rethrow()
+    end
+    return nothing
+end
+
 """
 Delete the methods that `script_run` gave to other modules, including shadowed methods.
 Julia can call the original methods again after cleanup.
@@ -156,14 +166,7 @@ function delete_lent_methods!(script_run::ScriptRun)::Union{Nothing, String}
     isempty(shared) || return "a script and other code both include $(join(sort!(collect(shared)), ", ")), so its methods can be either's"
     (; lent, unknown) = given_methods(script_run)
     isempty(unknown) || return "the script or a package defined $(first(unknown)), and warmd cannot tell which"
-    for method in lent
-        try
-            Base.delete_method(method)
-        catch problem
-            # The run itself deleted this one.
-            problem isa ErrorException && occursin("already disabled", problem.msg) || rethrow()
-        end
-    end
+    foreach(delete_enabled_method, lent)
     isempty(lent) || announce_code_change!()
     return nothing
 end

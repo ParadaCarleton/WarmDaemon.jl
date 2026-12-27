@@ -295,6 +295,28 @@ end
 """Whether this daemon has applied an edit to the tree's sources."""
 const REVISED = Ref(false)
 
+"""
+Each file's stamp from when a run loaded its package. The next gate queues such a file, since a sync can fall between the
+load and the stamp; these stamps only tell whether that is an edit.
+"""
+const LOAD_STAMPS = Dict{String, Tuple{UInt64, Float64, Int64}}()
+
+"""Record the stamps of the files that Revise tracks for the package `id`, which has just loaded."""
+function record_load_stamps!(id::Base.PkgId)::Nothing
+    @lock Revise.revise_lock begin
+        data = get(Revise.pkgdatas, id, nothing)
+        isnothing(data) && return nothing
+        for full in joinpath.(Revise.basedir(data), Revise.srcfiles(data))
+            LOAD_STAMPS[full] = file_stamp(full)
+        end
+    end
+    return nothing
+end
+
+"""Whether `source` differs from what the daemon read, at the last gate or when a run loaded its package."""
+edited_since_read(source::StampedSource)::Bool =
+    get(READ_STAMPS, source.full, get(LOAD_STAMPS, source.full, nothing)) != source.stamp
+
 """Reason to restart before the next request: a failed revision, or a run whose methods cannot be told from a package's."""
 const RESTART_REASON = Ref{Union{Nothing, String}}(nothing)
 
@@ -339,8 +361,8 @@ function apply_edits(tree::AbstractString)::Union{Nothing, String}
             broken = syntax_problems(sources, edited)
             isempty(broken) || return "Syntax errors, so no edit was applied:\n" * join(broken, "\n")
             world = Base.get_world_counter()
+            REVISED[] |= any(edited_since_read, edited)
             changed = stamp_and_queue!(sources, edited) > 0
-            REVISED[] |= changed
             changed |= follow_environment!(tree)
             REVISED[] && hold_extensions!(tree)  # first: Revise retries Julia's failed extensions
             problem = revise_pending!()
@@ -363,6 +385,8 @@ function apply_edits(tree::AbstractString)::Union{Nothing, String}
         catch problem
             forget_setups!()
             "Revise failed:\n" * sprint(showerror, problem, catch_backtrace())
+        finally
+            flush(JOURNAL[])
         end
     end
 end

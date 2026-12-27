@@ -13,10 +13,13 @@ function in_tree(id::Base.PkgId, tree::AbstractString)::Bool
 end
 
 """
-Hold waiting extensions and failed extensions with no loaded module.
+Hold waiting extensions and failed extensions with no loaded module. Register the tree's newly declared extensions first,
+since Revise would register one after its edits and load it in a worker.
 Keep registered failures in Julia's list for warmd's initializer check.
 """
 function hold_extensions!(tree::AbstractString)::Nothing
+    packages = @lock Revise.revise_lock collect(keys(Revise.pkgdatas))
+    @lock Base.require_lock foreach(Base.insert_extension_triggers, filter(id -> in_tree(id, tree), packages))
     @lock Base.require_lock for waiting in [collect(values(Base.EXT_DORMITORY)); [Base.EXT_DORMITORY_FAILED]]
         union!(HELD_EXTENSIONS, filter(waiting) do extension
             !Base.root_module_exists(extension.id) && any(
@@ -27,17 +30,41 @@ function hold_extensions!(tree::AbstractString)::Nothing
     return nothing
 end
 
-"""Run `load` while Julia loads each package from source, without the cache of compiled packages."""
+"""The loads from source under way, and Julia's option from before the first of them. Guarded by `Base.require_lock`."""
+const SOURCE_LOADS = Ref((; running = 0, compiled_modules = Int8(0)))
+
+"""
+Run `load` while Julia loads each package from source, without the cache of compiled packages. The caller holds
+`Base.require_lock`. Julia drops that lock while it evaluates a package, so loads can overlap: the last one to end
+restores the option.
+"""
 function from_source(load::Function)::Any
+    Base.assert_havelock(Base.require_lock)
     field = Base.fieldindex(Base.JLOptions, :use_compiled_modules)
-    option = Ptr{fieldtype(Base.JLOptions, field)}(cglobal(:jl_options)) + fieldoffset(Base.JLOptions, field)
-    previous = unsafe_load(option)
+    option = Ptr{Int8}(cglobal(:jl_options)) + fieldoffset(Base.JLOptions, field)
+    (; running, compiled_modules) = SOURCE_LOADS[]
+    SOURCE_LOADS[] = (; running = running + 1, compiled_modules = running == 0 ? unsafe_load(option) : compiled_modules)
     unsafe_store!(option, 0)
     try
         return load()
     finally
-        unsafe_store!(option, previous)
+        (; running, compiled_modules) = SOURCE_LOADS[]
+        SOURCE_LOADS[] = (; running = running - 1, compiled_modules)
+        running == 1 && unsafe_store!(option, compiled_modules)
     end
+end
+
+"""Undo a failed load of the package `id` that began at `world`: delete its methods, and Revise's records of its files."""
+function forget_failed_load!(id::Base.PkgId, world::UInt)::Nothing
+    partial = Method[]
+    Base.visit(Core.methodtable) do method
+        method.primary_world > world && Base.PkgId(Base.moduleroot(method.module)) == id && push!(partial, method)
+        return
+    end
+    foreach(delete_enabled_method, partial)
+    # Else Revise tracks each file twice after a later load, and deletes each edited method twice.
+    Revise.remove_from_included_files(Symbol(id.name))
+    return nothing
 end
 
 """Load each held extension whose triggers are loaded. One that fails joins Julia's failed extensions."""
@@ -50,15 +77,18 @@ function load_held_extensions!()::Nothing
         end
         filter!(!in(ready), HELD_EXTENSIONS)
         for extension in sort!(ready; by = extension -> extension.n_total_triggers)
+            world = Base.get_world_counter()
             loaded = from_source(() -> Base.run_extension_callbacks(extension))
             loaded && continue
             push!(Base.EXT_DORMITORY_FAILED, extension)
-            # Else Revise tracks each file twice after a later load, and deletes each edited method twice.
-            Revise.remove_from_included_files(Symbol(extension.id.name))
+            Base.invokelatest(forget_failed_load!, extension.id, world)
         end
     end
     return nothing
 end
 
 """Julia calls this after each package that it loads: the package can be the last trigger of a held extension."""
-note_loaded_package(::Base.PkgId)::Nothing = load_held_extensions!()
+function note_loaded_package(id::Base.PkgId)::Nothing
+    record_load_stamps!(id)
+    return load_held_extensions!()
+end
