@@ -55,12 +55,13 @@ function from_source(load::Function)::Any
 end
 
 """
-Undo a failed load of the package `id` that began at `world`: delete its methods, and Revise's records of its files.
-With those records Revise would track each file twice after a later load, and delete each edited method twice.
-A method that the package evaluated into another module carries one of its files. Two extensions can share a name or include
-the same file, so a method in another extension's module stays.
+Undo a failed load of the package `id`, which began at `world` with the packages `earlier` loaded: delete its methods, and
+Revise's records of its files. With those records Revise would track each file twice after a later load, and delete each
+edited method twice.
+A method that it evaluated into an earlier package carries one of its files. A package that loaded since can include the same
+file, so its methods stay.
 """
-function forget_failed_load!(id::Base.PkgId, world::UInt)::Nothing
+function forget_failed_load!(id::Base.PkgId, world::UInt, earlier::Set{Base.PkgId})::Nothing
     package(mod::Module)::Base.PkgId = Base.PkgId(Base.moduleroot(mod))
     main_file = get(Base.pkgorigins, id, Base.PkgOrigin()).path  # Julia includes it from outside the package
     own_record((mod, file)::Tuple{Module, String})::Bool = package(mod) == id || file == main_file
@@ -72,7 +73,7 @@ function forget_failed_load!(id::Base.PkgId, world::UInt)::Nothing
     partial = Method[]
     Base.visit(Core.methodtable) do method
         owner = package(method.module)
-        own = owner == id || (method.file in files && !haskey(Base.EXT_PRIMED, owner))
+        own = owner == id || (method.file in files && owner in earlier)
         method.primary_world > world && own && push!(partial, method)
         return
     end
@@ -90,11 +91,11 @@ function load_held_extensions!()::Nothing
         end
         filter!(!in(ready), HELD_EXTENSIONS)
         for extension in sort!(ready; by = extension -> extension.n_total_triggers)
-            world = Base.get_world_counter()
+            world, earlier = Base.get_world_counter(), Set(keys(Base.loaded_modules))
             loaded = from_source(() -> Base.run_extension_callbacks(extension))
             loaded && continue
             push!(Base.EXT_DORMITORY_FAILED, extension)
-            Base.invokelatest(forget_failed_load!, extension.id, world)
+            Base.invokelatest(forget_failed_load!, extension.id, world, earlier)
         end
     end
     return nothing

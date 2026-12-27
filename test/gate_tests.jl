@@ -66,21 +66,20 @@ end
     filter!(!=(tree), LOAD_PATH)
 end
 
-@testset "undoing a failed load spares another extension of the same name and a shared file" begin
+@testset "undoing a failed load spares the packages that loaded since, with the same name or a shared file" begin
     host = Module(:GateLevels)
     helper = joinpath(mktempdir(), "helper.jl")
     failed, other = (Base.PkgId(Base.UUID(rand(UInt128)), "GateSharedExt") for _ in 1:2)
     files = Dict(id => joinpath(mktempdir(), "GateSharedExt.jl") for id in (failed, other))
-    world = Base.get_world_counter()
+    world, earlier = Base.get_world_counter(), Set(keys(Base.loaded_modules))
     Core.eval(host, :(level(x) = 0))
     for (id, type) in (failed => Int, other => String)
         Base.pkgorigins[id] = Base.PkgOrigin(files[id], nothing, nothing)
         @lock W.Revise.revise_lock push!(W.Revise.included_files, (Base.__toplevel__, files[id]))
         Base.include_string(host, "level(::$type) = 1", files[id])
     end
-    # Each extension also includes one shared helper into its own module.
+    # Each also includes one shared helper into its own module.
     modules = map((failed, other)) do id
-        Base.EXT_PRIMED[id] = [id]
         identify(uuid::NTuple{2, UInt64}) = ccall(:jl_set_module_uuid, Cvoid, (Any, NTuple{2, UInt64}), Base.__toplevel__, uuid)
         identify(convert(NTuple{2, UInt64}, id.uuid))  # as Julia's loader names a package's module
         extension = try
@@ -93,18 +92,17 @@ end
         extension
     end
     try
-        Base.invokelatest(W.forget_failed_load!, failed, world)
+        Base.invokelatest(W.forget_failed_load!, failed, world, earlier)
         @test Base.invokelatest(() -> (host.level(1), host.level("a"))) == (0, 1)
         recorded = @lock W.Revise.revise_lock last.(W.Revise.included_files)
         @test files[failed] ∉ recorded && files[other] in recorded
         @test [Base.invokelatest(hasmethod, extension.helper, Tuple{}) for extension in modules] == [false, true]
         @test [mod for (mod, file) in W.Revise.included_files if file == helper] == [last(modules)]
         delete!(Base.pkgorigins, other)
-        @test isnothing(Base.invokelatest(W.forget_failed_load!, other, world))  # Julia found no file for it
+        @test isnothing(Base.invokelatest(W.forget_failed_load!, other, world, earlier))  # Julia found no file for it
     finally
         for id in (failed, other)
             delete!(Base.pkgorigins, id)
-            delete!(Base.EXT_PRIMED, id)
             Base.unreference_module(id)
         end
         @lock W.Revise.revise_lock filter!(((_, file),) -> file ∉ (files[other], helper), W.Revise.included_files)
