@@ -1061,6 +1061,48 @@ except BlockingIOError:
     assert subprocess.run(look.split(), capture_output=True, text=True, check=True).stdout == "free\n"
 
 
+def test_a_daemon_pins_the_selected_image_before_the_julia_build_probe(
+    state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = warmd.Home(state / "toy")
+    folder = install(state, stamp_for(make_repo(home.tree))).rename(home.root / "image-first")
+    home.image.symlink_to(folder.name)
+    find_image = warmd.find_image
+
+    def select(home: warmd.Home, tree: Path) -> warmd.Image:
+        """Ensure an installer cannot publish a replacement during selection."""
+        with (home.root / "images.lock").open("a") as publisher:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(publisher, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return find_image(home, tree)
+
+    def probe_build(_julia: list[str]) -> str:
+        """Ensure an installer can publish again without pruning this generation."""
+        with (home.root / "images.lock").open("a") as publisher:
+            fcntl.flock(publisher, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            descriptor = os.open(folder, os.O_RDONLY)
+            try:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(descriptor)
+        return BUILD
+
+    monkeypatch.setattr(warmd, "STATE", state)
+    monkeypatch.setattr(warmd, "memory_budget", lambda: 16 * 2**30)
+    monkeypatch.setattr(warmd, "find_image", select)
+    monkeypatch.setattr(warmd, "julia_build", probe_build)
+    monkeypatch.setenv("WARMD_SUPERVISED", "1")
+    monkeypatch.setenv("WARMD_THREADS", "2")
+    monkeypatch.setenv("PATH", fake_julia(tmp_path, 'touch "$WARMD_STATUS"\nexit 0'))
+    assert warmd.daemon("toy") == 0
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        os.close(descriptor)
+
+
 @pytest.mark.parametrize("linked", [False, True])
 def test_the_daemon_starts_on_the_trees_image_when_its_julia_built_it(state: Path, tmp_path: Path, linked: bool) -> None:
     done, arguments, image = image_start(state, tmp_path, BUILD, linked=linked)

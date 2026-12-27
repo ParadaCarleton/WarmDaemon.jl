@@ -309,6 +309,7 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - Otherwise the start runs on Julia's default image and writes one line to stderr with the reason.
 - To install an image while jobs run, make `image` a link to a new folder that holds both files.
 - Move the link with one rename (Python's `os.replace`). A start follows the link once.
+- Hold the exclusive `images.lock` during publication and pruning. A start holds it shared while it pins the image folder.
 - A daemon holds a shared `flock` on its image's folder. Delete an old folder only while you hold its exclusive lock.
 - A daemon already using a custom image keeps it until its next start.
 
