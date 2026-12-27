@@ -62,7 +62,7 @@ Also each extension that a path package declares, with its triggers.
 Julia takes a package from the first environment that lists it.
 """
 function listed_packages()::Dict{String, Vector{String}}
-    sources, extensions = Dict{Base.PkgId, String}(), Dict{String, String}()
+    sources, extensions = Dict{Base.PkgId, String}(), Dict{Base.PkgId, Dict{String, String}}()
     for manifest in listed_manifests()
         mergewith!((earlier, _) -> earlier, sources, package_sources(manifest))
         mergewith!((earlier, _) -> earlier, extensions, declared_extensions(manifest))
@@ -70,7 +70,7 @@ function listed_packages()::Dict{String, Vector{String}}
     preferences = package_preferences(keys(sources))
     written(id::Base.PkgId)::String = sprint((io, chosen) -> TOML.print(io, chosen; sorted = true), get(preferences, id, Dict{String, Any}()))
     packages = Dict("$(id.name) $(id.uuid)" => [source, written(id)] for (id, source) in sources)
-    return merge!(packages, Dict(extension => [triggers] for (extension, triggers) in extensions))
+    return merge!(packages, Dict(extension => [triggers] for declared in values(extensions) for (extension, triggers) in declared))
 end
 
 """

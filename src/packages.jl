@@ -18,17 +18,18 @@ path_packages(manifest::AbstractString)::Dict{Base.PkgId, String} =
     Dict{Base.PkgId, String}(id => rstrip(normpath(dirname(manifest), entry["path"]), '/') for (id, entry) in path_entries(manifest))
 
 """
-The extensions that the path packages of `manifest` declare, each with its triggers. The tree hash of any other package
+The extensions that each path package of `manifest` declares, with their triggers. The tree hash of any other package
 covers its extensions. Julia reads a dependency's extensions from the manifest, and those of the active project from its own file.
 """
-function declared_extensions(manifest::AbstractString)::Dict{String, String}
-    declared = Dict{String, String}()
+function declared_extensions(manifest::AbstractString)::Dict{Base.PkgId, Dict{String, String}}
+    declared = Dict{Base.PkgId, Dict{String, String}}()
     folders = path_packages(manifest)
     for (package, entry) in path_entries(manifest)
         project = Base.env_project_file(folders[package])
+        declared[package] = Dict{String, String}()
         own = project isa String ? TOML.parsefile(project) : Dict{String, Any}()
         for (file, table) in (("project", own), ("manifest", entry)), (extension, triggers) in get(table, "extensions", Dict{String, Any}())
-            declared["$extension of $(package.name) in its $file"] = join(vcat(triggers), " ")
+            declared[package]["$extension of $(package.name) in its $file"] = join(vcat(triggers), " ")
         end
     end
     return declared

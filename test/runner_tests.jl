@@ -1180,7 +1180,14 @@ end
     @test W.Skips.changed_packages(mapped, declaring("KeptExt = [\"Kept\", \"Other\"]\n")) == ["KeptExt"]
     @test W.Skips.changed_packages(mapped, declaring("")) == ["KeptExt"]
     # Julia reads the extensions of a dependency from the manifest, which a merge can leave behind.
-    @test W.Skips.changed_packages(mapped, declaring("KeptExt = \"Kept\"\n", "")) == ["KeptExt"]
+    dropped = declaring("KeptExt = \"Kept\"\n", "")
+    @test W.Skips.changed_packages(mapped, dropped) == ["KeptExt"]
+    # A later environment that still declares it does not count, since Julia takes the package from the first.
+    later = mktempdir()
+    write(joinpath(later, "Project.toml"), "[deps]\n")
+    write(joinpath(later, "Manifest.toml"), "manifest_format = \"2.0\"\n[[deps.Local]]\npath = $(repr(package))\n",
+          "uuid = \"f1f1f1f1-0000-4000-8000-000000000003\"\n[deps.Local.extensions]\nKeptExt = \"Kept\"\n")
+    @test packages_with([environment, later]) == dropped
 end
 
 @testset "an edit in a path package counts unless the package holds the tests" begin
