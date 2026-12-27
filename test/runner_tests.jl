@@ -681,7 +681,8 @@ end
 # The runs can fail, so they run outside any `@testset`.
 const NESTED_SETUP_RUNS = let dir = mktempdir()
     script, path = joinpath(dir, "script.jl"), joinpath(dir, "nested_tests.jl")
-    function passes(import_line::String, setups::String, answer::Int)::Bool
+    """Build the item with the requested imports and setup order. Return whether it sees the current answer."""
+    function passes(import_line::AbstractString, setups::AbstractString, answer::Integer)::Bool
         write(script, "struct Answer\n    number::Int\nend\nread_answer(answer::Answer) = answer.number + $answer\n")
         source = """
         @testsetup module InnerSetup
@@ -697,7 +698,7 @@ const NESTED_SETUP_RUNS = let dir = mktempdir()
         """
         return first(run_items(source; path)).passed
     end
-    [passes(import_line, setups, answer) for import_line in ("using ..InnerSetup: Answer", "import ..InnerSetup: Answer as Answer", "using Main.InnerSetup: Answer")
+    [passes(SubString(import_line), setups, big(answer)) for import_line in ("using ..InnerSetup: Answer", "import ..InnerSetup: Answer as Answer", "using Main.InnerSetup: Answer")
      for setups in ("InnerSetup, OuterSetup", "OuterSetup, InnerSetup") for answer in 1:3]
 end
 
@@ -755,7 +756,7 @@ end
 end
 
 @testset "named imports from Main build and track their setups" begin
-    setups = Dict(
+    setups = IdDict(
         :MainImportOuter => :(module MainImportOuter
             import Main: MainImportInner as Inner
             answer() = Inner.answer()

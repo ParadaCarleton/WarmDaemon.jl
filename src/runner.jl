@@ -199,7 +199,7 @@ end
 """
 The persistent module of setup `name`, evaluated in `Main` again when its source, a file it includes or a setup it uses changed.
 """
-function setup_module(name::Symbol, setups::Dict{Symbol, Expr}, loading::AbstractVector{Symbol} = Symbol[])::Module
+function setup_module(name::Symbol, setups::AbstractDict{Symbol, <:Expr}, loading::AbstractVector{Symbol} = Symbol[])::Module
     haskey(setups, name) || error("no @testsetup named $name")
     name in loading && error("cyclic @testsetup dependency: $(join([loading; name], " -> "))")
     push!(loading, name)
