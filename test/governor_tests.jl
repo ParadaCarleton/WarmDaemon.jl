@@ -717,26 +717,28 @@ end
     @test kinds == ["first", "zero", "collect", "trim", "step", "release", "beat"]
     @test occursin("swap=yes", entries[2])
     @test [endswith(line, " trim=2.0GiB trim_time=0.12s") for line in entries] == (kinds .== "trim")
-    @test all(contains(r" act=\w+ collections=\d+ paused=[\d.]+s allocated=[\d.]+GiB( |$)"), entries)
+    @test all(contains(r" act=\w+ collections=\d+ paused_ns=\d+ allocated_bytes=\d+( |$)"), entries)
     @test [endswith(line, " release=3.0GiB release_time=2.5s") for line in entries] == (kinds .== "release")
 end
 
 @testset "two readings of the collector's counters show the collections and the bytes between them" begin
-    """Read the collections, seconds, and GiB from the counter text."""
+    """Read the collections, nanoseconds, and bytes from the counter text."""
     function read_text(text::AbstractString)::NamedTuple
-        found = something(match(r" collections=(?<collections>\d+) paused=(?<paused>[\d.]+)s allocated=(?<allocated>[\d.]+)GiB$", text))
-        return (; collections = parse(Int, found["collections"]), paused = parse(Float64, found["paused"]),
-                  allocated = parse(Float64, found["allocated"]))
+        found = something(match(r" collections=(?<collections>\d+) paused_ns=(?<paused_ns>\d+) allocated_bytes=(?<allocated_bytes>\d+)$", text))
+        return (; collections = parse(Int, found["collections"]), paused_ns = parse(Int, found["paused_ns"]),
+                  allocated_bytes = parse(Int, found["allocated_bytes"]))
     end
+    small_change = (; collections = 1, paused_ns = 100, allocated_bytes = 1024)
+    @test read_text(G.collector_text(small_change)) == small_change
     before = G.collector_counts()
-    block = zeros(UInt8, gib ÷ 4)
-    Base.donotdelete(block)
+    bytes = 64 * 1024
+    Base.donotdelete(zeros(UInt8, bytes))
     GC.gc(true)
     after = G.collector_counts()
     earlier, later = read_text(G.collector_text(before)), read_text(G.collector_text(after))
-    @test later.collections - earlier.collections == after.collections - before.collections >= 1
-    @test later.paused - earlier.paused ≈ (after.paused_ns - before.paused_ns) / second atol = 0.011
-    @test 0.24 <= later.allocated - earlier.allocated <= 1
+    @test earlier == before && later == after
+    @test later.collections > earlier.collections
+    @test later.allocated_bytes - earlier.allocated_bytes >= bytes
 end
 
 @testset "the log trims to its last megabyte at a job's start" begin

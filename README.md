@@ -233,8 +233,9 @@ The governor logs changes between zero and positive increments, collections, rel
 It also logs a reading after 30 seconds without a log entry.
 Each reading includes the increment, free memory, the reusable part of it, live heap, swap state, and action.
 It also gives the bytes and seconds of a trim and of a release.
-The collector's counters run from the start of the daemon: collections, the seconds they stopped the threads, and allocated bytes.
-Subtract two lines to see how often Julia collected between them, and after how many bytes.
+The collector's counters run from the start of the daemon.
+They count collections, nanoseconds in collection, and bytes allocated by Julia.
+Subtract two readings from the same daemon process to measure collections and allocations between them.
 At the start of a job, the governor trims a log over 4 MiB to its last 1 MiB.
 
 At daemon start, warmd sets Julia's internal heap limit to the budget used to calculate the heap hint.

@@ -563,8 +563,8 @@ end
 
 """Format the collector's cumulative counts."""
 collector_text(counts::NamedTuple = collector_counts())::String =
-    string(" collections=", counts.collections, " paused=", round(counts.paused_ns / 1_000_000_000; digits = 2), "s",
-           " allocated=", gib_text(counts.allocated_bytes))
+    string(" collections=", counts.collections, " paused_ns=", counts.paused_ns,
+           " allocated_bytes=", counts.allocated_bytes)
 
 """The log line of `reading`, tagged `why`, at the wall-clock `time` (Unix seconds), with the collector's `counts`."""
 function decision_line(time::Real, why::Symbol, reading::NamedTuple, counts::NamedTuple)::String
