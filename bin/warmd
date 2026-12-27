@@ -49,8 +49,7 @@ CODE = Path(__file__).resolve().parent.parent
 STATE = Path(os.environ.get("WARMD_STATE", Path.home() / ".local" / "state" / "warmd"))
 CONFIG_FILE, COPIED_LIST = "warmd.toml", ".boxrun-files"
 WAIT_SECONDS = int(os.environ.get("WARMD_WAIT_SECONDS", 7200))
-STOP_REPLY_SECONDS = 420  # default bound for a stop with no active request
-STOP_TEARDOWN_SECONDS = 60  # allow time for supervisor polling and process-tree shutdown
+STOP_REPLY_SECONDS = 420  # past `INTERRUPT_SECONDS` of `src/request.jl`: an interrupted job's end and the end of work that it left
 DAEMON_ABSENCE_SECONDS = 90
 SKIPPED_ENV = {"JULIA_LOAD_PATH", "JULIA_PROJECT", "JULIA_DEPOT_PATH", "PWD", "OLDPWD", "_", "SHLVL",
                "WARMD_CLIENT_PID", "WARMD_CLIENT_LEASE"}
@@ -278,17 +277,6 @@ def send_stop(home: Home, seconds: float) -> None:
         die("timed out waiting for the daemon to stop", 73)
 
 
-def stop_reply_seconds(home: Home) -> float:
-    """Allow the serving daemon's watchdog budget and teardown time for a stop."""
-    try:
-        job = read_job(home)
-        if job is not None:
-            return max(STOP_REPLY_SECONDS, job.kill_seconds + STOP_TEARDOWN_SECONDS)
-    except (OSError, ValueError, TypeError) as problem:
-        print(f"warmd: cannot read the stop budget from {home.job}: {problem}", file=sys.stderr, flush=True)
-    return STOP_REPLY_SECONDS
-
-
 def daemon_alive(home: Home) -> bool:
     """Whether a daemon process holds the daemon lock of `home`, from its start to its exit."""
     try:
@@ -325,7 +313,7 @@ def wait_for_daemon(home: Home, want_hash: str, not_pid: int | None = None) -> S
                 reason = "warmd.toml changed"
             print(f"warmd: {reason}; restarting the daemon", file=sys.stderr, flush=True)
             try:
-                send_stop(home, min(stop_reply_seconds(home), max(1.0, deadline - time.monotonic())))
+                send_stop(home, min(STOP_REPLY_SECONDS, max(1.0, deadline - time.monotonic())))
             except (FileNotFoundError, ConnectionRefusedError, BrokenPipeError, ConnectionResetError):
                 pass  # the daemon is already leaving
             except OSError as problem:
@@ -684,7 +672,7 @@ def stop() -> int:
         require_side_owner(home, lane, config.name)
         if read_status(home) is None:
             die("no daemon answers", 70)
-        send_stop(home, stop_reply_seconds(home))
+        send_stop(home, STOP_REPLY_SECONDS)
     return 0
 
 
