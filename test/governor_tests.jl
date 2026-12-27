@@ -613,6 +613,8 @@ end
         released = run_turn(memory, 8gib, 2gib)
         @test actions == [:release] && released.released !== nothing
         @test last(readings).returned === nothing && last(readings).freed.bytes == gib && last(readings).freed.seconds > 0
+        run_turn(released, 8gib, 2gib)
+        @test isempty(actions)
         # The trim gives too little or nothing, or the process holds too little to trim.
         for trimmable in (gib ÷ 4, 0)
             memory = run_turn(G.fresh_memory(), 8gib, trimmable)
