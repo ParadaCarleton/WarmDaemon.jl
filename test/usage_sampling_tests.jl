@@ -48,16 +48,19 @@ const FOLDED_LINE = r"^[^ ].* \d+$"
     script = """
     using Profile: Profile
     using WarmDaemon: UnwindCache
-    deep(level) = level == 0 ? sum(rand(200)) : deep(level - 1) + 1.0e-9
+    "Give the profiler a recursive stack to sample."
+    function nested_work(depth::Integer)::Real
+        return iszero(depth) ? sum(rand(200)) : nested_work(depth - 1) + 1.0e-9
+    end
     running = Threads.Atomic{Bool}(true)
     sampled = Ref(false)
-    busy = [Threads.@spawn(while running[]; deep(60); end) for _ in 2:Threads.nthreads()]
+    busy = [Threads.@spawn(while running[]; nested_work(60); end) for _ in 2:Threads.nthreads()]
     for round in 1:200
         Profile.init(; n = 40_000_000, delay = 0.0005)
         Profile.start_timer()
         stop_at = time() + 0.004 + 0.002 * rand()
         while time() < stop_at
-            deep(20)
+            nested_work(20)
         end
         sampled[] |= Profile.len_data() > 0
         UnwindCache.stop_sampler()
