@@ -307,7 +307,8 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - An image package that the tree does not list changes nothing for the start. The tree still cannot load it by name.
 - The start refuses the image if a Project or local preferences file sets preferences of an image package.
 - Otherwise the start runs on Julia's default image and writes one line to stderr with the reason.
-- Install an image in a boxrun job. Rename `sysimage.so` into the image folder. Then rename `stamp.toml` into the same folder.
+- To install an image while jobs run, make `image` a link to a folder that holds both files. Move the link with one rename.
+- A start follows the link once. Keep the previous folder: child processes of a running daemon open its file by name.
 - A daemon already using a custom image keeps it until its next start.
 
 ## Profile signals

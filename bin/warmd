@@ -771,9 +771,13 @@ def image_mismatch(tree: Path, manifest: str, julia: str, sources: dict[str, str
 
 
 def find_image(home: Home, tree: Path) -> Image:
-    """The image in `home` when it can serve `tree` (`image_mismatch`); else identity `none` and the reason."""
+    """The image in `home` when it can serve `tree` (`image_mismatch`); else identity `none` and the reason.
+
+    Follow a link once: an install can move it while the daemon starts, and the stamp must describe the file that Julia opens.
+    """
+    folder = home.image.resolve()
     try:
-        text = (home.image / "stamp.toml").read_bytes()
+        text = (folder / "stamp.toml").read_bytes()
     except FileNotFoundError:
         return Image("none", None, "", "no system image installed")
     try:
@@ -785,10 +789,10 @@ def find_image(home: Home, tree: Path) -> Image:
         if image_os is not None and not isinstance(image_os, str):
             raise ValueError("its os field must be a string")
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, KeyError, ValueError) as problem:
-        return Image("none", None, "", f"malformed image stamp {home.image / 'stamp.toml'}: {problem}")
+        return Image("none", None, "", f"malformed image stamp {folder / 'stamp.toml'}: {problem}")
     if image_os is not None and image_os != (host_os := os.uname().sysname):
         return Image("none", None, julia, f"the system image was built for {image_os}, and this box runs {host_os}")
-    path = home.image / "sysimage.so"
+    path = folder / "sysimage.so"
     if not path.is_file():
         return Image("none", None, julia, f"the system image file is missing: {path}")
     if mismatch := image_mismatch(tree, manifest, julia, sources):

@@ -982,6 +982,16 @@ def test_an_image_rejects_invalid_environment_tables(state: Path, tmp_path: Path
     assert found.path is None and "the tree's environment cannot be read" in found.problem
 
 
+def test_an_install_during_a_start_leaves_the_start_its_image(state: Path, tmp_path: Path) -> None:
+    tree, home = make_repo(tmp_path / "tree"), warmd.Home(state / "toy")
+    first = install(state, stamp_for(tree)).rename(state / "toy" / "first")
+    home.image.symlink_to(first)
+    found = warmd.find_image(home, tree)
+    home.image.unlink()
+    home.image.symlink_to(tmp_path)
+    assert found.path == first / "sysimage.so"
+
+
 @pytest.mark.parametrize("stamp", ['julia = 1\nmanifest = "m"\n[sources]\n', 'manifest = "m"\n[sources]\n', 'julia = "x"\nmanifest = "m"\n[sources]\na = 1\n', 'julia = "x"\n[files]\n', "not toml =", "\xff"])
 def test_a_malformed_stamp_serves_no_tree(state: Path, tmp_path: Path, stamp: str) -> None:
     tree = make_repo(tmp_path / "tree")
