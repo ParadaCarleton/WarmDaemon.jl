@@ -192,6 +192,26 @@ end
     @test outcome.passed
 end
 
+@testset "an item runs alone when a nested setup changes the environment" begin
+    item = W.Item("uses a nested environment writer", "", [:EnvironmentOuter], Symbol[], false, :(EnvironmentOuter.update!()))
+    setups = Dict(
+        :EnvironmentOuter => :(module EnvironmentOuter
+            using ..EnvironmentMiddle: update!
+        end),
+        :EnvironmentMiddle => :(module EnvironmentMiddle
+            using ..EnvironmentLeaf: update!
+        end),
+        :EnvironmentLeaf => :(module EnvironmentLeaf
+            update!() = (ENV["WARMD_TEST_NESTED_ENV"] = "changed")
+        end),
+    )
+    @test W.runs_alone(item, setups)
+    setups[:EnvironmentLeaf] = :(module EnvironmentLeaf
+        update!() = nothing
+    end)
+    @test !W.runs_alone(item, setups)
+end
+
 @testset "the runner names a setup in either module layout" begin
     # Julia 1.14 parses `module` as Expr(:module, version, std_imports, name, body) (JuliaLang/julia#60018).
     body = Expr(:block, :(x = 1))
@@ -565,6 +585,30 @@ end
     end
 end
 
+@testset "GPU-only selection follows the setups that an item loads indirectly" begin
+    path = joinpath(mktempdir(TREE), "nested_gpu_tests.jl")
+    write(path, """
+    @testsetup module GpuLeafSetup
+        using LinearAlgebra
+        available() = true
+    end
+    @testsetup module GpuMiddleSetup
+        using ..GpuLeafSetup: available
+    end
+    @testsetup module GpuOuterSetup
+        using ..GpuMiddleSetup: available
+    end
+    @testitem "GPU item through nested setups" setup = [GpuOuterSetup] begin
+        @test GpuOuterSetup.available()
+    end
+    """)
+    gpu_packages = ["LinearAlgebra"]
+    outcome, printed = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.GpuItems,
+        chosen = nothing, start_profile = W.no_profile))
+    @test outcome.passed
+    @test occursin("1 on the GPU", printed)
+end
+
 @testset "GPU-only selection sees setups in explicitly named files" begin
     suite_dir = mktempdir(TREE)
     path = joinpath(mktempdir(TREE), "outside_tests.jl")
@@ -631,6 +675,104 @@ end
 
 @testset "a cached item or setup rebuilds when a file it includes changes" begin
     @test INCLUDE_RUNS == [true, false, false, true]
+end
+
+# Regression: a setup that uses another setup kept the other's old module, so its values had an outdated type.
+# The runs can fail, so they run outside any `@testset`.
+const NESTED_SETUP_RUNS = let dir = mktempdir()
+    script, path = joinpath(dir, "script.jl"), joinpath(dir, "nested_tests.jl")
+    """Build the item with the requested imports and setup order. Return whether it sees the current answer."""
+    function passes(import_line::AbstractString, setups::AbstractString, answer::Integer)::Bool
+        write(script, "struct Answer\n    number::Int\nend\nread_answer(answer::Answer) = answer.number + $answer\n")
+        source = """
+        @testsetup module InnerSetup
+        include($(repr(script)))
+        end
+        @testsetup module OuterSetup
+        $import_line
+        make_answer() = Answer(1)
+        end
+        @testitem "an item reads a value that a setup makes with another setup's type" setup = [$setups] begin
+            @test InnerSetup.read_answer(OuterSetup.make_answer()) == $(answer + 1)
+        end
+        """
+        return first(run_items(source; path)).passed
+    end
+    [passes(SubString(import_line), setups, big(answer)) for import_line in ("using ..InnerSetup: Answer", "import ..InnerSetup: Answer as Answer", "using Main.InnerSetup: Answer")
+     for setups in ("InnerSetup, OuterSetup", "OuterSetup, InnerSetup") for answer in 1:3]
+end
+
+@testset "a setup rebuilds when a setup that it uses changes" begin
+    @test all(NESTED_SETUP_RUNS)
+end
+
+@testset "cyclic setup imports name the cycle" begin
+    setups = Dict(
+        :CycleSetupA => :(module CycleSetupA
+            using ..CycleSetupB
+        end),
+        :CycleSetupB => :(module CycleSetupB
+            using Main.CycleSetupA
+        end),
+    )
+    @test_throws "cyclic @testsetup dependency: CycleSetupA -> CycleSetupB -> CycleSetupA" W.setup_module(:CycleSetupA, setups)
+end
+
+@testset "relative setup imports use the importing module's depth" begin
+    setups = Dict(
+        :ScopedSetupOwner => :(module ScopedSetupOwner
+            module ScopedLocalSetup
+                reading() = 1
+            end
+            module Nested
+                using ..ScopedLocalSetup: reading
+                using ...ScopedMainSetup: offset
+                total() = reading() + offset()
+            end
+        end),
+        :ScopedLocalSetup => :(module ScopedLocalSetup
+            error("the local import must leave this setup alone")
+        end),
+        :ScopedMainSetup => :(module ScopedMainSetup
+            offset() = 2
+        end),
+    )
+    owner = W.setup_module(:ScopedSetupOwner, setups)
+    @test Base.invokelatest(() -> owner.Nested.total()) == 3
+end
+
+@testset "quoted imports do not build setups" begin
+    setups = Dict(
+        :QuotedSetup => :(module QuotedSetup
+            const EXAMPLE = :(using ..UnusedQuotedSetup)
+            ready() = true
+        end),
+        :UnusedQuotedSetup => :(module UnusedQuotedSetup
+            error("quoted code must leave this setup alone")
+        end),
+    )
+    setup = W.setup_module(:QuotedSetup, setups)
+    @test Base.invokelatest(() -> setup.ready())
+end
+
+@testset "named imports from Main build and track their setups" begin
+    setups = IdDict(
+        :MainImportOuter => :(module MainImportOuter
+            import Main: MainImportInner as Inner
+            answer() = Inner.answer()
+        end),
+        :MainImportInner => :(module MainImportInner
+            answer() = 1
+        end),
+    )
+    original = W.setup_module(:MainImportOuter, setups)
+    @test Base.invokelatest(() -> original.answer()) == 1
+    setups[:MainImportInner] = :(module MainImportInner
+        answer() = 2
+    end)
+    rebuilt = W.setup_module(:MainImportOuter, setups)
+    @test rebuilt !== original
+    @test Base.invokelatest(() -> rebuilt.answer()) == 2
 end
 
 @testset "forgetting cached modules clears their include records" begin
@@ -1019,6 +1161,28 @@ end
     chosen = W.Skips.Selection(["first" => "changed", "second" => "edited", "third" => "changed"], Set{String}())
     _, printed = captured(() -> W.print_selection_rules(chosen))
     @test split(chomp(printed), '\n') == ["WARMD-SKIPS keeps 2: changed", "WARMD-SKIPS keeps 1: edited"]
+end
+
+@testset "an item that reaches a setup that it does not list stays out of the map" begin
+    path = joinpath(mktempdir(), "listed_tests.jl")
+    write(path, """
+    @testsetup module MapInner
+    one_more(number) = number + 1
+    end
+    @testsetup module MapOuter
+    using ..MapInner: one_more
+    end
+    @testitem "lists both setups" setup = [MapInner, MapOuter] begin
+        @test MapOuter.one_more(1) == 2
+    end
+    @testitem "lists the outer setup alone" setup = [MapOuter] begin
+        @test MapOuter.one_more(1) == 2
+    end
+    """)
+    outcome, _ = captured(() -> W.run_suite([path]; setup_files = [path],
+        gpu_packages = String[], selection = W.AllItems, chosen = nothing, start_profile = W.no_profile, collect_outcomes = true))
+    @test outcome.passed
+    @test Dict(each.name => isnothing(each.body) for each in outcome.outcomes) == Dict("lists both setups" => false, "lists the outer setup alone" => true)
 end
 
 @testset "ordinary suites do not collect map outcomes" begin

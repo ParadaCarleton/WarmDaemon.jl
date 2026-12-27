@@ -25,8 +25,14 @@ end
 
 """Built items by item name and source hash."""
 const MODULES = Dict{String, BuiltItem}()
-"""Source hash of each setup module `Main` binds."""
-const SETUP_HASHES = Dict{Symbol, UInt}()
+"""A setup module that `Main` binds: its source hash, and the setup modules that it uses."""
+struct BuiltSetup
+    source_hash::UInt
+    uses::Vector{Module}
+end
+
+"""Built setups by name."""
+const SETUPS = Dict{Symbol, BuiltSetup}()
 """Compile share threshold for shared item seconds in the CPU-use window."""
 const COLD_COMPILE_SHARE = 0.1
 """A run is cold only above this many compile seconds: each run compiles milliseconds, a share of short items' seconds."""
@@ -131,19 +137,85 @@ end
 """Whether each file of `files` still holds the content it had at the build."""
 unchanged(files::Dict{String, UInt})::Bool = all(isfile(path) && hash(read(path)) == digest for (path, digest) in files)
 
+"""Return the first name under `Main` in an import from a module `depth` levels below `Main`."""
+function setup_import_root(path::Any, depth::Integer)::Union{Nothing, Symbol}
+    path isa Expr && !isempty(path.args) || return nothing
+    path.head in (:(:), :as) && return setup_import_root(first(path.args), depth)
+    path.head === :. || return nothing
+    if first(path.args) === :Main
+        root = get(path.args, 2, nothing)
+    else
+        index = findfirst(!=(:.), path.args)
+        index == depth + 2 || return nothing
+        root = path.args[index]
+    end
+    return root isa Symbol ? root : nothing
+end
+
+"""Add imports of known setups. Track the scope of relative imports in nested modules."""
+function used_setups!(used::AbstractVector{Symbol}, code::Any, names::AbstractSet{Symbol}, depth::Integer)::Nothing
+    code isa Expr || return nothing
+    code.head in (:quote, :inert) && return nothing
+    if code.head in (:using, :import)
+        for path in code.args
+            if Meta.isexpr(path, :(:)) && Meta.isexpr(first(path.args), :., 1) && only(first(path.args).args) === :Main
+                for imported in Iterators.drop(path.args, 1)
+                    root = import_root(imported)
+                    root in names && push!(used, root)
+                end
+            else
+                root = setup_import_root(path, depth)
+                root in names && push!(used, root)
+            end
+        end
+    elseif code.head === :module
+        used_setups!(used, last(code.args), names, depth + 1)
+    else
+        foreach(part -> used_setups!(used, part, names, depth), code.args)
+    end
+    return nothing
+end
+
+"""Return the setups among `names` imported by the setup module `code`."""
+function used_setups(code::Expr, names::AbstractSet{Symbol})::Vector{Symbol}
+    used = Symbol[]
+    used_setups!(used, code, names, 0)
+    return unique!(used)
+end
+
+"""Return the setup names listed by an item or reached through its setups' imports."""
+function reachable_setups(item::Item, setups::AbstractDict{Symbol, <:Expr})::Set{Symbol}
+    pending = copy(item.setups)
+    reached = Set{Symbol}()
+    while !isempty(pending)
+        name = pop!(pending)
+        name in reached && continue
+        push!(reached, name)
+        haskey(setups, name) && append!(pending, used_setups(setups[name], keys(setups)))
+    end
+    return reached
+end
+
 """
-The persistent module of setup `name`, evaluated in `Main` again when its source or a file it includes changed.
+The persistent module of setup `name`, evaluated in `Main` again when its source, a file it includes or a setup it uses changed.
 """
-function setup_module(name::Symbol, setups::Dict{Symbol, Expr})::Module
+function setup_module(name::Symbol, setups::AbstractDict{Symbol, <:Expr}, loading::AbstractVector{Symbol} = Symbol[])::Module
     haskey(setups, name) || error("no @testsetup named $name")
+    name in loading && error("cyclic @testsetup dependency: $(join([loading; name], " -> "))")
+    push!(loading, name)
+    uses = try
+        [setup_module(used, setups, loading) for used in used_setups(setups[name], keys(setups)) if used !== name]
+    finally
+        pop!(loading)
+    end
     source_hash, record = hash(setups[name]), "setup $name"
-    current = get(SETUP_HASHES, name, nothing) == source_hash && unchanged(INCLUDES[record])
+    current = haskey(SETUPS, name) && SETUPS[name].source_hash == source_hash && SETUPS[name].uses == uses && unchanged(INCLUDES[record])
     if !current
         INCLUDES[record] = recorded_includes() do
             Core.eval(Main, setups[name])
             note_run_module!(Base.invokelatest(getfield, Main, name))
         end
-        SETUP_HASHES[name] = source_hash
+        SETUPS[name] = BuiltSetup(source_hash, uses)
     end
     return Base.invokelatest(getfield, Main, name)
 end
@@ -206,7 +278,7 @@ end
 
 """Drop every cached setup and item module, so the next run builds them against the current code."""
 function forget_setups!()::Nothing
-    empty!(SETUP_HASHES)
+    empty!(SETUPS)
     empty!(MODULES)
     empty!(INCLUDES)
     return nothing
@@ -244,7 +316,7 @@ function needs_gpu(item::Item, setups::AbstractDict{Symbol, <:Expr}, gpu_package
         end
         return any(loads, node.args)
     end
-    return loads(item.body) || any(name -> loads(get(setups, name, nothing)), item.setups)
+    return loads(item.body) || any(name -> loads(get(setups, name, nothing)), reachable_setups(item, setups))
 end
 
 """Symbols whose items run alone: they read process-wide allocation or time counters, or change process-wide state."""
@@ -312,7 +384,7 @@ end
 """Check for a serial-only tag or operation in the item and its setups."""
 function runs_alone(item::Item, setups::AbstractDict{Symbol, <:Expr})::Bool
     :alone in item.tags && return true
-    code = Iterators.flatten(((item.body,), (get(setups, name, nothing) for name in item.setups)))
+    code = Iterators.flatten(((item.body,), (get(setups, name, nothing) for name in reachable_setups(item, setups))))
     saw_read = Ref(false)
     any(node -> uses_alone_symbol(node, true, saw_read), code) && return true
     return saw_read[] && any(may_shadow_environment_read, code)
@@ -406,6 +478,16 @@ shared_end_counters()::SharedEnd = (; wall = time(), cpu = process_cpu_seconds()
 
 """Return the seconds of `timing` before `cutoff`."""
 seconds_before(timing::ItemTiming, cutoff::Real)::Float64 = max(0, min(timing.stopped, cutoff) - timing.started)
+
+"""
+Return `outcomes` without the body of each item that reaches a setup that it does not list.
+The map reads an item's setups from its list, so such an item stays out of the map and always runs.
+"""
+function mappable(outcomes::Union{Nothing, AbstractVector{Skips.Outcome}}, items::AbstractVector{Item}, setups::AbstractDict{Symbol, <:Expr})::Union{Nothing, Vector{Skips.Outcome}}
+    isnothing(outcomes) && return nothing
+    unlisted = Set(item.name for item in items if !issubset(reachable_setups(item, setups), item.setups))
+    return [outcome.name in unlisted ? merge(outcome, (; body = nothing)) : outcome for outcome in outcomes]
+end
 
 """
 Run an item only if admissions are still open when its task starts.
@@ -617,7 +699,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     end
     foreach(line -> println("WARMD-USE ", line), profile_lines)
     println("WARMD-MEM daemon peak RSS $(round(Sys.maxrss() / 2^30; digits = 1)) GiB")
-    return (; passed, cpu_use, warm, outcomes = world_held ? progress.outcomes : nothing, skipped_by_map)
+    return (; passed, cpu_use, warm, outcomes = world_held ? mappable(progress.outcomes, items, setups) : nothing, skipped_by_map)
 end
 
 """Return sorted, absolute test and setup candidate paths under `suite.dir`."""
@@ -708,10 +790,10 @@ Write the map of the whole run `finished`, which started at the world age `world
 Then name each failed item that the box's present map would have skipped.
 """
 function record_map(folder::AbstractString, paths::Skips.Paths, finished::NamedTuple, previous::Union{Nothing, Skips.Selection}, commit::AbstractString, world::UInt)::Nothing
-    setups = Module[Base.invokelatest(getglobal, Main, name) for name in keys(SETUP_HASHES)]
+    setups = Module[Base.invokelatest(getglobal, Main, name) for name in keys(SETUPS)]
     package = Base.loaded_modules[Base.PkgId(Base.UUID(TOML.parsefile(joinpath(SETTINGS[].package, "Project.toml"))["uuid"]), SETTINGS[].package_name)]
     seconds = @elapsed Skips.write_map(SKIP_STORE[], folder, paths, package, setups, finished.outcomes, commit, world)
-    println("WARMD-SKIPS wrote the map of $(count(outcome -> outcome.passed, finished.outcomes)) passed items in $(round(seconds; digits = 1)) s")
+    println("WARMD-SKIPS wrote the map of $(count(outcome -> outcome.passed && !isnothing(outcome.body), finished.outcomes)) passed items in $(round(seconds; digits = 1)) s")
     isnothing(previous) && return nothing
     skipped = skippable_items(previous)
     missed = [outcome.name for outcome in finished.outcomes if !outcome.passed && outcome.name in skipped]
