@@ -66,6 +66,28 @@ end
     filter!(!=(tree), LOAD_PATH)
 end
 
+@testset "undoing a failed load spares another extension of the same name" begin
+    host = Module(:GateLevels)
+    failed, other = (Base.PkgId(Base.UUID(rand(UInt128)), "GateSharedExt") for _ in 1:2)
+    files = Dict(id => joinpath(mktempdir(), "GateSharedExt.jl") for id in (failed, other))
+    world = Base.get_world_counter()
+    Core.eval(host, :(level(x) = 0))
+    for (id, type) in (failed => Int, other => String)
+        Base.pkgorigins[id] = Base.PkgOrigin(files[id], nothing, nothing)
+        @lock W.Revise.revise_lock push!(W.Revise.included_files, (Base.__toplevel__, files[id]))
+        Base.include_string(host, "level(::$type) = 1", files[id])
+    end
+    try
+        Base.invokelatest(W.forget_failed_load!, failed, world)
+        @test Base.invokelatest(() -> (host.level(1), host.level("a"))) == (0, 1)
+        recorded = @lock W.Revise.revise_lock last.(W.Revise.included_files)
+        @test files[failed] ∉ recorded && files[other] in recorded
+    finally
+        foreach(id -> delete!(Base.pkgorigins, id), (failed, other))
+        @lock W.Revise.revise_lock filter!(((_, file),) -> file != files[other], W.Revise.included_files)
+    end
+end
+
 @testset "a held extension does not hide a registered initializer failure" begin
     tree = mktempdir()
     _, parent = load_gate_package(tree, "GateInitParent")

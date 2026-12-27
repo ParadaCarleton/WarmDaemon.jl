@@ -59,17 +59,19 @@ Undo a failed load of the package `id` that began at `world`: delete its methods
 A method that the package evaluated into another module carries one of its files.
 """
 function forget_failed_load!(id::Base.PkgId, world::UInt)::Nothing
-    files = @lock Revise.revise_lock Set{Symbol}(Symbol(file) for (mod, file) in Revise.included_files
-                                                 if startswith(string(mod), id.name) || endswith(file, "$(id.name).jl"))
+    from_package(mod::Module)::Bool = Base.PkgId(Base.moduleroot(mod)) == id
+    # Two extensions can share a name, and Julia includes a package's main file from outside the package.
+    files = @lock Revise.revise_lock Set{Symbol}(Symbol(file) for (mod, file) in Revise.included_files if from_package(mod))
+    push!(files, Symbol(Base.pkgorigins[id].path))
     partial = Method[]
     Base.visit(Core.methodtable) do method
-        own = method.file in files || Base.PkgId(Base.moduleroot(method.module)) == id
+        own = method.file in files || from_package(method.module)
         method.primary_world > world && own && push!(partial, method)
         return
     end
     foreach(delete_enabled_method, partial)
     # Else Revise tracks each file twice after a later load, and deletes each edited method twice.
-    Revise.remove_from_included_files(Symbol(id.name))
+    @lock Revise.revise_lock filter!(((_, file),) -> Symbol(file) ∉ files, Revise.included_files)
     return nothing
 end
 
