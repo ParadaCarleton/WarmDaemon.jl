@@ -17,8 +17,14 @@ struct Item
     body::Expr
 end
 
-"""Item modules by item name and source hash."""
-const MODULES = Dict{String, Module}()
+"""The built module of an item, and the setup modules that its code binds."""
+struct BuiltItem
+    mod::Module
+    setups::Vector{Module}
+end
+
+"""Built items by item name and source hash."""
+const MODULES = Dict{String, BuiltItem}()
 """Source hash of each setup module `Main` binds."""
 const SETUP_HASHES = Dict{Symbol, UInt}()
 """Compile share threshold for shared item seconds in the CPU-use window."""
@@ -151,8 +157,9 @@ end
 """The module of `item` with `__body__` defined, built again when its source, its setups or a file it includes changed."""
 function item_module(item::Item, setups::Dict{Symbol, Expr})::Module
     modules = [setup_module(name, setups) for name in item.setups]
-    key = string(item.name, ":", hash((item.body, modules)))
-    haskey(MODULES, key) && unchanged(INCLUDES[key]) && return MODULES[key]
+    key = string(item.name, ":", hash(item.body))
+    # Modules of one name share a hash, so the setups are compared and kept out of the key.
+    haskey(MODULES, key) && MODULES[key].setups == modules && unchanged(INCLUDES[key]) && return MODULES[key].mod
     mod = Module(:WarmItem)
     note_run_module!(mod)
     included = recorded_includes(() -> build_item!(mod, item))
@@ -161,7 +168,8 @@ function item_module(item::Item, setups::Dict{Symbol, Expr})::Module
         delete!(INCLUDES, old)
     end
     INCLUDES[key] = included
-    return MODULES[key] = mod
+    MODULES[key] = BuiltItem(mod, modules)
+    return mod
 end
 
 """Define in `mod` what `item` needs: `eval`, `include`, its `using`s and hoisted code, then `__body__`."""
