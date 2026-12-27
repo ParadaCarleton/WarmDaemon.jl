@@ -79,6 +79,42 @@ end
     @test G.decide(4gib - 1, 0, false, past_free.memory, second, defaults).wanted === :none
 end
 
+@testset "Julia sizes the collector's step while a job compiles" begin
+    """Take turns `seconds` apart with `counts` compiling tasks. Return each turn's step and action."""
+    function turns(counts::Integer...; seconds::Real = G.INTERVAL)::Vector{Tuple{Int, Symbol}}
+        readings, tick = NamedTuple[], Ref(UInt64(0))
+        mktempdir() do mount
+            foldl(counts; init = G.fresh_memory()) do memory, tasks
+                tick[] += round(UInt64, seconds * second)
+                return G.turn!(mount, "/job", Returns(nothing), Returns(gib), memory, G.Limits(; guard_share = 0);
+                               reusable = Returns(0), report = Base.Fix1(push!, readings), count_compiling = Returns(tasks),
+                               read_host = Returns((available = 20gib, swapped = 0)), read_live = Returns(gib), clock = () -> tick[])
+            end
+        end
+        return [(reading.step, reading.wanted) for reading in readings]
+    end
+    governed, dropped, own = (4gib, :none), (0, :collect), (0, :none)
+    @test turns(0, 3, 0, 1, 0) == fill(governed, 5)  # one reading alone is a short compile
+    @test turns(0, 3, 1, 2) == [governed, governed, dropped, own]
+    @test turns(1, 1, 0, 1; seconds = G.COMPILE_HOLD / 2) == [governed, dropped, own, own]
+    @test turns(1, 1, 0, 0; seconds = G.COMPILE_HOLD / 2) == [governed, dropped, own, governed]
+end
+
+@testset "Julia's count of compiling tasks" begin
+    @test G.compiling_tasks() >= 0
+    # Where Julia has the counter, a generated function reads it from inside its own compile.
+    if G.COMPILING_TASKS() != C_NULL
+        script = """
+        using WarmDaemon: Governor as G
+        const counts = Int[]
+        @generated inside(x) = (push!(counts, G.compiling_tasks()); :x)
+        G.compiling_tasks(); inside(1)
+        print(first(counts))
+        """
+        @test readchomp(`$(Base.julia_cmd()) --startup-file=no --project=$(Base.active_project()) -e $script`) == "1"
+    end
+end
+
 @testset "setting the collector limit preserves the heap hint and allows an explicit full sweep" begin
     script = """
     using Test
@@ -289,7 +325,7 @@ end
         @test length(readings) == 2
         reading = first(readings)
         @test reading.step == 0 && reading.wanted === :release && reading.free < 0 && !reading.swapping
-        @test Set(keys(reading)) == Set((:at, :free, :reusable, :live, :swapping, :step, :wanted, :returned, :freed))
+        @test Set(keys(reading)) == Set((:at, :free, :reusable, :live, :swapping, :compiling, :step, :wanted, :returned, :freed))
         @test last(readings).wanted === :none
     end
 end
@@ -700,14 +736,14 @@ read_collector_text(text::AbstractString)::NamedTuple =
     function reading(; at::Integer = 0, step::Integer = 2gib, wanted::Symbol = :none,
                      swapping::Bool = false, returned::Union{Nothing, NamedTuple} = nothing,
                      freed::Union{Nothing, NamedTuple} = nothing)::NamedTuple
-        return (; at, free = 5gib, reusable = 4gib, live = 18gib, swapping, step, wanted, returned, freed)
+        return (; at, free = 5gib, reusable = 4gib, live = 18gib, swapping, compiling = false, step, wanted, returned, freed)
     end
     stream = IOBuffer()
     log = G.DecisionLog(stream, "governor.log")
     G.record!(log, reading(); time = 0)
     G.record!(log, reading(; at = 5second, step = 3gib); time = 5)  # same class, inside the heartbeat
     initial_line = only(readlines(seekstart(copy(stream))))
-    @test occursin(" first step=2.0GiB free=5.0GiB reusable=4.0GiB live=18.0GiB swap=no act=none", initial_line)
+    @test occursin(" first step=2.0GiB free=5.0GiB reusable=4.0GiB live=18.0GiB swap=no compiling=no act=none", initial_line)
     G.record!(log, reading(; at = 6second, step = 0, swapping = true); time = 6)
     G.record!(log, reading(; at = 7second, step = 0, swapping = true); time = 7)
     G.record!(log, reading(; at = 8second, step = 0, wanted = :collect); time = 8)
