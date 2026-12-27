@@ -277,7 +277,7 @@ end
         @test length(readings) == 2
         reading = first(readings)
         @test reading.step == 0 && reading.wanted === :release && reading.free < 0 && !reading.swapping
-        @test Set(keys(reading)) == Set((:at, :free, :reusable, :live, :swapping, :step, :wanted, :returned))
+        @test Set(keys(reading)) == Set((:at, :free, :reusable, :live, :swapping, :step, :wanted, :returned, :freed))
         @test last(readings).wanted === :none
     end
 end
@@ -452,20 +452,22 @@ end
 
 @testset "a turn steps by memory the process will reuse, and releases by the kernel's headroom" begin
     mktempdir() do mount
-        write(joinpath(mount, "memory.max"), string(10gib, "\n"))
-        write(joinpath(mount, "memory.current"), string(10gib - gib ÷ 2, "\n"))
-        write(joinpath(mount, "memory.stat"), "inactive_file 0\n")
+        group = mkpath(joinpath(mount, "job"))
+        write(joinpath(group, "memory.max"), string(10gib, "\n"))
+        write(joinpath(group, "memory.current"), string(10gib - gib ÷ 2, "\n"))
+        write(joinpath(group, "memory.stat"), "inactive_file 0\n")
         limits = G.Limits(; guard_share = 0)
         readings = NamedTuple[]
-        G.turn!(mount, "", Returns(nothing), Returns(0), G.fresh_memory(), limits;
-                report = Base.Fix1(push!, readings), reusable = Returns(6gib))
+        read_host = Returns((; available = 10gib, swapped = 0))
+        G.turn!(mount, "/job", Returns(nothing), Returns(0), G.fresh_memory(), limits;
+                report = Base.Fix1(push!, readings), reusable = Returns(6gib), trim = Returns(0), read_host)
         reading = only(readings)
         @test reading.reusable == 6gib && reading.free == gib ÷ 2 + 6gib
         @test reading.step == (gib ÷ 2 + 6gib - limits.reserve) ÷ 2
         @test reading.wanted === :release  # half a GiB of headroom is below the pressure line
         empty!(readings)
-        G.turn!(mount, "", Returns(nothing), Returns(0), G.fresh_memory(), limits;
-                report = Base.Fix1(push!, readings), reusable = Returns(0))
+        G.turn!(mount, "/job", Returns(nothing), Returns(0), G.fresh_memory(), limits;
+                report = Base.Fix1(push!, readings), reusable = Returns(0), read_host)
         @test only(readings).step == 0
     end
 end
@@ -483,40 +485,136 @@ end
         group = mkpath(joinpath(mount, "job"))
         write(joinpath(group, "memory.max"), string(10gib, "\n"))
         write(joinpath(group, "memory.stat"), "inactive_file 0\n")
+        increment = Ref(4gib)
         trims, returned, readings = Ref(0), Ref(gib), NamedTuple[]
         tick = Ref(0)
         clock()::Int = (tick[] += second ÷ 100)
         read_host = Returns((; available = 10gib, swapped = 0))
+        """Record the increment that the collector can read."""
+        set_increment(step::Integer)::Nothing = (increment[] = step; nothing)
+        """Check the increment while a trim is in progress."""
+        function trim()::Integer
+            @test increment[] == 0
+            trims[] += 1
+            return returned[]
+        end
         """Run one turn of a swapping box whose cgroup has `room` bytes left."""
         function run_turn(memory::NamedTuple, room::Integer)::NamedTuple
             write(joinpath(group, "memory.current"), string(10gib - room, "\n"))
-            return G.turn!(mount, "/job", Returns(nothing), Returns(gib), (; memory..., swapped_at = tick[]), G.Limits(; guard_share = 0);
-                           reusable = Returns(8gib), trim = () -> (trims[] += 1; returned[]), report = Base.Fix1(push!, readings), read_host, clock)
+            return G.turn!(mount, "/job", set_increment, Returns(gib), (; memory..., swapped_at = tick[]), G.Limits(; guard_share = 0);
+                           reusable = Returns(8gib), trim, report = Base.Fix1(push!, readings), read_host, clock)
         end
         # No earlier step stands, so nothing calls for a collection.
         first_turn = run_turn(G.fresh_memory(), 2gib)
-        @test trims[] == 1 && last(readings).returned == gib && last(readings).wanted === :none
+        @test trims[] == 1 && last(readings).returned.bytes == gib && last(readings).wanted === :none
         run_turn(first_turn, 2gib)
         @test trims[] == 1 && last(readings).returned === nothing
         run_turn((; G.fresh_memory()..., largest = 4gib), 2gib)
         @test trims[] == 2 && last(readings).wanted === :collect
-        # A release trims by itself and starts the trim cooldown.
+        # A release starts the trim cooldown.
         released = run_turn(G.fresh_memory(), 0)
-        @test trims[] == 2 && last(readings).wanted === :release
+        @test trims[] == 3 && last(readings).wanted === :release
         run_turn(released, 2gib)
-        @test trims[] == 2 && last(readings).returned === nothing
+        @test trims[] == 3 && last(readings).returned === nothing
         # Trims that free little back off, and one that frees memory ends the backoff.
         returned[], memory = 0, G.fresh_memory()
         for fruitless in 1:3
             memory = run_turn(memory, 2gib)
-            @test trims[] == 2 + fruitless && memory.fruitless_trims == fruitless
+            @test trims[] == 3 + fruitless && memory.fruitless_trims == fruitless
             tick[] += (G.release_gap(fruitless) - 1) * second
             memory = run_turn(memory, 2gib)
-            @test trims[] == 2 + fruitless
+            @test trims[] == 3 + fruitless
             tick[] += second
         end
         returned[] = gib
         @test run_turn(memory, 2gib).fruitless_trims == 0
+    end
+end
+
+@testset "under pressure a trim comes first, and a full collection only when it gave too little" begin
+    mktempdir() do mount
+        group = mkpath(joinpath(mount, "job"))
+        write(joinpath(group, "memory.max"), string(10gib, "\n"))
+        write(joinpath(group, "memory.stat"), "inactive_file 0\n")
+        """Leave the cgroup `room` bytes."""
+        leave_room(room::Integer)::Integer = write(joinpath(group, "memory.current"), string(10gib - room, "\n"))
+        actions, readings, tick = Symbol[], NamedTuple[], Ref(0)
+        clock()::Integer = (tick[] += second ÷ 100)
+        """Run one turn with half a GiB of room and `held` reusable bytes, where a trim gives back `trimmable` bytes."""
+        function run_turn(memory::NamedTuple, held::Integer, trimmable::Integer; swap_out::Integer = 0, collectable::Integer = gib)::NamedTuple
+            empty!(actions)
+            leave_room(gib ÷ 2)
+            heap, swapped = Ref(2gib), Ref(0)
+            """Return memory while the job collects and the host can swap."""
+            function trim()::Integer
+                push!(actions, :trim)
+                leave_room(gib ÷ 2 + trimmable)
+                heap[] = gib
+                swapped[] = swap_out
+                return trimmable
+            end
+            """Record a full collection and return its freed bytes."""
+            release()::Integer = (push!(actions, :release); collectable)
+            """Report the host swap counter."""
+            read_host()::NamedTuple = (; available = 10gib, swapped = swapped[])
+            """Report the live heap."""
+            read_live()::Integer = heap[]
+            """Reduce reusable credit by the returned bytes after the trim."""
+            reusable(live::Integer)::Integer = held - (live == gib ? trimmable : 0)
+            return G.turn!(mount, "/job", Returns(nothing), release, memory, G.Limits(; guard_share = 0); reusable, trim,
+                           report = Base.Fix1(push!, readings), read_host, read_live, clock)
+        end
+        # The trim lifts headroom past the pressure limit: no thread stops.
+        trimmed = run_turn(G.fresh_memory(), 8gib, 2gib)
+        @test actions == [:trim] && trimmed.released === nothing
+        @test last(readings).wanted === :none && last(readings).free == gib ÷ 2 + 8gib
+        @test last(readings).live == gib && last(readings).reusable == 6gib
+        @test last(readings).returned.bytes == 2gib && last(readings).returned.seconds > 0 && last(readings).freed === nothing
+        """What a governor knows a quarter second after a turn on a box that did not swap."""
+        quiet()::NamedTuple = (; G.fresh_memory()..., swapped = 0, read_at = tick[] - second ÷ 4, swapped_at = nothing)
+        # A swap burst during the trim keeps the collector on its default target.
+        swapping = run_turn(quiet(), 8gib, 2gib; swap_out = gib)
+        @test last(readings).swapping && last(readings).step == 0 && swapping.swapped == gib
+        # The trim lasts 10 ms here, so 1 MiB over the trim alone would count as a burst.
+        still = run_turn(quiet(), 8gib, 2gib; swap_out = 2^20)
+        @test !last(readings).swapping && last(readings).step > 0 && last(readings).wanted === :none && still.swapped == 2^20
+        # The first reading spans 0.27 s and the second 0.31 s. A burst that only the first one shows still counts.
+        run_turn((; quiet()..., swapped = -round(Int, 0.29 * G.SWAP_RATE)), 8gib, 2gib)
+        @test last(readings).swapping && last(readings).step == 0
+        # Pressure is back inside the trim's gap, so the trim did not hold.
+        released = run_turn(trimmed, 8gib, 2gib)
+        @test actions == [:release] && released.released !== nothing
+        @test last(readings).returned === nothing && last(readings).freed.bytes == gib && last(readings).freed.seconds > 0
+        # The trim gives too little or nothing, or the process holds too little to trim.
+        for trimmable in (gib ÷ 4, 0)
+            memory = run_turn(G.fresh_memory(), 8gib, trimmable)
+            @test actions == [:trim, :release]
+            @test memory.fruitless == 0 && memory.fruitless_trims == 0
+        end
+        # Releases that free memory keep their short gap, and a trim still comes before each.
+        memory = G.fresh_memory()
+        for _ in 1:3
+            memory = run_turn(memory, 8gib, 0)
+            @test actions == [:trim, :release]
+            tick[] += (G.RELEASE_GAP + 1) * second
+        end
+        # Under pressure alone, nothing helps, and the releases back off with the trims before them.
+        memory = G.fresh_memory()
+        for fruitless in 1:G.MAX_BACKOFF
+            memory = run_turn(memory, 8gib, 0; collectable = 0)
+            @test actions == [:trim, :release] && memory.fruitless == fruitless
+            tick[] += (G.release_gap(fruitless) - 1) * second
+            memory = run_turn(memory, 8gib, 0; collectable = 0)
+            @test isempty(actions)
+            fruitless < G.MAX_BACKOFF && (tick[] += 2second)
+        end
+        # Swapping starts before the next release is due, and the process has memory to give back again.
+        memory = (; memory..., released = tick[] - 20second, trimmed = tick[] - 20second, swapped_at = tick[])
+        memory = run_turn(memory, 8gib, 2gib)
+        @test actions == [:trim] && last(readings).swapping && last(readings).returned.bytes == 2gib
+        @test memory.fruitless_trims == 0
+        run_turn(G.fresh_memory(), gib ÷ 2, 0)
+        @test actions == [:release]
     end
 end
 
@@ -556,11 +654,19 @@ end
     end
 end
 
+@testset "timing an action keeps the precision of its clock" begin
+    tick = Ref(big(0))
+    measured = G.timed_bytes(Returns(gib), () -> (tick[] += second))
+    @test measured.bytes == gib
+    @test measured.seconds isa BigFloat && measured.seconds == 1
+end
+
 @testset "the decision log writes a line per change, collection, release and heartbeat" begin
     """Make a governor reading for the log."""
     function reading(; at::Integer = 0, step::Integer = 2gib, wanted::Symbol = :none,
-                     swapping::Bool = false, returned::Union{Nothing, Int} = nothing)::NamedTuple
-        return (; at, free = 5gib, reusable = 4gib, live = 18gib, swapping, step, wanted, returned)
+                     swapping::Bool = false, returned::Union{Nothing, NamedTuple} = nothing,
+                     freed::Union{Nothing, NamedTuple} = nothing)::NamedTuple
+        return (; at, free = 5gib, reusable = 4gib, live = 18gib, swapping, step, wanted, returned, freed)
     end
     stream = IOBuffer()
     log = G.DecisionLog(stream, "governor.log")
@@ -571,16 +677,17 @@ end
     G.record!(log, reading(; at = 6second, step = 0, swapping = true); time = 6)
     G.record!(log, reading(; at = 7second, step = 0, swapping = true); time = 7)
     G.record!(log, reading(; at = 8second, step = 0, wanted = :collect); time = 8)
-    G.record!(log, reading(; at = 8second, step = 0, swapping = true, returned = 2gib); time = 8)
+    G.record!(log, reading(; at = 8second, step = 0, swapping = true, returned = (; bytes = 2gib, seconds = 0.125)); time = 8)
     G.record!(log, reading(; at = 9second, step = 1gib); time = 9)
-    G.record!(log, reading(; at = 10second, step = 1gib, wanted = :release); time = 10)
+    G.record!(log, reading(; at = 10second, step = 1gib, wanted = :release, freed = (; bytes = 3gib, seconds = 2.5)); time = 10)
     G.record!(log, reading(; at = 11second, step = 1gib); time = 11)
     G.record!(log, reading(; at = 11second + round(Int, G.HEARTBEAT * second), step = 1gib); time = 41)
     entries = readlines(seekstart(stream))
     kinds = [split(line, ' ')[2] for line in entries]
     @test kinds == ["first", "zero", "collect", "trim", "step", "release", "beat"]
     @test occursin("swap=yes", entries[2])
-    @test [endswith(line, " trim=2.0GiB") for line in entries] == (kinds .== "trim")
+    @test [endswith(line, " trim=2.0GiB trim_time=0.12s") for line in entries] == (kinds .== "trim")
+    @test [endswith(line, " release=3.0GiB release_time=2.5s") for line in entries] == (kinds .== "release")
 end
 
 @testset "the log trims to its last megabyte at a job's start" begin
