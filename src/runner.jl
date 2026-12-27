@@ -155,6 +155,7 @@ end
 """Add imports of known setups. Track the scope of relative imports in nested modules."""
 function used_setups!(used::AbstractVector{Symbol}, code::Any, names::AbstractSet{Symbol}, depth::Integer)::Nothing
     code isa Expr || return nothing
+    code.head in (:quote, :inert) && return nothing
     if code.head in (:using, :import)
         for path in code.args
             root = setup_import_root(path, depth)

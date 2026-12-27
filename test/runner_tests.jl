@@ -740,6 +740,20 @@ end
     @test Base.invokelatest(() -> owner.Nested.total()) == 3
 end
 
+@testset "quoted imports do not build setups" begin
+    setups = Dict(
+        :QuotedSetup => :(module QuotedSetup
+            const EXAMPLE = :(using ..UnusedQuotedSetup)
+            ready() = true
+        end),
+        :UnusedQuotedSetup => :(module UnusedQuotedSetup
+            error("quoted code must leave this setup alone")
+        end),
+    )
+    setup = W.setup_module(:QuotedSetup, setups)
+    @test Base.invokelatest(() -> setup.ready())
+end
+
 @testset "forgetting cached modules clears their include records" begin
     @test !isempty(W.INCLUDES["setup IncludingSetup"])
     @test any(startswith("an item and its setup include files:"), keys(W.INCLUDES))
