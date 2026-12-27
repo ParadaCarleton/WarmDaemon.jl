@@ -476,7 +476,9 @@ end
     @test !G.trim_due(gib - 1, true, nothing, 0, defaults)
     @test !G.trim_due(gib, true, 0, (G.RELEASE_GAP - 1) * second, defaults)
     @test G.trim_due(gib, true, 0, (G.RELEASE_GAP + 1) * second, defaults)
-    @test !G.trim_due(gib, true, nothing, 0, G.Limits(; largest = 0, pressure = 0))
+    @test !G.trim_due(gib, true, nothing, 0, G.Limits(; pressure = 0))
+    @test G.trim_due(gib, true, nothing, 0, G.Limits(; pressure = 4gib))
+    @test !G.trim_due(gib ÷ 2, true, nothing, 0, G.Limits(; pressure = gib ÷ 4))
     mktempdir() do mount
         group = mkpath(joinpath(mount, "job"))
         write(joinpath(group, "memory.max"), string(10gib, "\n"))

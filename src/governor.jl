@@ -15,6 +15,7 @@ using ..WarmDaemon: trim_heap
 const GIB = 2^30
 const INTERVAL = 0.25  # seconds between readings
 const RELEASE_GAP = 10  # seconds between releases, each a full collection
+const TRIM_MIN = GIB  # minimum estimated reusable bytes for a standalone trim
 const FRUITLESS_BYTES = GIB ÷ 4  # a release that frees less than this changes nothing the next one would not
 const MAX_BACKOFF = 4  # fruitless releases in a row that still double the gap: 10 s, 20 s, 40 s, 80 s, 160 s
 const SWAP_HOLD = 10.0  # seconds a swap-out keeps the step at 0: the kernel swaps in bursts
@@ -376,12 +377,12 @@ function release_due(free::Integer, released::Union{Nothing, Integer}, now::Inte
 end
 
 """
-Check whether the box swaps while the process holds at least `limits.pressure` bytes that nothing uses (`held`).
-A trim gives those pages back in about 0.1 s per GiB. A collection alone leaves them resident.
-Wait `RELEASE_GAP` seconds after the last trim, which completed at `trimmed`.
+Check whether the box swaps while the process holds at least `TRIM_MIN` reusable bytes.
+Enable these trims when the pressure limit is positive.
+Wait `RELEASE_GAP` seconds after the last trim or release completed at `trimmed`.
 """
 function trim_due(held::Integer, swapping::Bool, trimmed::Union{Nothing, Integer}, now::Integer, limits::Limits)::Bool
-    return swapping && !iszero(limits.pressure) && held >= limits.pressure &&
+    return swapping && !iszero(limits.pressure) && held >= TRIM_MIN &&
            (trimmed === nothing || (now - trimmed) / 1e9 > RELEASE_GAP)
 end
 
