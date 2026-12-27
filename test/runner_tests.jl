@@ -717,6 +717,29 @@ end
     @test_throws "cyclic @testsetup dependency: CycleSetupA -> CycleSetupB -> CycleSetupA" W.setup_module(:CycleSetupA, setups)
 end
 
+@testset "relative setup imports use the importing module's depth" begin
+    setups = Dict(
+        :ScopedSetupOwner => :(module ScopedSetupOwner
+            module ScopedLocalSetup
+                reading() = 1
+            end
+            module Nested
+                using ..ScopedLocalSetup: reading
+                using ...ScopedMainSetup: offset
+                total() = reading() + offset()
+            end
+        end),
+        :ScopedLocalSetup => :(module ScopedLocalSetup
+            error("the local import must leave this setup alone")
+        end),
+        :ScopedMainSetup => :(module ScopedMainSetup
+            offset() = 2
+        end),
+    )
+    owner = W.setup_module(:ScopedSetupOwner, setups)
+    @test Base.invokelatest(() -> owner.Nested.total()) == 3
+end
+
 @testset "forgetting cached modules clears their include records" begin
     @test !isempty(W.INCLUDES["setup IncludingSetup"])
     @test any(startswith("an item and its setup include files:"), keys(W.INCLUDES))

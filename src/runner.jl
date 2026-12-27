@@ -137,13 +137,42 @@ end
 """Whether each file of `files` still holds the content it had at the build."""
 unchanged(files::Dict{String, UInt})::Bool = all(isfile(path) && hash(read(path)) == digest for (path, digest) in files)
 
-"""The setups among `names` that the `using` and `import` statements in `code` name as `..NAME` or `Main.NAME`."""
-function used_setups(code::Any, names::AbstractSet{Symbol})::Vector{Symbol}
-    code isa Expr || return Symbol[]
-    code.head in (:using, :import) || return unique!(reduce(vcat, (used_setups(part, names) for part in code.args); init = Symbol[]))
-    paths = [Meta.isexpr(imported, (:(:), :as)) ? first(imported.args) : imported for imported in code.args]
-    outside = filter(path -> first(path.args) === :Main || path.args[1:min(2, end)] == [:., :.], paths)
-    return [part for path in outside for part in Iterators.take(Iterators.filter(!in((:., :Main)), path.args), 1) if part in names]
+"""Return the first name under `Main` in an import from a module `depth` levels below `Main`."""
+function setup_import_root(path::Any, depth::Integer)::Union{Nothing, Symbol}
+    path isa Expr && !isempty(path.args) || return nothing
+    path.head in (:(:), :as) && return setup_import_root(first(path.args), depth)
+    path.head === :. || return nothing
+    if first(path.args) === :Main
+        root = get(path.args, 2, nothing)
+    else
+        index = findfirst(!=(:.), path.args)
+        index == depth + 2 || return nothing
+        root = path.args[index]
+    end
+    return root isa Symbol ? root : nothing
+end
+
+"""Add imports of known setups. Track the scope of relative imports in nested modules."""
+function used_setups!(used::AbstractVector{Symbol}, code::Any, names::AbstractSet{Symbol}, depth::Integer)::Nothing
+    code isa Expr || return nothing
+    if code.head in (:using, :import)
+        for path in code.args
+            root = setup_import_root(path, depth)
+            root in names && push!(used, root)
+        end
+    elseif code.head === :module
+        used_setups!(used, last(code.args), names, depth + 1)
+    else
+        foreach(part -> used_setups!(used, part, names, depth), code.args)
+    end
+    return nothing
+end
+
+"""Return the setups among `names` imported by the setup module `code`."""
+function used_setups(code::Expr, names::AbstractSet{Symbol})::Vector{Symbol}
+    used = Symbol[]
+    used_setups!(used, code, names, 0)
+    return unique!(used)
 end
 
 """Return the setup names listed by an item or reached through its setups' imports."""
