@@ -633,6 +633,34 @@ end
     @test INCLUDE_RUNS == [true, false, false, true]
 end
 
+# Regression: a setup that uses another setup kept the other's old module, so its values had an outdated type.
+# The runs can fail, so they run outside any `@testset`.
+const NESTED_SETUP_RUNS = let dir = mktempdir()
+    script, path = joinpath(dir, "script.jl"), joinpath(dir, "nested_tests.jl")
+    function passes(import_line::String, setups::String, answer::Int)::Bool
+        write(script, "struct Answer\n    number::Int\nend\nread_answer(answer::Answer) = answer.number + $answer\n")
+        source = """
+        @testsetup module InnerSetup
+        include($(repr(script)))
+        end
+        @testsetup module OuterSetup
+        $import_line
+        make_answer() = Answer(1)
+        end
+        @testitem "an item reads a value that a setup makes with another setup's type" setup = [$setups] begin
+            @test InnerSetup.read_answer(OuterSetup.make_answer()) == $(answer + 1)
+        end
+        """
+        return first(run_items(source; path)).passed
+    end
+    [passes(import_line, setups, answer) for import_line in ("using ..InnerSetup: Answer", "import ..InnerSetup: Answer as Answer", "using Main.InnerSetup: Answer")
+     for setups in ("InnerSetup, OuterSetup", "OuterSetup, InnerSetup") for answer in 1:3]
+end
+
+@testset "a setup rebuilds when a setup that it uses changes" begin
+    @test all(NESTED_SETUP_RUNS)
+end
+
 @testset "forgetting cached modules clears their include records" begin
     @test !isempty(W.INCLUDES["setup IncludingSetup"])
     @test any(startswith("an item and its setup include files:"), keys(W.INCLUDES))

@@ -25,8 +25,14 @@ end
 
 """Built items by item name and source hash."""
 const MODULES = Dict{String, BuiltItem}()
-"""Source hash of each setup module `Main` binds."""
-const SETUP_HASHES = Dict{Symbol, UInt}()
+"""A setup module that `Main` binds: its source hash, and the setup modules that it uses."""
+struct BuiltSetup
+    source_hash::UInt
+    uses::Vector{Module}
+end
+
+"""Built setups by name."""
+const SETUPS = Dict{Symbol, BuiltSetup}()
 """Compile share threshold for shared item seconds in the CPU-use window."""
 const COLD_COMPILE_SHARE = 0.1
 """A run is cold only above this many compile seconds: each run compiles milliseconds, a share of short items' seconds."""
@@ -131,19 +137,29 @@ end
 """Whether each file of `files` still holds the content it had at the build."""
 unchanged(files::Dict{String, UInt})::Bool = all(isfile(path) && hash(read(path)) == digest for (path, digest) in files)
 
+"""The setups among `names` that the `using` and `import` statements in `code` name as `..NAME` or `Main.NAME`."""
+function used_setups(code::Any, names::AbstractSet{Symbol})::Vector{Symbol}
+    code isa Expr || return Symbol[]
+    code.head in (:using, :import) || return unique!(reduce(vcat, (used_setups(part, names) for part in code.args); init = Symbol[]))
+    paths = [Meta.isexpr(imported, (:(:), :as)) ? first(imported.args) : imported for imported in code.args]
+    outside = filter(path -> first(path.args) === :Main || path.args[1:min(2, end)] == [:., :.], paths)
+    return [part for path in outside for part in Iterators.take(Iterators.filter(!in((:., :Main)), path.args), 1) if part in names]
+end
+
 """
-The persistent module of setup `name`, evaluated in `Main` again when its source or a file it includes changed.
+The persistent module of setup `name`, evaluated in `Main` again when its source, a file it includes or a setup it uses changed.
 """
 function setup_module(name::Symbol, setups::Dict{Symbol, Expr})::Module
     haskey(setups, name) || error("no @testsetup named $name")
+    uses = [setup_module(used, setups) for used in used_setups(setups[name], keys(setups)) if used !== name]
     source_hash, record = hash(setups[name]), "setup $name"
-    current = get(SETUP_HASHES, name, nothing) == source_hash && unchanged(INCLUDES[record])
+    current = haskey(SETUPS, name) && SETUPS[name].source_hash == source_hash && SETUPS[name].uses == uses && unchanged(INCLUDES[record])
     if !current
         INCLUDES[record] = recorded_includes() do
             Core.eval(Main, setups[name])
             note_run_module!(Base.invokelatest(getfield, Main, name))
         end
-        SETUP_HASHES[name] = source_hash
+        SETUPS[name] = BuiltSetup(source_hash, uses)
     end
     return Base.invokelatest(getfield, Main, name)
 end
@@ -206,7 +222,7 @@ end
 
 """Drop every cached setup and item module, so the next run builds them against the current code."""
 function forget_setups!()::Nothing
-    empty!(SETUP_HASHES)
+    empty!(SETUPS)
     empty!(MODULES)
     empty!(INCLUDES)
     return nothing
@@ -708,7 +724,7 @@ Write the map of the whole run `finished`, which started at the world age `world
 Then name each failed item that the box's present map would have skipped.
 """
 function record_map(folder::AbstractString, paths::Skips.Paths, finished::NamedTuple, previous::Union{Nothing, Skips.Selection}, commit::AbstractString, world::UInt)::Nothing
-    setups = Module[Base.invokelatest(getglobal, Main, name) for name in keys(SETUP_HASHES)]
+    setups = Module[Base.invokelatest(getglobal, Main, name) for name in keys(SETUPS)]
     package = Base.loaded_modules[Base.PkgId(Base.UUID(TOML.parsefile(joinpath(SETTINGS[].package, "Project.toml"))["uuid"]), SETTINGS[].package_name)]
     seconds = @elapsed Skips.write_map(SKIP_STORE[], folder, paths, package, setups, finished.outcomes, commit, world)
     println("WARMD-SKIPS wrote the map of $(count(outcome -> outcome.passed, finished.outcomes)) passed items in $(round(seconds; digits = 1)) s")
