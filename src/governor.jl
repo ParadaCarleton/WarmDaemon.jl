@@ -557,7 +557,10 @@ action_text(::AbstractString, ::Nothing)::String = ""
 
 """
 Read the collector's cumulative counts.
-A pause waits for the threads to stop, marks the live objects and sweeps; `page_walk_ns` is the part of a sweep that visits the pool pages.
+`stop_ns` measures the wait for threads to reach a safepoint.
+`paused_ns` measures collection work after the threads stop.
+`mark_ns` and `sweep_ns` measure parts of that work.
+`page_walk_ns` measures the part of sweeping spent on pool pages.
 """
 function collector_counts()::NamedTuple
     counts = Base.gc_num()

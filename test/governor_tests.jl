@@ -739,6 +739,18 @@ read_collector_text(text::AbstractString)::NamedTuple =
     @test spent.mark_ns > 0 && spent.page_walk_ns > 0
     @test spent.mark_ns + spent.sweep_ns <= spent.paused_ns
     @test spent.page_walk_ns <= spent.sweep_ns
+    enabled = GC.enable(false)
+    try
+        counts = Base.gc_num()
+        reading = G.collector_counts()
+        @test reading.paused_ns == counts.total_time
+        @test reading.stop_ns == counts.total_time_to_safepoint
+        @test reading.mark_ns == counts.total_mark_time
+        @test reading.sweep_ns == counts.total_sweep_time
+        @test reading.page_walk_ns == counts.total_sweep_page_walk_time
+    finally
+        GC.enable(enabled)
+    end
 end
 
 @testset "the log trims to its last megabyte at a job's start" begin

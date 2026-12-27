@@ -234,8 +234,11 @@ It also logs a reading after 30 seconds without a log entry.
 Each reading includes the increment, free memory, the reusable part of it, live heap, swap state, and action.
 It also gives the bytes and seconds of a trim and of a release.
 The collector's counters run from the start of the daemon.
-They count collections, nanoseconds in collection, and bytes allocated by Julia.
-Subtract two lines of one job to measure collections and allocations between them.
+They count collections, nanoseconds by phase, and bytes allocated by Julia.
+Add `stop_ns` to `paused_ns` to include the safepoint wait in the collection time.
+`mark_ns` and `sweep_ns` are parts of `paused_ns`.
+`page_walk_ns` is part of `sweep_ns`.
+Subtract two lines of one job to measure collections, phase times, and allocations between them.
 For the whole job, subtract the start line from the end line.
 The end line includes the collection that restores adaptive sizing.
 At the start of a job, the governor trims a log over 4 MiB to its last 1 MiB.
