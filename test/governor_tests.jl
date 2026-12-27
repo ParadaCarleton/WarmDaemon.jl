@@ -550,10 +550,11 @@ end
             return returned[]
         end
         """Run one turn of a swapping box whose cgroup has `room` bytes left."""
-        function run_turn(memory::NamedTuple, room::Integer)::NamedTuple
+        function run_turn(memory::NamedTuple, room::Integer; tasks::Integer = 0)::NamedTuple
             write(joinpath(group, "memory.current"), string(10gib - room, "\n"))
             return G.turn!(mount, "/job", set_increment, Returns(gib), (; memory..., swapped_at = tick[]), G.Limits(; guard_share = 0);
-                           reusable = Returns(8gib), trim, report = Base.Fix1(push!, readings), read_host, clock)
+                           reusable = Returns(8gib), trim, report = Base.Fix1(push!, readings), read_host, clock,
+                           count_compiling = Returns(tasks))
         end
         # No earlier step stands, so nothing calls for a collection.
         first_turn = run_turn(G.fresh_memory(), 2gib)
@@ -583,6 +584,9 @@ end
         trim_increment[] = 2gib
         run_turn(G.fresh_memory(), 6gib)
         @test last(readings).step == 2gib && last(readings).returned.bytes == gib
+        trim_increment[] = 0
+        run_turn((; G.fresh_memory()..., compile_seen = true), 6gib; tasks = 1)
+        @test last(readings).compiling && last(readings).step == 0 && last(readings).returned.bytes == gib
     end
 end
 

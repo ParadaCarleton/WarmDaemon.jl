@@ -49,10 +49,10 @@ disabled(limits::Limits)::Bool = iszero(limits.largest) && iszero(limits.pressur
 
 """
 Limit the collector step to half the free memory above the reserve and to the largest step.
-Return zero when the result is below the smallest step.
+Return zero during the compilation override or when the result is below the smallest step.
 """
-function bounded_step(free::Integer, limits::Limits)::Integer
-    free <= limits.reserve && return 0
+function bounded_step(free::Integer, limits::Limits; compiling::Bool = false)::Integer
+    (compiling || free <= limits.reserve) && return 0
     step = min((free - limits.reserve) ÷ 2, limits.largest)
     return step < limits.smallest ? 0 : Int(step)
 end
@@ -444,7 +444,7 @@ Return the decision and state for the next reading.
 function decide(headroom::Integer, reusable::Integer, swapping::Bool, memory::NamedTuple, now::Integer, limits::Limits;
                 compiling::Bool = false)::NamedTuple
     free = collector_headroom(headroom, reusable, swapping)
-    step = compiling ? 0 : bounded_step(free, limits)
+    step = bounded_step(free, limits; compiling)
     largest = max(memory.largest, step)
     fruitless = headroom < limits.pressure ? memory.fruitless : 0
     release_due(headroom, memory, now, limits) &&
@@ -499,7 +499,7 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     releasing = release_due(headroom, memory, now, limits)
     gap = releasing ? TRIM_GAP : release_gap(fruitless_trims)
     if trim_due(held, swap.swapping || releasing, trimmed, now, limits; gap)
-        trim_step = compile.compiling ? 0 : bounded_step(collector_headroom(headroom, held, swap.swapping), limits)
+        trim_step = bounded_step(collector_headroom(headroom, held, swap.swapping), limits; compile.compiling)
         set_increment(trim_step)
         # A collection during the trim can use this increment.
         memory = (; memory..., largest = max(memory.largest, trim_step))
