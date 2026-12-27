@@ -555,16 +555,22 @@ action_text(name::AbstractString, result::NamedTuple)::String =
     string(" ", name, "=", gib_text(result.bytes), " ", name, "_time=", round(result.seconds; digits = 2), "s")
 action_text(::AbstractString, ::Nothing)::String = ""
 
-"""Read the collector's cumulative counts."""
+"""
+Read the collector's cumulative counts.
+`stop_ns` measures the wait for threads to reach a safepoint.
+`paused_ns` measures collection work after the threads stop.
+`mark_ns` and `sweep_ns` measure parts of that work.
+`page_walk_ns` measures the part of sweeping spent on pool pages.
+"""
 function collector_counts()::NamedTuple
     counts = Base.gc_num()
-    return (; collections = counts.pause, paused_ns = counts.total_time, allocated_bytes = Base.gc_total_bytes(counts))
+    return (; collections = counts.pause, paused_ns = counts.total_time, allocated_bytes = Base.gc_total_bytes(counts),
+            stop_ns = counts.total_time_to_safepoint, mark_ns = counts.total_mark_time, sweep_ns = counts.total_sweep_time,
+            page_walk_ns = counts.total_sweep_page_walk_time)
 end
 
 """Format the collector's cumulative counts."""
-collector_text(counts::NamedTuple = collector_counts())::String =
-    string(" collections=", counts.collections, " paused_ns=", counts.paused_ns,
-           " allocated_bytes=", counts.allocated_bytes)
+collector_text(counts::NamedTuple = collector_counts())::String = join(" $name=$count" for (name, count) in pairs(counts))
 
 """The log line of `reading`, tagged `why`, at the wall-clock `time` (Unix seconds), with the collector's `counts`."""
 function decision_line(time::Real, why::Symbol, reading::NamedTuple, counts::NamedTuple)::String

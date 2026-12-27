@@ -691,6 +691,10 @@ end
     @test measured.seconds isa BigFloat && measured.seconds == 1
 end
 
+"""Read the collector's counts in a log line."""
+read_collector_text(text::AbstractString)::NamedTuple =
+    (; (Symbol(found["name"]) => parse(Int, found["count"]) for found in eachmatch(r" (?<name>\w+)=(?<count>\d+)(?= |$)", text))...)
+
 @testset "the decision log writes a line per change, collection, release and heartbeat" begin
     """Make a governor reading for the log."""
     function reading(; at::Integer = 0, step::Integer = 2gib, wanted::Symbol = :none,
@@ -717,20 +721,12 @@ end
     @test kinds == ["first", "zero", "collect", "trim", "step", "release", "beat"]
     @test occursin("swap=yes", entries[2])
     @test [endswith(line, " trim=2.0GiB trim_time=0.12s") for line in entries] == (kinds .== "trim")
-    @test all(contains(r" act=\w+ collections=\d+ paused_ns=\d+ allocated_bytes=\d+( |$)"), entries)
+    fields = (:collections, :paused_ns, :allocated_bytes, :stop_ns, :mark_ns, :sweep_ns, :page_walk_ns)
+    @test all(line -> issubset(fields, keys(read_collector_text(line))), entries)
     @test [endswith(line, " release=3.0GiB release_time=2.5s") for line in entries] == (kinds .== "release")
 end
 
-"""Read the collections, nanoseconds, and bytes at the end of a log line."""
-function read_collector_text(text::AbstractString)::NamedTuple
-    found = something(match(r" collections=(?<collections>\d+) paused_ns=(?<paused_ns>\d+) allocated_bytes=(?<allocated_bytes>\d+)$", text))
-    return (; collections = parse(Int, found["collections"]), paused_ns = parse(Int, found["paused_ns"]),
-              allocated_bytes = parse(Int, found["allocated_bytes"]))
-end
-
 @testset "two readings of the collector's counters show the collections and the bytes between them" begin
-    small_change = (; collections = 1, paused_ns = 100, allocated_bytes = 1024)
-    @test read_collector_text(G.collector_text(small_change)) == small_change
     before = G.collector_counts()
     bytes = 64 * 1024
     Base.donotdelete(zeros(UInt8, bytes))
@@ -740,6 +736,22 @@ end
     @test earlier == before && later == after
     @test later.collections > earlier.collections
     @test later.allocated_bytes - earlier.allocated_bytes >= bytes
+    spent = map(-, later, earlier)
+    @test spent.mark_ns > 0 && spent.page_walk_ns > 0
+    @test spent.mark_ns + spent.sweep_ns <= spent.paused_ns
+    @test spent.page_walk_ns <= spent.sweep_ns
+    enabled = GC.enable(false)
+    try
+        counts = Base.gc_num()
+        reading = G.collector_counts()
+        @test reading.paused_ns == counts.total_time
+        @test reading.stop_ns == counts.total_time_to_safepoint
+        @test reading.mark_ns == counts.total_mark_time
+        @test reading.sweep_ns == counts.total_sweep_time
+        @test reading.page_walk_ns == counts.total_sweep_page_walk_time
+    finally
+        GC.enable(enabled)
+    end
 end
 
 @testset "the log trims to its last megabyte at a job's start" begin
