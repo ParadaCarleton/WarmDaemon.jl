@@ -539,19 +539,38 @@ end
         actions, readings, tick = Symbol[], NamedTuple[], Ref(0)
         clock()::Int = (tick[] += second ÷ 100)
         """Run one turn with half a GiB of room and `held` reusable bytes, where a trim gives back `trimmable` bytes."""
-        function run_turn(memory::NamedTuple, held::Integer, trimmable::Integer)::NamedTuple
+        function run_turn(memory::NamedTuple, held::Integer, trimmable::Integer; swap_out::Integer = 0)::NamedTuple
             empty!(actions)
             leave_room(gib ÷ 2)
-            trim() = (push!(actions, :trim); leave_room(gib ÷ 2 + trimmable); trimmable)
-            release() = (push!(actions, :release); gib)
-            return G.turn!(mount, "/job", Returns(nothing), release, memory, G.Limits(; guard_share = 0); reusable = Returns(held), trim,
-                           report = Base.Fix1(push!, readings), read_host = Returns((; available = 10gib, swapped = 0)), clock)
+            heap, swapped = Ref(2gib), Ref(0)
+            """Return memory while the job collects and the host can swap."""
+            function trim()::Integer
+                push!(actions, :trim)
+                leave_room(gib ÷ 2 + trimmable)
+                heap[] = gib
+                swapped[] = swap_out
+                return trimmable
+            end
+            """Record a full collection and return its freed bytes."""
+            release()::Integer = (push!(actions, :release); gib)
+            """Report the host swap counter."""
+            read_host()::NamedTuple = (; available = 10gib, swapped = swapped[])
+            """Report the live heap."""
+            read_live()::Integer = heap[]
+            """Reduce reusable credit by the returned bytes after the trim."""
+            reusable(live::Integer)::Integer = held - (live == gib ? trimmable : 0)
+            return G.turn!(mount, "/job", Returns(nothing), release, memory, G.Limits(; guard_share = 0); reusable, trim,
+                           report = Base.Fix1(push!, readings), read_host, read_live, clock)
         end
         # The trim lifts headroom past the pressure limit: no thread stops.
         trimmed = run_turn(G.fresh_memory(), 8gib, 2gib)
         @test actions == [:trim] && trimmed.released === nothing
-        @test last(readings).wanted === :none && last(readings).free == gib ÷ 2 + 2gib + 8gib
+        @test last(readings).wanted === :none && last(readings).free == gib ÷ 2 + 8gib
+        @test last(readings).live == gib && last(readings).reusable == 6gib
         @test last(readings).returned.bytes == 2gib && last(readings).returned.seconds > 0 && last(readings).freed === nothing
+        # A swap burst during the trim keeps the collector on its default target.
+        swapping = run_turn(G.fresh_memory(), 8gib, 2gib; swap_out = gib)
+        @test last(readings).swapping && last(readings).step == 0 && swapping.swapped == gib
         # Pressure is back inside the trim's gap, so the trim did not hold.
         released = run_turn(trimmed, 8gib, 2gib)
         @test actions == [:release] && released.released !== nothing

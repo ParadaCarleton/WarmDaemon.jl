@@ -441,28 +441,33 @@ While the box swaps or headroom is under the pressure limit, `trim` first gives 
 function turn!(mount::AbstractString, group::AbstractString, set_increment::Setter, release::Release, memory::NamedTuple,
                limits::Limits; reusable::Reusable, trim::Trim = trim_host_memory,
                report::Report = discard, read_host::Host = host_memory,
-               clock::Clock = time_ns)::NamedTuple where {Setter, Release, Report, Reusable, Trim, Host, Clock}
+               read_live::Live = () -> ccall(:jl_gc_live_bytes, Int64, ()),
+               clock::Clock = time_ns)::NamedTuple where {Setter, Release, Report, Reusable, Trim, Host, Live, Clock}
     started = clock()
     host = read_host()
     now = clock()
-    (; swapping, swapped, read_at, swapped_at) = swap_reading(memory, host.swapped, started, now)
+    swap = swap_reading(memory, host.swapped, started, now)
     headroom = kernel_headroom(mount, group, host.available, limits)
-    live = ccall(:jl_gc_live_bytes, Int64, ())
+    live = read_live()::Integer
     held = reusable(live)::Int
     previous_largest, trimmed = memory.largest, get(memory, :trimmed, memory.released)
     fruitless_trims = get(memory, :fruitless_trims, 0)
     returned = freed = nothing
-    short = swapping || headroom < limits.pressure
+    short = swap.swapping || headroom < limits.pressure
     if trim_due(held, short, trimmed, now, limits; gap = release_gap(fruitless_trims))
-        set_increment(bounded_step(headroom + held, swapping, limits))
+        set_increment(bounded_step(headroom + held, swap.swapping, limits))
         returned = timed_bytes(trim, clock)
+        trimmed = clock()
         fruitless_trims = count_fruitless(fruitless_trims, returned.bytes)
-        headroom = kernel_headroom(mount, group, read_host().available, limits)
+        host = read_host()
+        now = clock()
+        swap = swap_reading(swap, host.swapped, trimmed, now)
+        headroom = kernel_headroom(mount, group, host.available, limits)
+        live = read_live()::Integer
         held = reusable(live)::Int
-        now = trimmed = clock()
     end
     free = headroom + held
-    (; step, wanted, memory) = decide(free, swapping, memory, now, limits; headroom)
+    (; step, wanted, memory) = decide(free, swap.swapping, memory, now, limits; headroom)
     set_increment(step)
     if wanted === :collect || (wanted === :release && previous_largest > step)
         collect_for_target()
@@ -473,8 +478,8 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
         trimmed = clock()
         memory = (; memory..., released = trimmed, fruitless)
     end
-    report((; at = now, free, reusable = held, live = Int(live), swapping, step, wanted, returned, freed))
-    return (; memory..., swapped, read_at, swapped_at, trimmed, fruitless_trims)
+    report((; at = now, free, reusable = held, live = Int(live), swap.swapping, step, wanted, returned, freed))
+    return (; memory..., swap.swapped, swap.read_at, swap.swapped_at, trimmed, fruitless_trims)
 end
 
 const HEARTBEAT = 30.0  # seconds between log lines while nothing changes
