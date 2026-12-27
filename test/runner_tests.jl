@@ -1163,6 +1163,28 @@ end
     @test split(chomp(printed), '\n') == ["WARMD-SKIPS keeps 2: changed", "WARMD-SKIPS keeps 1: edited"]
 end
 
+@testset "an item that reaches a setup that it does not list stays out of the map" begin
+    path = joinpath(mktempdir(), "listed_tests.jl")
+    write(path, """
+    @testsetup module MapInner
+    one_more(number) = number + 1
+    end
+    @testsetup module MapOuter
+    using ..MapInner: one_more
+    end
+    @testitem "lists both setups" setup = [MapInner, MapOuter] begin
+        @test MapOuter.one_more(1) == 2
+    end
+    @testitem "lists the outer setup alone" setup = [MapOuter] begin
+        @test MapOuter.one_more(1) == 2
+    end
+    """)
+    outcome, _ = captured(() -> W.run_suite([path]; setup_files = [path],
+        gpu_packages = String[], selection = W.AllItems, chosen = nothing, start_profile = W.no_profile, collect_outcomes = true))
+    @test outcome.passed
+    @test Dict(each.name => isnothing(each.body) for each in outcome.outcomes) == Dict("lists both setups" => false, "lists the outer setup alone" => true)
+end
+
 @testset "ordinary suites do not collect map outcomes" begin
     outcome, _ = run_items("@testitem \"no map outcomes\" begin\n    @test true\nend\n")
     @test outcome.passed && isnothing(outcome.outcomes)

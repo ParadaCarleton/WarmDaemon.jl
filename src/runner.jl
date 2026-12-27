@@ -480,6 +480,16 @@ shared_end_counters()::SharedEnd = (; wall = time(), cpu = process_cpu_seconds()
 seconds_before(timing::ItemTiming, cutoff::Real)::Float64 = max(0, min(timing.stopped, cutoff) - timing.started)
 
 """
+Return `outcomes` without the body of each item that reaches a setup that it does not list.
+The map reads an item's setups from its list, so such an item stays out of the map and always runs.
+"""
+function mappable(outcomes::Union{Nothing, AbstractVector{Skips.Outcome}}, items::AbstractVector{Item}, setups::AbstractDict{Symbol, <:Expr})::Union{Nothing, Vector{Skips.Outcome}}
+    isnothing(outcomes) && return nothing
+    unlisted = Set(item.name for item in items if !issubset(reachable_setups(item, setups), item.setups))
+    return [outcome.name in unlisted ? merge(outcome, (; body = nothing)) : outcome for outcome in outcomes]
+end
+
+"""
 Run an item only if admissions are still open when its task starts.
 Close admissions when the item throws.
 """
@@ -689,7 +699,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     end
     foreach(line -> println("WARMD-USE ", line), profile_lines)
     println("WARMD-MEM daemon peak RSS $(round(Sys.maxrss() / 2^30; digits = 1)) GiB")
-    return (; passed, cpu_use, warm, outcomes = world_held ? progress.outcomes : nothing, skipped_by_map)
+    return (; passed, cpu_use, warm, outcomes = world_held ? mappable(progress.outcomes, items, setups) : nothing, skipped_by_map)
 end
 
 """Return sorted, absolute test and setup candidate paths under `suite.dir`."""
