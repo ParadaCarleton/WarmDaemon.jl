@@ -497,7 +497,7 @@ end
         group = mkpath(joinpath(mount, "job"))
         write(joinpath(group, "memory.max"), string(10gib, "\n"))
         write(joinpath(group, "memory.stat"), "inactive_file 0\n")
-        increment = Ref(4gib)
+        increment, trim_increment = Ref(4gib), Ref(0)
         trims, returned, readings = Ref(0), Ref(gib), NamedTuple[]
         tick = Ref(0)
         clock()::Int = (tick[] += second ÷ 100)
@@ -506,7 +506,7 @@ end
         set_increment(step::Integer)::Nothing = (increment[] = step; nothing)
         """Check the increment while a trim is in progress."""
         function trim()::Integer
-            @test increment[] == 0
+            @test increment[] == trim_increment[]
             trims[] += 1
             return returned[]
         end
@@ -540,6 +540,10 @@ end
         end
         returned[] = gib
         @test run_turn(memory, 2gib).fruitless_trims == 0
+        # Headroom permits a step during the trim, even though the box still swaps.
+        trim_increment[] = 2gib
+        run_turn(G.fresh_memory(), 6gib)
+        @test last(readings).step == 2gib && last(readings).returned.bytes == gib
     end
 end
 

@@ -404,6 +404,10 @@ function trim_due(held::Integer, short::Bool, trimmed::Union{Nothing, Integer}, 
            (trimmed === nothing || (now - trimmed) / 1e9 > gap)
 end
 
+"""Count reusable memory toward the collector step outside a swap burst."""
+collector_headroom(headroom::Integer, reusable::Integer, swapping::Bool)::Integer =
+    swapping ? headroom : headroom + reusable
+
 """
 Choose a step and action, then record the next reading's memory. `largest` is the largest step that may stand behind
 the collector's target. Collect when it no longer fits the free memory. `headroom` is the free memory the kernel sees. It
@@ -411,7 +415,7 @@ decides releases, since a trim gives `reusable` memory back. The step counts `re
 swaps: part of the estimate may be in swap, and a small swap-out with much headroom left is no shortage.
 """
 function decide(headroom::Integer, reusable::Integer, swapping::Bool, memory::NamedTuple, now::Integer, limits::Limits)::NamedTuple
-    free = swapping ? headroom : headroom + reusable
+    free = collector_headroom(headroom, reusable, swapping)
     step = bounded_step(free, limits)
     largest = max(memory.largest, step)
     fruitless = headroom < limits.pressure ? memory.fruitless : 0
@@ -465,7 +469,7 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     releasing = release_due(headroom, memory, now, limits)
     gap = releasing ? TRIM_GAP : release_gap(fruitless_trims)
     if trim_due(held, swap.swapping || releasing, trimmed, now, limits; gap)
-        trim_step = bounded_step(swap.swapping ? headroom : headroom + held, limits)
+        trim_step = bounded_step(collector_headroom(headroom, held, swap.swapping), limits)
         set_increment(trim_step)
         # A collection during the trim can use this increment.
         memory = (; memory..., largest = max(memory.largest, trim_step))
