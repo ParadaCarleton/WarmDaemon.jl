@@ -50,6 +50,7 @@ const FOLDED_LINE = r"^[^ ].* \d+$"
     using WarmDaemon: UnwindCache
     deep(level) = level == 0 ? sum(rand(200)) : deep(level - 1) + 1.0e-9
     running = Threads.Atomic{Bool}(true)
+    sampled = Ref(false)
     busy = [Threads.@spawn(while running[]; deep(60); end) for _ in 2:Threads.nthreads()]
     for round in 1:200
         Profile.init(; n = 40_000_000, delay = 0.0005)
@@ -58,12 +59,14 @@ const FOLDED_LINE = r"^[^ ].* \d+$"
         while time() < stop_at
             deep(20)
         end
+        sampled[] |= Profile.len_data() > 0
         UnwindCache.stop_sampler()
         Profile.init(; n = 10_000_000, delay = 0.001)
         println("round ", round)
     end
     running[] = false
     foreach(wait, busy)
+    sampled[] || error("the profiler wrote no samples in 200 rounds")
     println("every sampler ended")
     """
     report = IOBuffer()
