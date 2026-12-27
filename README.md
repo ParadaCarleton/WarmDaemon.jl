@@ -67,6 +67,10 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 | `test.test_suffixes`, `test.setup_suffixes` | Optional file suffixes of test and setup files |
 | `test.skip_sources` | Optional source directories relative to `package`. Enable test selection by change. |
 
+A `@testsetup` can use another one (`using ..Other`, `import Main: Other`). The runner builds the used setup first, and builds both again after a change in it.
+The runner reads these imports from the source text. It builds each setup that an import names, also when the import stands in an inactive `@static` or `if` branch.
+Put code for one platform inside the setup that needs it.
+
 ## Side lane
 
 The default daemon runs on every CPU of its box, so a job that reserves fewer CPUs cannot use it (exit 78).

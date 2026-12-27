@@ -793,7 +793,7 @@ function record_map(folder::AbstractString, paths::Skips.Paths, finished::NamedT
     setups = Module[Base.invokelatest(getglobal, Main, name) for name in keys(SETUPS)]
     package = Base.loaded_modules[Base.PkgId(Base.UUID(TOML.parsefile(joinpath(SETTINGS[].package, "Project.toml"))["uuid"]), SETTINGS[].package_name)]
     seconds = @elapsed Skips.write_map(SKIP_STORE[], folder, paths, package, setups, finished.outcomes, commit, world)
-    println("WARMD-SKIPS wrote the map of $(count(outcome -> outcome.passed, finished.outcomes)) passed items in $(round(seconds; digits = 1)) s")
+    println("WARMD-SKIPS wrote the map of $(count(outcome -> outcome.passed && !isnothing(outcome.body), finished.outcomes)) passed items in $(round(seconds; digits = 1)) s")
     isnothing(previous) && return nothing
     skipped = skippable_items(previous)
     missed = [outcome.name for outcome in finished.outcomes if !outcome.passed && outcome.name in skipped]
