@@ -201,6 +201,8 @@ The daemon adjusts Julia's heap target increment based on available memory on Li
 It does this while a `warmd run` or `warmd test` job runs.
 This lets the heap grow further between collections when memory is available.
 The governor uses Julia's default target during detected swap bursts.
+During such a burst, it also gives unused memory back to the OS when the process holds at least 1 GiB of it.
+It does this at most once in 10 seconds.
 By default, it subtracts 10% of total RAM from available host memory before applying any cgroup limit.
 On Linux with glibc allocator counters, the governor adds an estimate of reusable memory to this headroom.
 The estimate subtracts allocations tracked by glibc, Julia's small-object pools, and compiled code from anonymous resident memory.
@@ -218,7 +220,7 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 8 * 2^30)
 
 `src/governor.jl` lists the limits.
 During a governed job, read `governor.log` in the daemon's state directory, for example `~/.local/state/warmd/NAME/governor.log`.
-The governor logs changes between zero and positive increments, collections, and releases.
+The governor logs changes between zero and positive increments, collections, releases, and trims.
 It also logs a reading after 30 seconds without a log entry.
 Each reading includes the increment, free memory, the reusable part of it, live heap, swap state, and action.
 At the start of a job, the governor trims a log over 4 MiB to its last 1 MiB.

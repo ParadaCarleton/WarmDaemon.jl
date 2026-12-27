@@ -136,9 +136,9 @@ function release_gpu_memory()::Nothing
     return nothing
 end
 
-"""Give glibc's free lists back to the OS."""
+"""Give glibc's free lists back to the OS. A collection may start meanwhile: a trim touches no Julia object."""
 function trim_heap()::Nothing
-    Sys.islinux() && ccall(:malloc_trim, Cint, (Csize_t,), 0)
+    Sys.islinux() && @ccall gc_safe = true malloc_trim(0::Csize_t)::Cint
     return nothing
 end
 

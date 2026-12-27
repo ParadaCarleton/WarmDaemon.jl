@@ -376,6 +376,16 @@ function release_due(free::Integer, released::Union{Nothing, Integer}, now::Inte
 end
 
 """
+Check whether the box swaps while the process holds at least `limits.pressure` bytes that nothing uses (`held`).
+A trim gives those pages back in about 0.1 s per GiB. A collection alone leaves them resident.
+Wait `RELEASE_GAP` seconds after the last trim, which completed at `trimmed`.
+"""
+function trim_due(held::Integer, swapping::Bool, trimmed::Union{Nothing, Integer}, now::Integer, limits::Limits)::Bool
+    return swapping && !iszero(limits.pressure) && held >= limits.pressure &&
+           (trimmed === nothing || (now - trimmed) / 1e9 > RELEASE_GAP)
+end
+
+"""
 Choose a step and action, then record the next reading's memory. `largest` is the largest step that may stand behind
 the collector's target. Collect when it no longer fits: past the free memory, or while the box swaps. `free` counts the
 process's reusable memory; `headroom`, the free memory the kernel sees, decides releases, since a trim gives that memory back.
@@ -398,9 +408,11 @@ discard(::NamedTuple)::Nothing = nothing
 """
 Read the free memory, store its step and do what `decide` asks, passing each decision to `report`; return the next memory.
 `reusable` gives the bytes the process holds and will reuse, from its live heap (`ReusableReader`).
+While the box swaps, `trim` gives them back before a collection reads the heap (`trim_due`). A release trims by itself.
 """
 function turn!(mount::AbstractString, group::AbstractString, set_increment::Setter, release::Release, memory::NamedTuple,
-               limits::Limits; reusable::Reusable, report::Report = discard)::NamedTuple where {Setter, Release, Report, Reusable}
+               limits::Limits; reusable::Reusable, trim::Trim = trim_heap,
+               report::Report = discard)::NamedTuple where {Setter, Release, Report, Reusable, Trim}
     started = time_ns()
     host = host_memory()
     now = time_ns()
@@ -412,9 +424,14 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     live = ccall(:jl_gc_live_bytes, Int64, ())
     held = reusable(live)::Int
     free = headroom + held
-    previous_largest = memory.largest
+    previous_largest, trimmed = memory.largest, get(memory, :trimmed, nothing)
     (; step, wanted, memory) = decide(free, swapping, memory, now, limits; headroom)
     set_increment(step)
+    trimming = wanted !== :release && trim_due(held, swapping, trimmed, now, limits)
+    if trimming
+        trim()
+        trimmed = time_ns()
+    end
     if wanted === :collect || (wanted === :release && previous_largest > step)
         collect_for_target()
     end
@@ -423,8 +440,8 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
         fruitless = freed < FRUITLESS_BYTES ? min(memory.fruitless + 1, MAX_BACKOFF) : 0
         memory = (; memory..., released = time_ns(), fruitless)
     end
-    report((; at = now, free, reusable = held, live = Int(live), swapping, step, wanted))
-    return (; memory..., swapped, read_at, swapped_at)
+    report((; at = now, free, reusable = held, live = Int(live), swapping, step, wanted, trimming))
+    return (; memory..., swapped, read_at, swapped_at, trimmed)
 end
 
 const HEARTBEAT = 30.0  # seconds between log lines while nothing changes
@@ -433,7 +450,7 @@ const LOG_KEEP = 2^20
 """The governor log path set by the daemon before serving requests."""
 const LOG_PATH = Ref{Union{Nothing, String}}(nothing)
 
-"""The log of a job's decisions: one line per change between a zero and a positive step, per collection or release, and per `HEARTBEAT`."""
+"""The log of a job's decisions: one line per change between a zero and a positive step, per collection, release or trim, and per `HEARTBEAT`."""
 mutable struct DecisionLog{Stream <: IO}
     stream::Stream
     path::String
@@ -478,10 +495,10 @@ clock_text(time::Real)::String = Libc.strftime("%H:%M:%S", time)
 function decision_line(time::Real, why::Symbol, reading::NamedTuple)::String
     return string(clock_text(time), " ", why, " step=", gib_text(reading.step), " free=", gib_text(reading.free),
                   " reusable=", gib_text(reading.reusable), " live=", gib_text(reading.live), " swap=", reading.swapping ? "yes" : "no",
-                  " act=", reading.wanted)
+                  " act=", reading.wanted, reading.trimming ? " trim=yes" : "")
 end
 
-"""Write the line for `reading` when it changes the class of the step, calls for a collection or release, or `HEARTBEAT` passed."""
+"""Write the line for `reading` when it changes the class of the step, calls for a collection, release or trim, or `HEARTBEAT` passed."""
 function record!(log::DecisionLog, reading::NamedTuple; time::Real = Base.time())::Nothing
     log.failed && return nothing
     zero_step = iszero(reading.step)
@@ -489,6 +506,8 @@ function record!(log::DecisionLog, reading::NamedTuple; time::Real = Base.time()
         :first
     elseif reading.wanted !== :none
         reading.wanted
+    elseif reading.trimming
+        :trim
     elseif zero_step != log.zero_step
         zero_step ? :zero : :step
     elseif (reading.at - log.logged_at) / 1e9 >= HEARTBEAT

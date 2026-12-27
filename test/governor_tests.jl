@@ -277,7 +277,7 @@ end
         @test length(readings) == 2
         reading = first(readings)
         @test reading.step == 0 && reading.wanted === :release && reading.free < 0 && !reading.swapping
-        @test Set(keys(reading)) == Set((:at, :free, :reusable, :live, :swapping, :step, :wanted))
+        @test Set(keys(reading)) == Set((:at, :free, :reusable, :live, :swapping, :step, :wanted, :trimming))
         @test last(readings).wanted === :none
     end
 end
@@ -470,6 +470,36 @@ end
     end
 end
 
+@testset "a swapping box gets back the memory that the process holds unused" begin
+    @test G.trim_due(gib, true, nothing, 0, defaults)
+    @test !G.trim_due(gib, false, nothing, 0, defaults)
+    @test !G.trim_due(gib - 1, true, nothing, 0, defaults)
+    @test !G.trim_due(gib, true, 0, (G.RELEASE_GAP - 1) * second, defaults)
+    @test G.trim_due(gib, true, 0, (G.RELEASE_GAP + 1) * second, defaults)
+    @test !G.trim_due(gib, true, nothing, 0, G.Limits(; largest = 0, pressure = 0))
+    mktempdir() do mount
+        write(joinpath(mount, "memory.max"), string(10gib, "\n"))
+        write(joinpath(mount, "memory.stat"), "inactive_file 0\n")
+        trims, readings = Ref(0), NamedTuple[]
+        """Run one turn of a swapping box whose cgroup has `room` bytes left."""
+        function run_turn(memory::NamedTuple, room::Integer)::NamedTuple
+            write(joinpath(mount, "memory.current"), string(10gib - room, "\n"))
+            return G.turn!(mount, "", Returns(nothing), Returns(gib), (; memory..., swapped_at = time_ns()), G.Limits(; guard_share = 0);
+                           reusable = Returns(8gib), trim = () -> trims[] += 1, report = Base.Fix1(push!, readings))
+        end
+        # No earlier step stands, so nothing calls for a collection.
+        first_turn = run_turn(G.fresh_memory(), 2gib)
+        @test trims[] == 1 && last(readings).trimming && last(readings).wanted === :none
+        run_turn(first_turn, 2gib)
+        @test trims[] == 1 && !last(readings).trimming
+        run_turn((; G.fresh_memory()..., largest = 4gib), 2gib)
+        @test trims[] == 2 && last(readings).wanted === :collect
+        # A release trims by itself.
+        run_turn(G.fresh_memory(), 0)
+        @test trims[] == 2 && last(readings).wanted === :release
+    end
+end
+
 @testset "the collector step is governed while a job runs, and only then" begin
     step() = Base.JLOptions().heap_target_increment
     G.LIMITS[] = G.Limits(; reserve = 0, smallest = 0, largest = 3, guard_share = 0)
@@ -509,8 +539,8 @@ end
 @testset "the decision log writes a line per change, collection, release and heartbeat" begin
     """Make a governor reading for the log."""
     function reading(; at::Integer = 0, step::Integer = 2gib, wanted::Symbol = :none,
-                     swapping::Bool = false)::NamedTuple
-        return (; at, free = 5gib, reusable = 4gib, live = 18gib, swapping, step, wanted)
+                     swapping::Bool = false, trimming::Bool = false)::NamedTuple
+        return (; at, free = 5gib, reusable = 4gib, live = 18gib, swapping, step, wanted, trimming)
     end
     stream = IOBuffer()
     log = G.DecisionLog(stream, "governor.log")
@@ -521,14 +551,16 @@ end
     G.record!(log, reading(; at = 6second, step = 0, swapping = true); time = 6)
     G.record!(log, reading(; at = 7second, step = 0, swapping = true); time = 7)
     G.record!(log, reading(; at = 8second, step = 0, wanted = :collect); time = 8)
+    G.record!(log, reading(; at = 8second, step = 0, swapping = true, trimming = true); time = 8)
     G.record!(log, reading(; at = 9second, step = 1gib); time = 9)
     G.record!(log, reading(; at = 10second, step = 1gib, wanted = :release); time = 10)
     G.record!(log, reading(; at = 11second, step = 1gib); time = 11)
     G.record!(log, reading(; at = 11second + round(Int, G.HEARTBEAT * second), step = 1gib); time = 41)
     entries = readlines(seekstart(stream))
     kinds = [split(line, ' ')[2] for line in entries]
-    @test kinds == ["first", "zero", "collect", "step", "release", "beat"]
+    @test kinds == ["first", "zero", "collect", "trim", "step", "release", "beat"]
     @test occursin("swap=yes", entries[2])
+    @test [endswith(line, " trim=yes") for line in entries] == (kinds .== "trim")
 end
 
 @testset "the log trims to its last megabyte at a job's start" begin
