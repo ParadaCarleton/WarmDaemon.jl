@@ -31,12 +31,12 @@ end
     @test_throws ArgumentError G.Limits(; largest = -1)
     @test_throws ArgumentError G.Limits(; pressure = -1)
     @test_throws ArgumentError G.Limits(; smallest = 3gib)
-    @test G.bounded_step(20gib, G.Limits(; largest = gib ÷ 2)) == 0  # below the smallest step
+    @test G.bounded_step(20gib, G.Limits(; reserve = 0, largest = gib ÷ 2)) == 0  # below the smallest step
     @test G.LIMITS[] == defaults
 end
 
 @testset "a repository can switch the governor off" begin
-    off = G.Limits(; largest = 0, pressure = 0)
+    off = G.Limits(; reserve = 0, largest = 0, pressure = 0)
     memory = G.fresh_memory()
     samples = ((free = 100gib, swapping = false), (free = 10gib, swapping = false),
                (free = 0, swapping = false), (free = -gib, swapping = false),

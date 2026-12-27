@@ -34,7 +34,9 @@ const SWAP_RATE = 16 * 2^20  # bytes swapped out per second that count as swappi
     function Limits(reserve::Integer, smallest::Integer, largest::Integer, pressure::Integer,
                     guard_share::Share) where {Share <: Real}
         min(reserve, smallest, largest, pressure) >= 0 || throw(ArgumentError("governor limits must be nonnegative"))
-        smallest <= reserve || throw(ArgumentError("the smallest step must fit in the reserve, or a step can exceed the free memory"))
+        if smallest <= largest && smallest > reserve
+            throw(ArgumentError("the smallest step must fit in the reserve, or a step can exceed the free memory"))
+        end
         0 <= guard_share <= 1 || throw(ArgumentError("guard_share must be a share of RAM, from 0 to 1"))
         return new{Share}(reserve, smallest, largest, pressure, guard_share)
     end
