@@ -391,7 +391,10 @@ function run_on_tree(request::Request, script_module::Module)::Int
     loaded || load_for_first_run()
     loading[] = false
     children_before = child_pids()  # before the edits, whose code can start a process too
-    problem = loaded ? @something(reread_settings!(SETTINGS[].tree), apply_edits(SETTINGS[].tree), Some(nothing)) : nothing
+    problem = if loaded
+        settings_problem = reread_test_settings!(SETTINGS[])
+        isnothing(settings_problem) ? apply_edits(SETTINGS[].tree) : settings_problem
+    end
     if CLIENT_LEFT[] || !isnothing(problem)
         try
             end_leftover_children!(children_before)

@@ -39,34 +39,41 @@ function skip_paths(table::AbstractDict{<:AbstractString}, tree::AbstractString)
     return Skips.Paths(inside(table["test"]["dir"]), inside.(sources), "warmd.toml", inside(table["project"]))
 end
 
+"""Read the suite options for `package` in `tree`."""
+function read_test_suite(table::AbstractDict{<:AbstractString}, tree::AbstractString, package::AbstractString)::Union{ItemSuite, ScriptSuite}
+    test = table["test"]::Dict{String, Any}
+    if test["mode"] == "testitems"
+        floor = get(test, "cpu_use_floor", nothing)
+        return ItemSuite(joinpath(package, test["dir"]), get(test, "test_suffixes", ["_test.jl", "_tests.jl"]),
+                         get(test, "setup_suffixes", ["_testsetup.jl", "_testsetups.jl"]), isnothing(floor) ? nothing : Float64(floor), skip_paths(table, tree))
+    end
+    test["mode"] == "script" || error("warmd.toml: test mode $(repr(test["mode"])) is neither \"testitems\" nor \"script\"")
+    return ScriptSuite(joinpath(package, test["entry"]))
+end
+
 """Settings of the tree at `tree`. The `warmd` client checks every key and type before a daemon starts."""
 function read_settings(tree::AbstractString)::Settings
     table = TOML.parsefile(joinpath(tree, "warmd.toml"))
     package = normpath(joinpath(tree, table["package"]))
-    test = table["test"]::Dict{String, Any}
-    suite = if test["mode"] == "testitems"
-        floor = get(test, "cpu_use_floor", nothing)
-        ItemSuite(joinpath(package, test["dir"]), get(test, "test_suffixes", ["_test.jl", "_tests.jl"]),
-                  get(test, "setup_suffixes", ["_testsetup.jl", "_testsetups.jl"]), isnothing(floor) ? nothing : Float64(floor), skip_paths(table, tree))
-    else
-        test["mode"] == "script" || error("warmd.toml: test mode $(repr(test["mode"])) is neither \"testitems\" nor \"script\"")
-        ScriptSuite(joinpath(package, test["entry"]))
-    end
+    suite = read_test_suite(table, tree, package)
     name = TOML.parsefile(joinpath(package, "Project.toml"))["name"]::String
     return Settings(tree, package, name, [joinpath(package, env) for env in get(table, "preload", String[])],
                     get(table, "gpu_packages", String[]), get(table, "startup", ""), suite)
 end
 
-"""The settings of this daemon's tree. `load!` sets them, and `reread_settings!` before each later run."""
+"""The settings of this daemon's tree. `load!` sets them, and `reread_test_settings!` updates the suite."""
 const SETTINGS = Ref{Union{Nothing, Settings}}(nothing)
 
 """
-Read the settings of the tree at `tree` again, and return the problem of a wrong one.
-Only the options of `test` can differ from the loaded settings: the client restarts the daemon for any other change.
+Update the suite and preserve the daemon's startup settings.
+Return the reason if the suite options are invalid.
 """
-function reread_settings!(tree::AbstractString)::Union{Nothing, String}
+function reread_test_settings!(settings::Settings)::Union{Nothing, String}
     try
-        SETTINGS[] = read_settings(tree)
+        table = TOML.parsefile(joinpath(settings.tree, "warmd.toml"))
+        suite = read_test_suite(table, settings.tree, settings.package)
+        SETTINGS[] = Settings(settings.tree, settings.package, settings.package_name, settings.preload,
+                              settings.gpu_packages, settings.startup, suite)
     catch problem
         problem isa ErrorException || rethrow()
         return problem.msg

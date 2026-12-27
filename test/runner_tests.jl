@@ -1221,6 +1221,34 @@ end
     @test isempty(after_edit("Beside", filter(!startswith("Beside") ∘ first, mapped)))  # the branch added it
 end
 
+@testset "reloading test options keeps the package identity loaded at startup" begin
+    tree = mktempdir()
+    package = mkpath(joinpath(tree, "Toy"))
+    project = joinpath(package, "Project.toml")
+    write(project, "name = \"Toy\"\n")
+    config = joinpath(tree, "warmd.toml")
+    original = """
+        package = "Toy"
+        startup = "const Ready = true"
+        [test]
+        mode = "testitems"
+        dir = "test"
+        """
+    write(config, original)
+    settings = W.read_settings(tree)
+    previous = W.SETTINGS[]
+    try
+        W.SETTINGS[] = settings
+        write(project, "name = \"Renamed\"\n")
+        write(config, replace(original, "dir = \"test\"" => "dir = \"alternate\""))
+        @test isnothing(W.reread_test_settings!(settings))
+        @test W.SETTINGS[].package_name == "Toy"
+        @test W.SETTINGS[].suite.dir == joinpath(package, "alternate")
+    finally
+        W.SETTINGS[] = previous
+    end
+end
+
 @testset "skip sources must be existing directories inside the tree" begin
     tree = mktempdir()
     source = mkpath(joinpath(tree, "Toy", "src"))
