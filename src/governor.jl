@@ -48,10 +48,10 @@ disabled(limits::Limits)::Bool = iszero(limits.largest) && iszero(limits.pressur
 Limit the collector step to half the free memory above the reserve and to the largest step.
 Return zero when the result is below the smallest step.
 """
-function bounded_step(free::Integer, limits::Limits)::Int
+function bounded_step(free::Integer, limits::Limits)::Integer
     free <= limits.reserve && return 0
     step = min((free - limits.reserve) ÷ 2, limits.largest)
-    return step < limits.smallest ? 0 : step
+    return step < limits.smallest ? 0 : Int(step)
 end
 
 """

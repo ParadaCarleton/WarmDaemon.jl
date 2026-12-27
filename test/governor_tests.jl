@@ -8,7 +8,7 @@ const defaults = G.Limits()
 
 @testset "the collector step follows free memory, or is Julia's default" begin
     """Find the step without heap or swap constraints."""
-    step(free::Integer)::Int = G.bounded_step(free, defaults)
+    step(free::Integer)::Integer = G.bounded_step(free, defaults)
     @test step(-gib) == 0
     @test step(2gib) == 0
     @test step(4gib - 2) == 0  # a step under 1 GiB
@@ -16,7 +16,7 @@ const defaults = G.Limits()
     @test step(7gib) == 5gib ÷ 2
     @test step(10gib) == 4gib
     @test step(100gib) == 4gib
-    @test step(big(4gib)) == gib
+    @test step(big(4gib)) === gib
     @test step(typemin(Int)) == 0
 end
 
