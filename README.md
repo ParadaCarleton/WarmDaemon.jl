@@ -103,7 +103,9 @@ Install Git before using a map or generating one.
 `warmd test --write-map DIR` runs the whole suite and writes its map into a folder in `DIR` that carries the Julia build's short commit.
 Copy the contents of `DIR` to `STATE/NAME/skips` on each matching box.
 Copy the `.bundle` file first. Then copy `map.toml` under another name and rename it, so that no run reads half a map. `rsync` renames each file that way.
-A box runs every item if its Julia build, platform, installed runner or project environment differs from the map's.
+A box runs every item if its Julia build, platform or installed runner differs from the map's.
+It also runs every item if a package of the map is gone, comes from another source or has other preferences.
+An added package keeps the skips: code that starts to use it is itself a change.
 
 Write a map at regular times, for instance each night.
 That run also names each failed item that the previous map would have skipped (`WARMD-SKIPS MISSED`).

@@ -7,6 +7,8 @@ A private Git repository beside the map holds the map's tree, since a job direct
 module Skips
 
 using Fallout: Fallout
+using TOML: TOML
+using ..WarmDaemon: package_preferences, package_sources
 
 public Store, Paths, select, snapshot!, write_map
 
@@ -52,31 +54,29 @@ bundle_path(folder::AbstractString, commit::AbstractString)::String = joinpath(f
 map_folder(folder::AbstractString)::String = joinpath(folder, Base.GIT_VERSION_INFO.commit_short)
 
 """
-The files that decide what Julia loads and which preferences packages read: each project on the load path and above it in
-its workspace, with its manifest and the local preferences beside it.
+Each package that an environment on the load path lists, by name and UUID: its source, and its preferences as TOML.
+Julia takes a package from the first environment that lists it.
 """
-function environment_inputs()::Vector{String}
-    inputs = String[]
-    for environment in Base.load_path()
-        project = isfile(environment) ? environment : nothing
-        while !isnothing(project)
-            manifest = Base.project_file_manifest_path(project)
-            append!(inputs, filter(isfile, [project; something(manifest, String[]); joinpath.(dirname(project), collect(Base.preferences_names))]))
-            project = Base.base_project(project)
-        end
+function listed_packages()::Dict{String, Vector{String}}
+    sources = Dict{Base.PkgId, String}()
+    for environment in filter(isfile, Base.load_path())
+        manifest = Base.project_file_manifest_path(environment)
+        isnothing(manifest) || mergewith!((earlier, _) -> earlier, sources, package_sources(manifest))
     end
-    return unique!(inputs)
+    preferences = package_preferences(keys(sources))
+    written(id::Base.PkgId)::String = sprint((io, chosen) -> TOML.print(io, chosen; sorted = true), get(preferences, id, Dict{String, Any}()))
+    return Dict("$(id.name) $(id.uuid)" => [source, written(id)] for (id, source) in sources)
 end
 
 """
-Identify the platform, installed runner and project environment of the compiled bodies.
-The map covers calls across thread counts.
+The packages of `mapped` that `current` lacks or takes from another source or with other preferences.
+A package that only `current` has reaches no mapped item: code that starts to use it is itself a change.
 """
-function map_environment(store::Store, sources::AbstractVector{<:AbstractString}, project::AbstractString)::String
-    inputs = environment_inputs()
-    hashes = isempty(inputs) ? "" : replace(chomp(git(store, "hash-object", "--no-filters", "--", inputs...)), '\n' => ' ')
-    return join((Sys.MACHINE, store.code_hash, Fallout.environment_digest(store.tree, sources, project), hashes), ' ')
-end
+changed_packages(mapped::AbstractDict, current::AbstractDict)::Vector{String} =
+    sort!([first(split(package)) for (package, entry) in mapped if get(current, package, nothing) != entry])
+
+"""Identify the platform and the installed runner of the compiled bodies. The map covers calls across thread counts."""
+map_producer(store::Store)::String = "$(Sys.MACHINE) $(store.code_hash)"
 
 """Keep the Git repository beside the lane's index."""
 git_folder(store::Store)::String = joinpath(dirname(store.index), "tree.git")
@@ -125,12 +125,13 @@ function index_tree!(store::Store)::Union{Nothing, String}
     return nothing
 end
 
-"""Commit the indexed tree with fixed author data and the environment as its subject."""
-function commit_tree!(store::Store, environment::AbstractString)::String
+"""Commit the indexed tree with fixed author data, the map's producer as its subject and the listed packages as its body."""
+function commit_tree!(store::Store)::String
     tree = chomp(git(store, "write-tree"))
     identity = [string("GIT_", role, "_", field) => text for role in ("AUTHOR", "COMMITTER")
                 for (field, text) in ("NAME" => "warmd", "EMAIL" => "warmd@localhost", "DATE" => "2000-01-01T00:00:00Z")]
-    return withenv(() -> String(chomp(git(store, "commit-tree", tree, "-m", environment))), identity...)
+    message = "$(map_producer(store))\n\n" * sprint((io, packages) -> TOML.print(io, packages; sorted = true), listed_packages())
+    return withenv(() -> String(chomp(git(store, "commit-tree", tree, "-F", "-"; input = message))), identity...)
 end
 
 """Read the map at `path` and import its tree into the private repository."""
@@ -156,26 +157,25 @@ function select(store::Store)::Union{Nothing, Selection}
         return nothing
     end
     map = installed_map(store, path)
-    environment = map_environment(store, map.sources, map.project)
-    chomp(git(store, "show", "-s", "--format=%s", map.commit)) == environment || return nothing
+    chomp(git(store, "show", "-s", "--format=%s", map.commit)) == map_producer(store) || return nothing
     covered = Set{String}(name for (name, entry) in map.testsets if entry.status == "ok")
     test_changes = split(git(store, "--literal-pathspecs", "diff", "--cached", "--name-only", "--no-renames", "-z",
                              map.commit, "--", map.layout.tests), '\0'; keepempty = false)
-    fixture = findfirst(file -> !endswith(file, ".jl"), test_changes)
-    if !isnothing(fixture)
-        reason = "a fixture in the tests directory changed: $(test_changes[fixture])"
+    fixtures = filter(file -> !endswith(file, ".jl") && !Fallout.dependency_file(file, map.sources, map.project), test_changes)
+    packages = changed_packages(TOML.parse(git(store, "show", "-s", "--format=%b", map.commit)), listed_packages())
+    if !isempty(fixtures) || !isempty(packages)
+        reason = isempty(packages) ? "a fixture in the tests directory changed: $(first(fixtures))" : "packages changed: $(join(packages, ", "))"
         return Selection([name => reason for name in sort!(collect(covered))], covered)
     end
-    chosen = withenv(() -> Fallout.select_testsets(store.tree, map, map.commit, ""), git_variables(store)...)
+    chosen = withenv(() -> Fallout.select_testsets(store.tree, map, map.commit, ""; dependency_files = false), git_variables(store)...)
     return Selection(chosen.reasons, covered)
 end
 
-"""Record the listed files and project environment before a test run."""
-function snapshot!(store::Store, paths::Paths)::String
+"""Record the listed files and packages before a test run."""
+function snapshot!(store::Store)::String
     external = index_tree!(store)
     isnothing(external) || error("warmd: $external points outside the tree; no map written")
-    environment = map_environment(store, paths.sources, paths.project)
-    return commit_tree!(store, environment)
+    return commit_tree!(store)
 end
 
 """Build the map and bundle in a temporary directory. Publish the complete map after its bundle."""
@@ -196,7 +196,7 @@ Include a bundle with the map's tree.
 Keep items without passing coverage eligible for later runs.
 """
 function write_map(store::Store, folder::AbstractString, paths::Paths, package::Module, setups::AbstractVector{Module}, outcomes::AbstractVector{Outcome}, commit::AbstractString, world::UInt)::Nothing
-    snapshot!(store, paths) == commit || error("warmd: the test run changed the listed tree or project environment; no map written")
+    snapshot!(store) == commit || error("warmd: the test run changed the listed tree or its packages; no map written")
     git(store, "update-ref", "refs/heads/map", commit)
     passed = filter(outcome -> outcome.passed && !isnothing(outcome.body), outcomes)
     publish_map(map_folder(folder), commit) do staging

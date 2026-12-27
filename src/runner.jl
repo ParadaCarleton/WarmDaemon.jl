@@ -657,7 +657,7 @@ const SKIP_STORE = Ref{Union{Nothing, Skips.Store}}(nothing)
 function chosen_items()::Union{Nothing, Skips.Selection}
     chosen = Skips.select(SKIP_STORE[])
     if isnothing(chosen)
-        println("WARMD-SKIPS none: this box has no map for this Julia build and project environment on its platform with this runner")
+        println("WARMD-SKIPS none: this box has no map for this Julia build on its platform with this runner")
         return nothing
     end
     print_selection_rules(chosen)
@@ -742,7 +742,7 @@ function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::M
     request.gpu_only && return run_once(GpuItems).passed ? 0 : 1
     if !isnothing(map_folder)
         previous = request.every_item ? nothing : chosen_items()
-        commit = Skips.snapshot!(SKIP_STORE[], suite.skip_paths)
+        commit = Skips.snapshot!(SKIP_STORE[])
         world = Base.get_world_counter()
         finished = run_once(AllItems)
         if isnothing(finished.outcomes)

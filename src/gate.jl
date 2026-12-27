@@ -174,16 +174,6 @@ const INSTALLED_PREFERENCES = Dict{Base.PkgId, Dict{String, Any}}()
 environment_files(tree::AbstractString)::Vector{String} =
     joinpath.(tree, TOML.parsefile(joinpath(tree, "warmd.toml"))["hashed"])
 
-"""
-Each package of `manifest` with its source: the tree hash of a registry or git package, the path of a path package, and
-an empty string for a standard library.
-"""
-function package_sources(manifest::AbstractString)::Dict{Base.PkgId, String}
-    listed = Base.get_deps(TOML.parsefile(manifest))
-    return Dict{Base.PkgId, String}(Base.PkgId(Base.UUID(entry["uuid"]), name) => get(entry, "git-tree-sha1", get(entry, "path", ""))
-                                    for (name, entries) in listed for entry in entries)
-end
-
 """Record the environment of `tree` as the installed one. A loaded package that it lacks keeps the source it came from."""
 function record_environment!(tree::AbstractString)::Nothing
     copy!(INSTALLED, read.(environment_files(tree), String))
@@ -199,16 +189,6 @@ function keep_loaded_sources!(installed::AbstractDict{Base.PkgId, <:AbstractStri
     filter!(((id, _),) -> Base.root_module_exists(id), installed)
     merge!(installed, current)
     return nothing
-end
-
-"""
-The preferences of each package in `listed` that has some, as Julia looks them up: by the package's UUID in each project.
-A merged lookup of all names would let an entry that Julia ignores hide the one it reads.
-"""
-function package_preferences(listed::AbstractSet{Base.PkgId})::Dict{Base.PkgId, Dict{String, Any}}
-    named = keys(Base.get_preferences())
-    found = Dict{Base.PkgId, Dict{String, Any}}(id => Base.get_preferences(id.uuid) for id in listed if id.name in named)
-    return filter!(!isempty ∘ last, found)
 end
 
 """Replace `installed` by the preferences `current`, but keep those of loaded packages that are not `listed` in the manifest."""

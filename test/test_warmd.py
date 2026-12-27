@@ -3184,15 +3184,22 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
         # A map run compares its failures with the selection of the box's present map.
         names, second = ran("--write-map", str(installed))
         assert names == everything and "would have skipped 1 of 3 items, 0 of them failed" in second.stdout, second.stdout + second.stderr
-        # Julia can resolve an untracked manifest. It changes the map context without changing the listed tree.
-        generated = state / "toy/tree/Toy/test/Manifest-v9.9.toml"
-        generated.write_text('manifest_format = "2.0"\n')
-        names, resolved = ran()
-        assert names == everything and "no map for this Julia build and project environment" in resolved.stdout, resolved.stdout + resolved.stderr
+        # A package that a branch adds keeps the skips of the items that do not use it.
+        extra_uuid = "e57ca0de-0000-4000-8000-000000000001"
+        added = {"Extra/Project.toml": f'name = "Extra"\nuuid = "{extra_uuid}"\nversion = "0.1.0"\n', "Extra/src/Extra.jl": "module Extra\nfour() = 4\nend\n",
+                 "Toy/test/Project.toml": files["Toy/test/Project.toml"].replace("[deps]\n", f'[deps]\nExtra = "{extra_uuid}"\n') + 'Extra = {path = "../../Extra"}\n',
+                 "Toy/test/extra_tests.jl": '@testitem "extra" begin\n    using Extra\n    @test Extra.four() == 4\nend\n'}
+        for name, text in added.items():
+            (repo / name).parent.mkdir(parents=True, exist_ok=True)
+            (repo / name).write_text(text)
+        (repo / ".boxrun-files").write_text("".join(f"{name}\n" for name in ("warmd.toml", *{**files, **added})))
+        names, extended = ran()
+        # The last map holds the edited setup, under which `thrice` failed.
+        assert names == {"thrice", "extra"} and "2 of 4 items skipped" in extended.stdout, extended.stdout + extended.stderr
         (replaced,) = installed.glob("*/map.toml")
         replaced.write_text("[incomplete")
         names, rebuilt = ran("--all", "--write-map", str(installed))
-        assert names == everything and "wrote the map" in rebuilt.stdout, rebuilt.stdout + rebuilt.stderr
+        assert names == {*everything, "extra"} and "wrote the map" in rebuilt.stdout, rebuilt.stdout + rebuilt.stderr
         assert tomllib.loads(replaced.read_text())["meta"]["compiled"]
 
 

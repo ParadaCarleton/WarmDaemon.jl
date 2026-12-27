@@ -17,6 +17,7 @@ using Test: Test, DefaultTestSet, TestSetException
 
 public serve, process_cpu_seconds, run_tree
 
+include("packages.jl")
 include("skips.jl")
 include("settings.jl")
 include("test_order.jl")

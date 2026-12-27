@@ -1024,8 +1024,8 @@ end
     main, side = lanes
     W.Skips.index_tree!(main)
     W.Skips.index_tree!(side)
-    main_commit = W.Skips.commit_tree!(main, "main environment")
-    side_commit = W.Skips.commit_tree!(side, "side environment")
+    main_commit = W.Skips.commit_tree!(main)
+    side_commit = W.Skips.commit_tree!(side)
     W.Skips.git(main, "update-ref", "refs/heads/map", main_commit)
     W.Skips.git(side, "update-ref", "refs/heads/map", side_commit)
     @test chomp(W.Skips.git(main, "rev-parse", "refs/heads/map")) == main_commit != side_commit
@@ -1043,15 +1043,14 @@ end
     tree = mkpath(joinpath(state, "tree"))
     listing = joinpath(state, "tree.files")
     store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "tree.index"), "runner")
-    paths = W.Skips.Paths("test", String[], "warmd.toml", ".")
     write(listing, "fixture.txt\n")
     symlink("../fixture.txt", joinpath(tree, "fixture.txt"))
     # The link can be dangling when the producer writes the map.
-    @test !isempty(W.Skips.snapshot!(store, paths))
+    @test !isempty(W.Skips.snapshot!(store))
     write(joinpath(mkpath(W.Skips.map_folder(store.folder)), "map.toml"), "[incomplete")
     write(joinpath(state, "fixture.txt"), "now visible outside the tree")
     @test isnothing(W.Skips.select(store))
-    @test_throws "points outside the tree" W.Skips.snapshot!(store, paths)
+    @test_throws "points outside the tree" W.Skips.snapshot!(store)
 end
 
 @testset "the map index keeps the bytes Julia sees despite Git attributes" begin
@@ -1062,13 +1061,12 @@ end
     write(listing, ".gitattributes\nsource.jl\n")
     write(joinpath(tree, ".gitattributes"), "*.jl ident\n")
     source = joinpath(tree, "source.jl")
-    paths = W.Skips.Paths("test", String[], "warmd.toml", ".")
     original = "version() = raw\"\$Id: original\$\"\n"
     write(source, original)
-    before = W.Skips.snapshot!(store, paths)
+    before = W.Skips.snapshot!(store)
     @test W.Skips.git(store, "show", "$before:source.jl") == original
     write(source, replace(original, "original" => "changed"))
-    @test W.Skips.snapshot!(store, paths) != before
+    @test W.Skips.snapshot!(store) != before
 end
 
 @testset "publishing coverage keeps the previous map until the new map is complete" begin
@@ -1101,9 +1099,8 @@ end
     other_runner = W.Skips.Store(folder, tree, listing, index, "consumer")
     write(joinpath(tree, "tests.jl"), "@testset \"known\" begin\n    @test true\nend\n")
     write(listing, "tests.jl\n")
-    paths = W.Skips.Paths("tests.jl", String[], "tests.jl", ".")
-    commit = W.Skips.snapshot!(store, paths)
-    @test startswith(W.Skips.map_environment(store, String[], "."), "$(Sys.MACHINE) ")
+    commit = W.Skips.snapshot!(store)
+    @test startswith(W.Skips.map_producer(store), "$(Sys.MACHINE) ")
     write(joinpath(mkpath(W.Skips.map_folder(store.folder)), "map.toml"), """
     [meta]
     commit = "$commit"
@@ -1121,53 +1118,49 @@ end
     @test isnothing(W.Skips.select(other_runner))
 end
 
-@testset "coverage maps match every preferences file that Julia reads" begin
-    state = mktempdir()
-    tree = mkpath(joinpath(state, "tree"))
-    root = mkpath(joinpath(state, "workspace"))
-    stale, member = mkpath(joinpath(state, "stale")), mkpath(joinpath(root, "member"))
-    write(joinpath(root, "Project.toml"), "[workspace]\nprojects = [\"member\"]\n")
-    write(joinpath(member, "Project.toml"), "[deps]\n")
-    write(joinpath(stale, "Project.toml"), "[deps]\n")
-    # Julia reads this entry for no package. In a merged lookup by name it hides the workspace's entry.
-    write(joinpath(stale, "LocalPreferences.toml"), "[Fixture]\nbackend = \"stale\"\n")
-    listing = joinpath(state, "tree.files")
-    write(listing, "")
-    store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "tree.index"), "runner")
-    paths = W.Skips.Paths("test", String[], "warmd.toml", ".")
-    append!(LOAD_PATH, [stale, member])
+"""The packages that the load path `environments` lists."""
+function packages_with(environments::AbstractVector{<:AbstractString})::Dict{String, Vector{String}}
+    saved = copy(LOAD_PATH)
+    copy!(LOAD_PATH, environments)
     try
-        commits = [W.Skips.snapshot!(store, paths)]
-        for (folder, name) in ((member, "LocalPreferences.toml"), (root, "LocalPreferences.toml"), (root, "JuliaLocalPreferences.toml"))
-            write(joinpath(folder, name), "[Fixture]\nbackend = \"other\"\n")
-            push!(commits, W.Skips.snapshot!(store, paths))
-        end
-        @test allunique(commits)
-        @test W.Skips.snapshot!(store, paths) == last(commits)
+        return W.Skips.listed_packages()
     finally
-        resize!(LOAD_PATH, length(LOAD_PATH) - 2)
+        copy!(LOAD_PATH, saved)
     end
 end
 
-@testset "coverage maps match the manifests of preloaded environments" begin
+@testset "the packages of a map carry the preferences that Julia reads" begin
     state = mktempdir()
-    tree = mkpath(joinpath(state, "tree"))
-    preload = mkpath(joinpath(tree, "benchmark"))
-    write(joinpath(preload, "JuliaProject.toml"), "manifest = \"Pinned.toml\"\n[deps]\n")
-    manifest = joinpath(preload, "Pinned.toml")
-    write(manifest, "manifest_format = \"2.0\"\nproject_hash = \"before\"\n")
-    listing = joinpath(state, "tree.files")
-    write(listing, "benchmark/JuliaProject.toml\nbenchmark/Pinned.toml\n")
-    store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "tree.index"), "runner")
-    push!(LOAD_PATH, preload)
-    try
-        W.Skips.index_tree!(store)
-        before = W.Skips.map_environment(store, String[], ".")
-        write(manifest, "manifest_format = \"2.0\"\nproject_hash = \"after\"\n")
-        @test W.Skips.map_environment(store, String[], ".") != before
-    finally
-        pop!(LOAD_PATH)
+    root = mkpath(joinpath(state, "workspace"))
+    stale, member = mkpath(joinpath(state, "stale")), mkpath(joinpath(root, "member"))
+    fixture = "f1f1f1f1-0000-4000-8000-000000000001"
+    write(joinpath(root, "Project.toml"), "[workspace]\nprojects = [\"member\"]\n[deps]\nFixture = \"$fixture\"\n")
+    write(joinpath(root, "Manifest.toml"), "manifest_format = \"2.0\"\n[[deps.Fixture]]\ngit-tree-sha1 = \"$("a"^40)\"\nuuid = \"$fixture\"\nversion = \"1.0.0\"\n")
+    write(joinpath(member, "Project.toml"), "[deps]\nFixture = \"$fixture\"\n")
+    write(joinpath(stale, "Project.toml"), "[deps]\n")
+    # Julia reads this entry for no package. In a merged lookup by name it hides the workspace's entry.
+    write(joinpath(stale, "LocalPreferences.toml"), "[Fixture]\nbackend = \"stale\"\n")
+    seen = [packages_with([member, stale])]
+    for (folder, backend) in ((root, "of the workspace"), (member, "of the member"))
+        write(joinpath(folder, "LocalPreferences.toml"), "[Fixture]\nbackend = \"$backend\"\n")
+        push!(seen, packages_with([member, stale]))
+        @test W.Skips.changed_packages(seen[end - 1], seen[end]) == ["Fixture"]
     end
+    @test isempty(W.Skips.changed_packages(seen[end], packages_with([member, stale])))
+end
+
+@testset "a changed or dropped package counts, an added one does not" begin
+    environment = mktempdir()
+    write(joinpath(environment, "JuliaProject.toml"), "manifest = \"Pinned.toml\"\n[deps]\n")
+    entry(name, number, tree) = "[[deps.$name]]\ngit-tree-sha1 = \"$(tree^40)\"\nuuid = \"f1f1f1f1-0000-4000-8000-00000000000$number\"\nversion = \"1.0.0\"\n"
+    function listed(entries::AbstractString...)::Dict{String, Vector{String}}
+        write(joinpath(environment, "Pinned.toml"), "manifest_format = \"2.0\"\nproject_hash = \"$(length(entries))\"\n", entries...)
+        return packages_with([environment])
+    end
+    mapped = listed(entry("Kept", 1, "a"))
+    @test isempty(W.Skips.changed_packages(mapped, listed(entry("Kept", 1, "a"), entry("Added", 2, "b"))))
+    @test W.Skips.changed_packages(mapped, listed(entry("Kept", 1, "c"))) == ["Kept"]
+    @test W.Skips.changed_packages(mapped, listed(entry("Added", 2, "b"))) == ["Kept"]
 end
 
 @testset "skip sources must be existing directories inside the tree" begin
