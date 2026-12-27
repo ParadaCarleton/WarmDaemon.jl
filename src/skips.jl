@@ -78,19 +78,19 @@ The packages of `mapped` that `current` lacks or takes from another source or wi
 that it lacks or that load for other packages. A package that only `current` has reaches no mapped item: code that starts to use it is itself a change.
 """
 changed_packages(mapped::AbstractDict, current::AbstractDict)::Vector{String} =
-    sort!([first(split(package)) for (package, entry) in mapped if get(current, package, nothing) != entry])
+    sort!(unique!([first(split(package)) for (package, entry) in mapped if get(current, package, nothing) != entry]))
 
 """
-The path packages of `mapped` whose files changed since the map, except one that holds the covered sources or the tests:
-the map covers no other package, so any item can reach it.
+The path packages of `mapped` with a file that differs from the one in `commit`, except the package that holds the folder `tests`.
+The map covers that package alone, so any item can reach the others.
 """
-function edited_packages(store::Store, map::Fallout.CoverageMap, mapped::AbstractDict)::Vector{String}
+function edited_packages(store::Store, tests::AbstractString, commit::AbstractString, mapped::AbstractDict)::Vector{String}
     edited = String[]
     for (id, folder) in mergewith!((earlier, _) -> earlier, Dict{Base.PkgId, String}(), path_packages.(listed_manifests())...)
         place = relpath(folder, realpath(store.tree))
-        covered = any(path -> startswith("$path/", place == "." ? "" : "$place/"), [map.sources; map.layout.tests])
-        (covered || first(splitpath(place)) == ".." || !haskey(mapped, "$(id.name) $(id.uuid)")) && continue
-        isempty(git(store, "--literal-pathspecs", "diff", "--cached", "--name-only", map.commit, "--", place)) || push!(edited, id.name)
+        tested = place == "." || startswith(tests, "$place/")
+        (tested || first(splitpath(place)) == ".." || !haskey(mapped, "$(id.name) $(id.uuid)")) && continue
+        isempty(git(store, "--literal-pathspecs", "diff", "--cached", "--name-only", commit, "--", place)) || push!(edited, id.name)
     end
     return sort!(edited)
 end
@@ -183,7 +183,7 @@ function select(store::Store)::Union{Nothing, Selection}
                              map.commit, "--", map.layout.tests), '\0'; keepempty = false)
     fixtures = filter(file -> !endswith(file, ".jl") && !Fallout.dependency_file(file, map.sources, map.project), test_changes)
     mapped = TOML.parse(git(store, "show", "-s", "--format=%b", map.commit))
-    packages = unique!(append!(changed_packages(mapped, listed_packages()), edited_packages(store, map, mapped)))
+    packages = unique!(append!(changed_packages(mapped, listed_packages()), edited_packages(store, map.layout.tests, map.commit, mapped)))
     if !isempty(fixtures) || !isempty(packages)
         reason = isempty(packages) ? "a fixture in the tests directory changed: $(first(fixtures))" : "packages changed: $(join(packages, ", "))"
         return Selection([name => reason for name in sort!(collect(covered))], covered)

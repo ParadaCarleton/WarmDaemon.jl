@@ -1168,15 +1168,50 @@ end
     package = mkpath(joinpath(environment, "Local"))
     identity = "name = \"Local\"\nuuid = \"f1f1f1f1-0000-4000-8000-000000000003\"\n"
     write(joinpath(environment, "Project.toml"), "[deps]\n")
-    write(joinpath(environment, "Manifest.toml"), "manifest_format = \"2.0\"\n[[deps.Local]]\npath = \"Local\"\nuuid = \"f1f1f1f1-0000-4000-8000-000000000003\"\n")
-    function declaring(extensions::AbstractString)::Dict{String, Vector{String}}
+    """The table when both files declare `extensions`, or the manifest declares `listed`."""
+    function declaring(extensions::AbstractString, listed::AbstractString = extensions)::Dict{String, Vector{String}}
         write(joinpath(package, "Project.toml"), identity, "[extensions]\n", extensions)
+        write(joinpath(environment, "Manifest.toml"), "manifest_format = \"2.0\"\n[[deps.Local]]\npath = \"Local\"\n",
+              "uuid = \"f1f1f1f1-0000-4000-8000-000000000003\"\n[deps.Local.extensions]\n", listed)
         return packages_with([environment])
     end
     mapped = declaring("KeptExt = \"Kept\"\n")
     @test isempty(W.Skips.changed_packages(mapped, declaring("KeptExt = \"Kept\"\nAddedExt = [\"Kept\", \"Added\"]\n")))
     @test W.Skips.changed_packages(mapped, declaring("KeptExt = [\"Kept\", \"Other\"]\n")) == ["KeptExt"]
     @test W.Skips.changed_packages(mapped, declaring("")) == ["KeptExt"]
+    # Julia reads the extensions of a dependency from the manifest, which a merge can leave behind.
+    @test W.Skips.changed_packages(mapped, declaring("KeptExt = \"Kept\"\n", "")) == ["KeptExt"]
+end
+
+@testset "an edit in a path package counts unless the package holds the tests" begin
+    state = mktempdir()
+    tree = joinpath(state, "tree")
+    uuids = Dict("Tested" => "f1f1f1f1-0000-4000-8000-000000000004", "Beside" => "f1f1f1f1-0000-4000-8000-000000000005")
+    sources = Dict(name => joinpath(mkpath(joinpath(tree, name, "src")), "$name.jl") for name in keys(uuids))
+    foreach(source -> write(source, "1\n"), values(sources))
+    write(joinpath(tree, "Project.toml"), "[deps]\n")
+    write(joinpath(tree, "Manifest.toml"), "manifest_format = \"2.0\"\n",
+          ("[[deps.$name]]\npath = \"$name\"\nuuid = \"$uuid\"\n" for (name, uuid) in uuids)...)
+    listing = joinpath(state, "tree.files")
+    write(listing, "Project.toml\nManifest.toml\nTested/src/Tested.jl\nBeside/src/Beside.jl\n")
+    store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "tree.index"), "runner")
+    commit = W.Skips.snapshot!(store)
+    mapped = Dict("$name $uuid" => ["", ""] for (name, uuid) in uuids)
+    """The packages counted as edited after a change of the package `name`."""
+    function after_edit(name::AbstractString, mapped::AbstractDict)::Vector{String}
+        write(sources[name], "2\n")
+        W.Skips.index_tree!(store)
+        saved = copy(LOAD_PATH)
+        copy!(LOAD_PATH, [tree])
+        try
+            return W.Skips.edited_packages(store, "Tested/test", commit, mapped)
+        finally
+            copy!(LOAD_PATH, saved)
+        end
+    end
+    @test isempty(after_edit("Tested", mapped))
+    @test after_edit("Beside", mapped) == ["Beside"]
+    @test isempty(after_edit("Beside", filter(!startswith("Beside") ∘ first, mapped)))  # the branch added it
 end
 
 @testset "skip sources must be existing directories inside the tree" begin

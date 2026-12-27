@@ -8,22 +8,27 @@ function package_sources(manifest::AbstractString)::Dict{Base.PkgId, String}
                                     for (name, entries) in listed for entry in entries)
 end
 
+"""The entry in `manifest` of each package that it takes from a path."""
+path_entries(manifest::AbstractString)::Dict{Base.PkgId, Dict{String, Any}} =
+    Dict{Base.PkgId, Dict{String, Any}}(Base.PkgId(Base.UUID(entry["uuid"]), name) => entry
+                                        for (name, entries) in Base.get_deps(TOML.parsefile(manifest)) for entry in entries if haskey(entry, "path"))
+
 """The folder of each package that `manifest` takes from a path."""
 path_packages(manifest::AbstractString)::Dict{Base.PkgId, String} =
-    Dict{Base.PkgId, String}(Base.PkgId(Base.UUID(entry["uuid"]), name) => rstrip(normpath(dirname(manifest), entry["path"]), '/')
-                             for (name, entries) in Base.get_deps(TOML.parsefile(manifest)) for entry in entries if haskey(entry, "path"))
+    Dict{Base.PkgId, String}(id => rstrip(normpath(dirname(manifest), entry["path"]), '/') for (id, entry) in path_entries(manifest))
 
 """
 The extensions that the path packages of `manifest` declare, each with its triggers. The tree hash of any other package
-covers its extensions.
+covers its extensions. Julia reads a dependency's extensions from the manifest, and those of the active project from its own file.
 """
 function declared_extensions(manifest::AbstractString)::Dict{String, String}
     declared = Dict{String, String}()
-    for (package, folder) in path_packages(manifest)
-        project = Base.env_project_file(folder)
-        project isa String || continue
-        for (extension, triggers) in get(TOML.parsefile(project), "extensions", Dict{String, Any}())
-            declared["$extension of $(package.name)"] = join(vcat(triggers), " ")
+    folders = path_packages(manifest)
+    for (package, entry) in path_entries(manifest)
+        project = Base.env_project_file(folders[package])
+        own = project isa String ? TOML.parsefile(project) : Dict{String, Any}()
+        for (file, table) in (("project", own), ("manifest", entry)), (extension, triggers) in get(table, "extensions", Dict{String, Any}())
+            declared["$extension of $(package.name) in its $file"] = join(vcat(triggers), " ")
         end
     end
     return declared
