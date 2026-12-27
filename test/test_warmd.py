@@ -1028,11 +1028,14 @@ def test_a_malformed_stamp_serves_no_tree(state: Path, tmp_path: Path, stamp: st
     assert found.identity == "none" and found.path is None and "malformed image stamp" in found.problem
 
 
-def image_start(state: Path, tmp_path: Path, built_by: str) -> tuple[subprocess.CompletedProcess[str], str, str]:
+def image_start(state: Path, tmp_path: Path, built_by: str, *, linked: bool = False) -> tuple[subprocess.CompletedProcess[str], str, str]:
     """Start the daemon on a tree with an installed image, under a fake Julia of build `built_by`; return the start, the
     server's arguments and its WARMD_IMAGE."""
     tree = make_repo(state / "toy" / "tree")
-    install(state, stamp_for(tree))
+    image_link = install(state, stamp_for(tree))
+    if linked:
+        folder = image_link.rename(image_link.with_name("image-first"))
+        image_link.symlink_to(folder.name)
     body = (f'[[ $ARGV == *GIT_VERSION_INFO* ]] && {{ printf %s "{built_by}"; exit 0; }}\n'
             f'echo "$WARMD_IMAGE $ARGV" >> {tmp_path / "calls"}\n[[ $* == *serve* ]] && touch "$WARMD_STATUS"\nexit 0')
     done = start(state, WARMD_THREADS="2", PATH=fake_julia(tmp_path, body))
@@ -1040,8 +1043,9 @@ def image_start(state: Path, tmp_path: Path, built_by: str) -> tuple[subprocess.
     return done, " ".join(arguments), image
 
 
-def test_the_daemon_starts_on_the_trees_image_when_its_julia_built_it(state: Path, tmp_path: Path) -> None:
-    done, arguments, image = image_start(state, tmp_path, BUILD)
+@pytest.mark.parametrize("linked", [False, True])
+def test_the_daemon_starts_on_the_trees_image_when_its_julia_built_it(state: Path, tmp_path: Path, linked: bool) -> None:
+    done, arguments, image = image_start(state, tmp_path, BUILD, linked=linked)
     folder = (state / "toy" / "image").resolve()
     assert done.returncode == 0 and f"--sysimage={folder / 'sysimage.so'}" in arguments
     assert image == hashlib.sha1((state / "toy" / "image" / "stamp.toml").read_bytes()).hexdigest()
