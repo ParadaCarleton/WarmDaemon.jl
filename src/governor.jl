@@ -465,7 +465,8 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
         fruitless_trims = count_fruitless(fruitless_trims, returned.bytes)
         host = read_host()
         now = clock()
-        swap = swap_reading(swap, host.swapped, trimmed, now)
+        # Take the rate since the last turn: over a short trim alone, a few pages would count as a burst.
+        swap = swap_reading((; memory..., swap.swapped_at), host.swapped, trimmed, now)
         headroom = kernel_headroom(mount, group, host.available, limits)
         live = read_live()::Integer
         held = reusable(live)::Int

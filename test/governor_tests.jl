@@ -570,9 +570,17 @@ end
         @test last(readings).wanted === :none && last(readings).free == gib ÷ 2 + 8gib
         @test last(readings).live == gib && last(readings).reusable == 6gib
         @test last(readings).returned.bytes == 2gib && last(readings).returned.seconds > 0 && last(readings).freed === nothing
+        """What a governor knows a quarter second after a turn on a box that did not swap."""
+        quiet()::NamedTuple = (; G.fresh_memory()..., swapped = 0, read_at = tick[] - second ÷ 4, swapped_at = nothing)
         # A swap burst during the trim keeps the collector on its default target.
-        swapping = run_turn(G.fresh_memory(), 8gib, 2gib; swap_out = gib)
+        swapping = run_turn(quiet(), 8gib, 2gib; swap_out = gib)
         @test last(readings).swapping && last(readings).step == 0 && swapping.swapped == gib
+        # The trim lasts 10 ms here, so 1 MiB over the trim alone would count as a burst.
+        still = run_turn(quiet(), 8gib, 2gib; swap_out = 2^20)
+        @test !last(readings).swapping && last(readings).step > 0 && last(readings).wanted === :none && still.swapped == 2^20
+        # The first reading spans 0.27 s and the second 0.31 s. A burst that only the first one shows still counts.
+        run_turn((; quiet()..., swapped = -round(Int, 0.29 * G.SWAP_RATE)), 8gib, 2gib)
+        @test last(readings).swapping && last(readings).step == 0
         # Pressure is back inside the trim's gap, so the trim did not hold.
         released = run_turn(trimmed, 8gib, 2gib)
         @test actions == [:release] && released.released !== nothing
