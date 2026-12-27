@@ -200,7 +200,8 @@ A few large arrays can therefore decide a function's bytes. Read the standard er
 The daemon adjusts Julia's heap target increment based on available memory on Linux and macOS.
 It does this while a `warmd run` or `warmd test` job runs.
 This lets the heap grow further between collections when memory is available.
-The governor uses Julia's default target during detected swap bursts.
+During a detected swap burst, the governor counts only the free memory that the kernel reports.
+A small swap-out beside gigabytes of free memory leaves the target increment alone.
 During such a burst, or when a release is due, the governor first tries a trim.
 A trim returns unused memory to the OS.
 Julia threads can continue during a trim.
