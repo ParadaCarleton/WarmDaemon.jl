@@ -439,7 +439,7 @@ def test_a_restart_waits_for_a_daemon_that_still_ends_its_last_job(state: Path, 
 @pytest.mark.parametrize("command", ["run", "stop"])
 def test_a_silent_daemon_holds_a_client_no_longer_than_its_wait(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, command: str) -> None:
     """The daemon accepts the stop and never replies. Each client gives up at its own limit."""
-    assert warmd.STOP_REPLY_SECONDS > 600  # an interrupted job and its leftover work can take 600 s to end
+    assert warmd.STOP_REPLY_SECONDS > 300  # an interrupted job and its leftover work can take 300 s to end
     monkeypatch.chdir(make_repo(tmp_path))
     monkeypatch.setattr(warmd, "STATE", state)
     monkeypatch.setattr(warmd, "WAIT_SECONDS" if command == "run" else "STOP_REPLY_SECONDS", 2)

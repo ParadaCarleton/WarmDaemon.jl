@@ -7,8 +7,9 @@ const REVISE_MARK = "\x1eWARMD-REVISE"
 Time allowed for the job to end and the daemon to become quiet after the client disconnects.
 The daemon exits if this time expires.
 Only the job's main task receives an interrupt.
+The time is about the cost of a cold restart, so a wait that fails costs little more than an immediate restart.
 """
-const INTERRUPT_SECONDS = 600.0
+const INTERRUPT_SECONDS = 300.0
 """
 Time before the supervisor kills a daemon still serving a departed client.
 Allow one more minute for the daemon to enforce its own limit.

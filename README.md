@@ -250,9 +250,9 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - The next client syncs its files after the stopped job ends, so that job reads no newer file.
 - When the job ends, the daemon ends its child processes and releases memory.
 - The daemon accepts the next request after a one-second sample below 0.25 cores of CPU use.
-- The daemon gives the job, its cleanup and the sample 600 s in total after the client disconnects.
+- The daemon gives the job, its cleanup and the sample 300 s in total after the client disconnects.
 - The daemon exits at the limit, even if work such as compilation continues.
-- The supervisor kills the daemon and its descendants if the request remains active 660 s after the client exits.
+- The supervisor kills the daemon and its descendants if the request remains active 360 s after the client exits.
 - The supervisor first stops that tree. A process that does not stop within 10 s, or that no listing of the tree finds in that time, can escape the kill.
 - A task that the job started can sleep through that sample and wake during the next request.
 - A lost race between the wait check and the interrupt can end the daemon, as every stop did before.
