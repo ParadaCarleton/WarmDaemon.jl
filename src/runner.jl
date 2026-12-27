@@ -162,9 +162,15 @@ end
 """
 The persistent module of setup `name`, evaluated in `Main` again when its source, a file it includes or a setup it uses changed.
 """
-function setup_module(name::Symbol, setups::Dict{Symbol, Expr})::Module
+function setup_module(name::Symbol, setups::Dict{Symbol, Expr}, loading::AbstractVector{Symbol} = Symbol[])::Module
     haskey(setups, name) || error("no @testsetup named $name")
-    uses = [setup_module(used, setups) for used in used_setups(setups[name], keys(setups)) if used !== name]
+    name in loading && error("cyclic @testsetup dependency: $(join([loading; name], " -> "))")
+    push!(loading, name)
+    uses = try
+        [setup_module(used, setups, loading) for used in used_setups(setups[name], keys(setups)) if used !== name]
+    finally
+        pop!(loading)
+    end
     source_hash, record = hash(setups[name]), "setup $name"
     current = haskey(SETUPS, name) && SETUPS[name].source_hash == source_hash && SETUPS[name].uses == uses && unchanged(INCLUDES[record])
     if !current

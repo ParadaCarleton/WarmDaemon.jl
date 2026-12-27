@@ -705,6 +705,18 @@ end
     @test all(NESTED_SETUP_RUNS)
 end
 
+@testset "cyclic setup imports name the cycle" begin
+    setups = Dict(
+        :CycleSetupA => :(module CycleSetupA
+            using ..CycleSetupB
+        end),
+        :CycleSetupB => :(module CycleSetupB
+            using Main.CycleSetupA
+        end),
+    )
+    @test_throws "cyclic @testsetup dependency: CycleSetupA -> CycleSetupB -> CycleSetupA" W.setup_module(:CycleSetupA, setups)
+end
+
 @testset "forgetting cached modules clears their include records" begin
     @test !isempty(W.INCLUDES["setup IncludingSetup"])
     @test any(startswith("an item and its setup include files:"), keys(W.INCLUDES))
