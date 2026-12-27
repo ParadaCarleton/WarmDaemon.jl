@@ -459,13 +459,16 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     headroom = kernel_headroom(mount, group, host.available, limits)
     live = read_live()::Integer
     held = reusable(live)::Int
-    previous_largest, trimmed = memory.largest, get(memory, :trimmed, memory.released)
+    trimmed = get(memory, :trimmed, memory.released)
     fruitless_trims = get(memory, :fruitless_trims, 0)
     returned = freed = nothing
     releasing = release_due(headroom, memory, now, limits)
     gap = releasing ? TRIM_GAP : release_gap(fruitless_trims)
     if trim_due(held, swap.swapping || releasing, trimmed, now, limits; gap)
-        set_increment(bounded_step(swap.swapping ? headroom : headroom + held, limits))
+        trim_step = bounded_step(swap.swapping ? headroom : headroom + held, limits)
+        set_increment(trim_step)
+        # A collection during the trim can use this increment.
+        memory = (; memory..., largest = max(memory.largest, trim_step))
         returned = timed_bytes(trim, clock)
         trimmed = clock()
         releasing || (fruitless_trims = count_fruitless(fruitless_trims, returned.bytes))
@@ -477,6 +480,7 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
         live = read_live()::Integer
         held = reusable(live)::Int
     end
+    previous_largest = memory.largest
     (; step, wanted, memory) = decide(headroom, held, swap.swapping, memory, now, limits)
     set_increment(step)
     if wanted === :collect || (wanted === :release && previous_largest > step)

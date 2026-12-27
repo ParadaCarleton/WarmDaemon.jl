@@ -587,6 +587,8 @@ end
         # A swap burst during the trim takes the reusable memory out of the step, and too little headroom is left without it.
         swapping = run_turn(quiet(), 8gib, 2gib; swap_out = gib)
         @test last(readings).swapping && last(readings).step == 0 && swapping.swapped == gib
+        # A collection during the trim may have set the target 3.25 GiB above the live heap.
+        @test last(readings).wanted === :collect && swapping.largest == 0
         # The trim leaves 6.5 GiB of headroom, so the step stays up while the box still counts as swapping.
         run_turn(quiet(), 8gib, 6gib; swap_out = gib)
         @test last(readings).swapping && last(readings).step == 9gib ÷ 4 && last(readings).wanted === :none
