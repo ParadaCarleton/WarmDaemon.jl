@@ -3201,6 +3201,10 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
         names, rebuilt = ran("--all", "--write-map", str(installed))
         assert names == {*everything, "extra"} and "wrote the map" in rebuilt.stdout, rebuilt.stdout + rebuilt.stderr
         assert tomllib.loads(replaced.read_text())["meta"]["compiled"]
+        # The map covers the code of Toy alone, so a change in a package beside it can reach every item.
+        (repo / "Extra/src/Extra.jl").write_text("module Extra\nfour() = 2 + 2\nend\n")
+        names, beside = ran()
+        assert names == {*everything, "extra"} and "packages changed: Extra" in beside.stdout, beside.stdout + beside.stderr
 
 
 @JULIA_TESTS

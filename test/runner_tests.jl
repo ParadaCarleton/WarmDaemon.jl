@@ -1163,6 +1163,22 @@ end
     @test W.Skips.changed_packages(mapped, listed(entry("Added", 2, "b"))) == ["Kept"]
 end
 
+@testset "a dropped or changed extension counts, an added one does not" begin
+    environment = mktempdir()
+    package = mkpath(joinpath(environment, "Local"))
+    identity = "name = \"Local\"\nuuid = \"f1f1f1f1-0000-4000-8000-000000000003\"\n"
+    write(joinpath(environment, "Project.toml"), "[deps]\n")
+    write(joinpath(environment, "Manifest.toml"), "manifest_format = \"2.0\"\n[[deps.Local]]\npath = \"Local\"\nuuid = \"f1f1f1f1-0000-4000-8000-000000000003\"\n")
+    function declaring(extensions::AbstractString)::Dict{String, Vector{String}}
+        write(joinpath(package, "Project.toml"), identity, "[extensions]\n", extensions)
+        return packages_with([environment])
+    end
+    mapped = declaring("KeptExt = \"Kept\"\n")
+    @test isempty(W.Skips.changed_packages(mapped, declaring("KeptExt = \"Kept\"\nAddedExt = [\"Kept\", \"Added\"]\n")))
+    @test W.Skips.changed_packages(mapped, declaring("KeptExt = [\"Kept\", \"Other\"]\n")) == ["KeptExt"]
+    @test W.Skips.changed_packages(mapped, declaring("")) == ["KeptExt"]
+end
+
 @testset "skip sources must be existing directories inside the tree" begin
     tree = mktempdir()
     source = mkpath(joinpath(tree, "Toy", "src"))

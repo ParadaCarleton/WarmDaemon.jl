@@ -104,7 +104,8 @@ Install Git before using a map or generating one.
 Copy the contents of `DIR` to `STATE/NAME/skips` on each matching box.
 Copy the `.bundle` file first. Then copy `map.toml` under another name and rename it, so that no run reads half a map. `rsync` renames each file that way.
 A box runs every item if its Julia build, platform or installed runner differs from the map's.
-It also runs every item if a package of the map is gone, comes from another source or has other preferences.
+It also runs every item if a package of the map is gone, comes from another source or has other preferences,
+if a package in the tree no longer declares one of its extensions, and if a file changed in a path package beside the tested one.
 An added package keeps the skips: code that starts to use it is itself a change.
 
 Write a map at regular times, for instance each night.

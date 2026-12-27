@@ -8,7 +8,7 @@ module Skips
 
 using Fallout: Fallout
 using TOML: TOML
-using ..WarmDaemon: package_preferences, package_sources
+using ..WarmDaemon: declared_extensions, package_preferences, package_sources, path_packages
 
 public Store, Paths, select, snapshot!, write_map
 
@@ -53,27 +53,47 @@ bundle_path(folder::AbstractString, commit::AbstractString)::String = joinpath(f
 """The folder in `folder` that holds the map of the running Julia: another build can compile other code."""
 map_folder(folder::AbstractString)::String = joinpath(folder, Base.GIT_VERSION_INFO.commit_short)
 
+"""The manifests of the environments on the load path."""
+listed_manifests()::Vector{String} = String[manifest for manifest in Base.project_file_manifest_path.(filter(isfile, Base.load_path())) if !isnothing(manifest)]
+
 """
 Each package that an environment on the load path lists, by name and UUID: its source, and its preferences as TOML.
+Also each extension that a path package declares, with its triggers.
 Julia takes a package from the first environment that lists it.
 """
 function listed_packages()::Dict{String, Vector{String}}
-    sources = Dict{Base.PkgId, String}()
-    for environment in filter(isfile, Base.load_path())
-        manifest = Base.project_file_manifest_path(environment)
-        isnothing(manifest) || mergewith!((earlier, _) -> earlier, sources, package_sources(manifest))
+    sources, extensions = Dict{Base.PkgId, String}(), Dict{String, String}()
+    for manifest in listed_manifests()
+        mergewith!((earlier, _) -> earlier, sources, package_sources(manifest))
+        mergewith!((earlier, _) -> earlier, extensions, declared_extensions(manifest))
     end
     preferences = package_preferences(keys(sources))
     written(id::Base.PkgId)::String = sprint((io, chosen) -> TOML.print(io, chosen; sorted = true), get(preferences, id, Dict{String, Any}()))
-    return Dict("$(id.name) $(id.uuid)" => [source, written(id)] for (id, source) in sources)
+    packages = Dict("$(id.name) $(id.uuid)" => [source, written(id)] for (id, source) in sources)
+    return merge!(packages, Dict(extension => [triggers] for (extension, triggers) in extensions))
 end
 
 """
-The packages of `mapped` that `current` lacks or takes from another source or with other preferences.
-A package that only `current` has reaches no mapped item: code that starts to use it is itself a change.
+The packages of `mapped` that `current` lacks or takes from another source or with other preferences, and the extensions
+that it lacks or that load for other packages. A package that only `current` has reaches no mapped item: code that starts to use it is itself a change.
 """
 changed_packages(mapped::AbstractDict, current::AbstractDict)::Vector{String} =
     sort!([first(split(package)) for (package, entry) in mapped if get(current, package, nothing) != entry])
+
+"""
+The path packages of `mapped` whose files changed since the map, except one that holds the covered sources or the tests:
+the map covers no other package, so any item can reach it.
+"""
+function edited_packages(store::Store, map::Fallout.CoverageMap, mapped::AbstractDict)::Vector{String}
+    edited = String[]
+    for (id, folder) in mergewith!((earlier, _) -> earlier, Dict{Base.PkgId, String}(), path_packages.(listed_manifests())...)
+        place = relpath(folder, realpath(store.tree))
+        covered = any(path -> startswith("$path/", place == "." ? "" : "$place/"), [map.sources; map.layout.tests])
+        (covered || first(splitpath(place)) == ".." || !haskey(mapped, "$(id.name) $(id.uuid)")) && continue
+        isempty(git(store, "--literal-pathspecs", "diff", "--cached", "--name-only", map.commit, "--", place)) || push!(edited, id.name)
+    end
+    return sort!(edited)
+end
 
 """Identify the platform and the installed runner of the compiled bodies. The map covers calls across thread counts."""
 map_producer(store::Store)::String = "$(Sys.MACHINE) $(store.code_hash)"
@@ -162,7 +182,8 @@ function select(store::Store)::Union{Nothing, Selection}
     test_changes = split(git(store, "--literal-pathspecs", "diff", "--cached", "--name-only", "--no-renames", "-z",
                              map.commit, "--", map.layout.tests), '\0'; keepempty = false)
     fixtures = filter(file -> !endswith(file, ".jl") && !Fallout.dependency_file(file, map.sources, map.project), test_changes)
-    packages = changed_packages(TOML.parse(git(store, "show", "-s", "--format=%b", map.commit)), listed_packages())
+    mapped = TOML.parse(git(store, "show", "-s", "--format=%b", map.commit))
+    packages = unique!(append!(changed_packages(mapped, listed_packages()), edited_packages(store, map, mapped)))
     if !isempty(fixtures) || !isempty(packages)
         reason = isempty(packages) ? "a fixture in the tests directory changed: $(first(fixtures))" : "packages changed: $(join(packages, ", "))"
         return Selection([name => reason for name in sort!(collect(covered))], covered)
