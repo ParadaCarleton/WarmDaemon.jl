@@ -1249,6 +1249,23 @@ end
     end
 end
 
+@testset "a settings read failure keeps the previous suite" begin
+    tree = mktempdir()
+    suite = W.ItemSuite(tree, ["_tests.jl"], ["_testsetup.jl"], nothing, nothing)
+    settings = W.Settings(tree, tree, "Toy", String[], String[], "", suite)
+    previous = W.SETTINGS[]
+    config = joinpath(tree, "warmd.toml")
+    try
+        W.SETTINGS[] = settings
+        @test occursin("warmd.toml", W.reread_test_settings!(settings))
+        write(config, "[test")
+        @test occursin("warmd.toml", W.reread_test_settings!(settings))
+        @test W.SETTINGS[] === settings
+    finally
+        W.SETTINGS[] = previous
+    end
+end
+
 @testset "skip sources must be existing directories inside the tree" begin
     tree = mktempdir()
     source = mkpath(joinpath(tree, "Toy", "src"))

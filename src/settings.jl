@@ -75,8 +75,8 @@ function reread_test_settings!(settings::Settings)::Union{Nothing, String}
         SETTINGS[] = Settings(settings.tree, settings.package, settings.package_name, settings.preload,
                               settings.gpu_packages, settings.startup, suite)
     catch problem
-        problem isa ErrorException || rethrow()
-        return problem.msg
+        problem isa Union{TOML.ParserError, SystemError, Base.IOError, ErrorException} || rethrow()
+        return sprint(showerror, problem)
     end
     return nothing
 end
