@@ -565,6 +565,30 @@ end
     end
 end
 
+@testset "GPU-only selection follows the setups that an item loads indirectly" begin
+    path = joinpath(mktempdir(TREE), "nested_gpu_tests.jl")
+    write(path, """
+    @testsetup module GpuLeafSetup
+        using LinearAlgebra
+        available() = true
+    end
+    @testsetup module GpuMiddleSetup
+        using ..GpuLeafSetup: available
+    end
+    @testsetup module GpuOuterSetup
+        using ..GpuMiddleSetup: available
+    end
+    @testitem "GPU item through nested setups" setup = [GpuOuterSetup] begin
+        @test GpuOuterSetup.available()
+    end
+    """)
+    gpu_packages = ["LinearAlgebra"]
+    outcome, printed = captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.GpuItems,
+        chosen = nothing, start_profile = W.no_profile))
+    @test outcome.passed
+    @test occursin("1 on the GPU", printed)
+end
+
 @testset "GPU-only selection sees setups in explicitly named files" begin
     suite_dir = mktempdir(TREE)
     path = joinpath(mktempdir(TREE), "outside_tests.jl")

@@ -146,6 +146,19 @@ function used_setups(code::Any, names::AbstractSet{Symbol})::Vector{Symbol}
     return [part for path in outside for part in Iterators.take(Iterators.filter(!in((:., :Main)), path.args), 1) if part in names]
 end
 
+"""Return the setup names listed by an item or reached through its setups' imports."""
+function reachable_setups(item::Item, setups::AbstractDict{Symbol, <:Expr})::Set{Symbol}
+    pending = copy(item.setups)
+    reached = Set{Symbol}()
+    while !isempty(pending)
+        name = pop!(pending)
+        name in reached && continue
+        push!(reached, name)
+        haskey(setups, name) && append!(pending, used_setups(setups[name], keys(setups)))
+    end
+    return reached
+end
+
 """
 The persistent module of setup `name`, evaluated in `Main` again when its source, a file it includes or a setup it uses changed.
 """
@@ -260,7 +273,7 @@ function needs_gpu(item::Item, setups::AbstractDict{Symbol, <:Expr}, gpu_package
         end
         return any(loads, node.args)
     end
-    return loads(item.body) || any(name -> loads(get(setups, name, nothing)), item.setups)
+    return loads(item.body) || any(name -> loads(get(setups, name, nothing)), reachable_setups(item, setups))
 end
 
 """Symbols whose items run alone: they read process-wide allocation or time counters, or change process-wide state."""
