@@ -717,7 +717,21 @@ end
     @test kinds == ["first", "zero", "collect", "trim", "step", "release", "beat"]
     @test occursin("swap=yes", entries[2])
     @test [endswith(line, " trim=2.0GiB trim_time=0.12s") for line in entries] == (kinds .== "trim")
+    @test all(contains(r" act=\w+ collections=\d+ paused=[\d.]+s allocated=[\d.]+GiB( |$)"), entries)
     @test [endswith(line, " release=3.0GiB release_time=2.5s") for line in entries] == (kinds .== "release")
+end
+
+@testset "two readings of the collector's counters show the collections and the bytes between them" begin
+    """The counts, seconds and GiB in the text of the counters."""
+    read_text(text::AbstractString)::Vector{Float64} = [parse(Float64, found.match) for found in eachmatch(r"[\d.]+\d|\d", text)]
+    before = Base.gc_num()
+    block = zeros(UInt8, gib ÷ 4)
+    GC.gc(true)
+    after = Base.gc_num()
+    (collections, paused, allocated) = read_text(G.collector_text(after)) .- read_text(G.collector_text(before))
+    @test length(block) == gib ÷ 4 && collections == after.pause - before.pause >= 1
+    @test paused ≈ (after.total_time - before.total_time) / second atol = 0.011
+    @test 0.24 <= allocated <= 1
 end
 
 @testset "the log trims to its last megabyte at a job's start" begin
@@ -756,7 +770,7 @@ end
         end
         lines = readlines(joinpath(directory, "governor.log"))
         starts = filter(contains(" job start "), lines)
-        @test length(starts) == 2 && count(contains(" job end"), lines) == 2
+        @test length(starts) == 2 && count(contains(" job end collections="), lines) == 2
         @test all(contains("largest=0.0GiB"), starts)
         @test all(contains(" collection_limit=$(G.gib_text(G.collection_limit()))"), starts)
         @test any(contains(" first step="), lines)
