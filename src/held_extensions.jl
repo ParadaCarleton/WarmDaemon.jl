@@ -55,25 +55,23 @@ function from_source(load::Function)::Any
 end
 
 """
-Undo a failed load of the package `id`, which began at `world` with the packages `earlier` loaded: delete its methods, and
-Revise's records of its files. With those records Revise would track each file twice after a later load, and delete each
-edited method twice.
-A method that it evaluated into an earlier package carries one of its files. A package that loaded since can include the same
-file, so its methods stay.
+Undo a failed load of the package `id`, which began at `world`: delete its methods, and Revise's records of its files.
+With those records Revise would track each file twice after a later load, and delete each edited method twice.
+A method that it evaluated into another package carries one of its files. A file that another package includes too does not
+tell whose method it is, so that method stays.
 """
-function forget_failed_load!(id::Base.PkgId, world::UInt, earlier::Set{Base.PkgId})::Nothing
-    package(mod::Module)::Base.PkgId = Base.PkgId(Base.moduleroot(mod))
+function forget_failed_load!(id::Base.PkgId, world::UInt)::Nothing
     main_file = get(Base.pkgorigins, id, Base.PkgOrigin()).path  # Julia includes it from outside the package
-    own_record((mod, file)::Tuple{Module, String})::Bool = package(mod) == id || file == main_file
+    own_record((mod, file)::Tuple{Module, String})::Bool = Base.PkgId(Base.moduleroot(mod)) == id || file == main_file
     files = @lock Revise.revise_lock begin
         records = filter(own_record, Revise.included_files)
         filter!(!own_record, Revise.included_files)
-        Set{Symbol}(Symbol(file) for (_, file) in records)
+        included = setdiff(last.(records), last.(Revise.included_files))
+        Set{Symbol}(Symbol(file) for file in included if !any(data -> Revise.hasfile(data, file), values(Revise.pkgdatas)))
     end
     partial = Method[]
     Base.visit(Core.methodtable) do method
-        owner = package(method.module)
-        own = owner == id || (method.file in files && owner in earlier)
+        own = method.file in files || Base.PkgId(Base.moduleroot(method.module)) == id
         method.primary_world > world && own && push!(partial, method)
         return
     end
@@ -91,11 +89,11 @@ function load_held_extensions!()::Nothing
         end
         filter!(!in(ready), HELD_EXTENSIONS)
         for extension in sort!(ready; by = extension -> extension.n_total_triggers)
-            world, earlier = Base.get_world_counter(), Set(keys(Base.loaded_modules))
+            world = Base.get_world_counter()
             loaded = from_source(() -> Base.run_extension_callbacks(extension))
             loaded && continue
             push!(Base.EXT_DORMITORY_FAILED, extension)
-            Base.invokelatest(forget_failed_load!, extension.id, world, earlier)
+            Base.invokelatest(forget_failed_load!, extension.id, world)
         end
     end
     return nothing
