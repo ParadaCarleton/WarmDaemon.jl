@@ -50,9 +50,10 @@ end
 const LAST_SAMPLE_SECONDS = 0.05
 
 """
-Stop the profiler's timer, and wait until its last sample is written.
+Stop the profiler's timer, and give its last sample time to end.
 `Profile.stop_timer` returns during that sample. `Profile.init` then frees the buffer under the sampler, and the process
-ends with signal 11 in `do_profile`.
+ends with signal 11 in `do_profile`. The wait makes that rare. Only Julia can rule it out, since it does not tell when the
+sampler is done.
 """
 function stop_sampler()::Nothing
     Profile.stop_timer()
