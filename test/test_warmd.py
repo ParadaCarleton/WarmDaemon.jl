@@ -867,7 +867,7 @@ def test_an_image_serves_a_tree_whose_manifest_lists_its_packages(state: Path, t
     assert warmd.find_image(home, tree) == warmd.Image("none", None, "", "no system image installed")
     folder = install(state, stamp_for(tree))
     identity = hashlib.sha1(stamp_for(tree).encode()).hexdigest()
-    assert warmd.find_image(home, tree) == warmd.Image(identity, folder / "sysimage.so", BUILD, "")
+    assert warmd.find_image(home, tree) == warmd.Image(identity, folder.resolve() / "sysimage.so", BUILD, "")
 
 
 @pytest.mark.parametrize(("edit", "moved"), [
@@ -918,7 +918,7 @@ def test_an_image_from_another_os_is_ineligible_even_with_the_same_julia_build(s
     assert found.problem == f"the system image was built for {image_os}, and this box runs {host_os}"
 
     native = install(state, f'os = "{host_os}"\n' + stamp_for(tree))
-    assert warmd.find_image(home, tree).path == native / "sysimage.so"
+    assert warmd.find_image(home, tree).path == native.resolve() / "sysimage.so"
 
 
 def test_the_side_lane_runs_on_the_main_lanes_image(state: Path, tmp_path: Path) -> None:
@@ -927,7 +927,7 @@ def test_the_side_lane_runs_on_the_main_lanes_image(state: Path, tmp_path: Path)
     identity = hashlib.sha1(stamp_for(tree).encode()).hexdigest()
     side = warmd.Home(state / "toy-side")
     assert side.image == folder
-    assert warmd.find_image(side, tree) == warmd.Image(identity, folder / "sysimage.so", BUILD, "")
+    assert warmd.find_image(side, tree) == warmd.Image(identity, folder.resolve() / "sysimage.so", BUILD, "")
 
 
 def test_an_image_serves_a_tree_that_dropped_one_of_its_packages(state: Path, tmp_path: Path) -> None:
@@ -982,6 +982,44 @@ def test_an_image_rejects_invalid_environment_tables(state: Path, tmp_path: Path
     assert found.path is None and "the tree's environment cannot be read" in found.problem
 
 
+def test_an_install_during_a_start_leaves_the_start_its_image(
+    state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree, home = make_repo(tmp_path / "tree"), warmd.Home(state / "toy")
+    stamp = stamp_for(tree)
+    first = install(state, stamp).rename(state / "toy" / "first").resolve()
+    second = install(state, stamp_for(tree, "1.14.0+new")).rename(state / "toy" / "second").resolve()
+    (second / "sysimage.so").write_text("new image")
+    home.image.symlink_to(first.name)
+    pending = home.root / "image.next"
+    pending.symlink_to(second.name)
+    read_bytes = Path.read_bytes
+
+    def read_and_publish(path: Path) -> bytes:
+        """Publish the next image after the launcher reads the first stamp."""
+        text = read_bytes(path)
+        if path in (first / "stamp.toml", home.image / "stamp.toml"):
+            pending.replace(home.image)
+        return text
+
+    monkeypatch.setattr(Path, "read_bytes", read_and_publish)
+    found = warmd.find_image(home, tree)
+    assert home.image.resolve() == second
+    assert found == warmd.Image(hashlib.sha1(stamp.encode()).hexdigest(), first / "sysimage.so", BUILD, "")
+    assert found.path.read_text() == "image"
+
+
+@pytest.mark.parametrize("link_target", ["image", "image-file"])
+def test_a_bad_image_link_allows_a_default_image_start(state: Path, tmp_path: Path, link_target: str) -> None:
+    tree, home = make_repo(tmp_path / "tree"), warmd.Home(state / "toy")
+    home.root.mkdir()
+    (home.root / "image-file").write_bytes(b"image")
+    home.image.symlink_to(link_target)
+    found = warmd.find_image(home, tree)
+    assert found.identity == "none" and found.path is None
+    assert f"invalid image path {home.image}" in found.problem
+
+
 @pytest.mark.parametrize("stamp", ['julia = 1\nmanifest = "m"\n[sources]\n', 'manifest = "m"\n[sources]\n', 'julia = "x"\nmanifest = "m"\n[sources]\na = 1\n', 'julia = "x"\n[files]\n', "not toml =", "\xff"])
 def test_a_malformed_stamp_serves_no_tree(state: Path, tmp_path: Path, stamp: str) -> None:
     tree = make_repo(tmp_path / "tree")
@@ -990,11 +1028,14 @@ def test_a_malformed_stamp_serves_no_tree(state: Path, tmp_path: Path, stamp: st
     assert found.identity == "none" and found.path is None and "malformed image stamp" in found.problem
 
 
-def image_start(state: Path, tmp_path: Path, built_by: str) -> tuple[subprocess.CompletedProcess[str], str, str]:
+def image_start(state: Path, tmp_path: Path, built_by: str, *, linked: bool = False) -> tuple[subprocess.CompletedProcess[str], str, str]:
     """Start the daemon on a tree with an installed image, under a fake Julia of build `built_by`; return the start, the
     server's arguments and its WARMD_IMAGE."""
     tree = make_repo(state / "toy" / "tree")
-    install(state, stamp_for(tree))
+    image_link = install(state, stamp_for(tree))
+    if linked:
+        folder = image_link.rename(image_link.with_name("image-first"))
+        image_link.symlink_to(folder.name)
     body = (f'[[ $ARGV == *GIT_VERSION_INFO* ]] && {{ printf %s "{built_by}"; exit 0; }}\n'
             f'echo "$WARMD_IMAGE $ARGV" >> {tmp_path / "calls"}\n[[ $* == *serve* ]] && touch "$WARMD_STATUS"\nexit 0')
     done = start(state, WARMD_THREADS="2", PATH=fake_julia(tmp_path, body))
@@ -1002,9 +1043,73 @@ def image_start(state: Path, tmp_path: Path, built_by: str) -> tuple[subprocess.
     return done, " ".join(arguments), image
 
 
-def test_the_daemon_starts_on_the_trees_image_when_its_julia_built_it(state: Path, tmp_path: Path) -> None:
-    done, arguments, image = image_start(state, tmp_path, BUILD)
-    assert done.returncode == 0 and f"--sysimage={state / 'toy' / 'image' / 'sysimage.so'}" in arguments
+def test_a_daemon_holds_its_image_folder_while_it_serves(state: Path, tmp_path: Path) -> None:
+    folder = install(state, stamp_for(make_repo(state / "toy" / "tree")))
+    probe = f"""import fcntl, os
+try:
+    fcntl.flock(os.open({str(folder)!r}, os.O_RDONLY), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    print("free")
+except BlockingIOError:
+    print("held")
+"""
+    probe_path = tmp_path / "lock probe.py"
+    probe_path.write_text(probe)
+    command = [sys.executable, str(probe_path)]
+    during = tmp_path / "lock state"
+    body = (f'[[ $ARGV == *GIT_VERSION_INFO* ]] && {{ printf %s "{BUILD}"; exit 0; }}\n'
+            f'[[ $* == *serve* ]] && {{ {shlex.join(command)} > {shlex.quote(str(during))}; touch "$WARMD_STATUS"; }}\nexit 0')
+    assert start(state, WARMD_THREADS="2", PATH=fake_julia(tmp_path, body)).returncode == 0
+    assert during.read_text() == "held\n"
+    assert subprocess.run(command, capture_output=True, text=True, check=True).stdout == "free\n"
+
+
+def test_a_daemon_pins_the_selected_image_before_the_julia_build_probe(
+    state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    home = warmd.Home(state / "toy")
+    folder = install(state, stamp_for(make_repo(home.tree))).rename(home.root / "image-first")
+    home.image.symlink_to(folder.name)
+    find_image = warmd.find_image
+
+    def select(home: warmd.Home, tree: Path) -> warmd.Image:
+        """Ensure an installer cannot publish a replacement during selection."""
+        with (home.root / "images.lock").open("a") as publisher:
+            with pytest.raises(BlockingIOError):
+                fcntl.flock(publisher, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return find_image(home, tree)
+
+    def probe_build(_julia: list[str]) -> str:
+        """Ensure an installer can publish again without pruning this generation."""
+        with (home.root / "images.lock").open("a") as publisher:
+            fcntl.flock(publisher, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            descriptor = os.open(folder, os.O_RDONLY)
+            try:
+                with pytest.raises(BlockingIOError):
+                    fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            finally:
+                os.close(descriptor)
+        return BUILD
+
+    monkeypatch.setattr(warmd, "STATE", state)
+    monkeypatch.setattr(warmd, "memory_budget", lambda: 16 * 2**30)
+    monkeypatch.setattr(warmd, "find_image", select)
+    monkeypatch.setattr(warmd, "julia_build", probe_build)
+    monkeypatch.setenv("WARMD_SUPERVISED", "1")
+    monkeypatch.setenv("WARMD_THREADS", "2")
+    monkeypatch.setenv("PATH", fake_julia(tmp_path, 'touch "$WARMD_STATUS"\nexit 0'))
+    assert warmd.daemon("toy") == 0
+    descriptor = os.open(folder, os.O_RDONLY)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    finally:
+        os.close(descriptor)
+
+
+@pytest.mark.parametrize("linked", [False, True])
+def test_the_daemon_starts_on_the_trees_image_when_its_julia_built_it(state: Path, tmp_path: Path, linked: bool) -> None:
+    done, arguments, image = image_start(state, tmp_path, BUILD, linked=linked)
+    folder = (state / "toy" / "image").resolve()
+    assert done.returncode == 0 and f"--sysimage={folder / 'sysimage.so'}" in arguments
     assert image == hashlib.sha1((state / "toy" / "image" / "stamp.toml").read_bytes()).hexdigest()
     assert "without a system image" not in done.stderr
 
@@ -3662,14 +3767,7 @@ def test_a_live_daemon_restarts_after_a_revision_throws_while_evaluating(tmp_pat
         assert "DEVICE PROBE" not in fixed.stderr
 
 
-@JULIA_TESTS
-def test_a_live_script_subprocess_does_not_inherit_the_daemon_lock(
-    live: tuple[Path, Path], tmp_path: Path
-) -> None:
-    """Check that a subprocess of a warmd job cannot retain the daemon lock."""
-    state, repo = live
-    probe = tmp_path / "probe.py"
-    probe.write_text("""import errno
+LOCK_DESCRIPTOR_PROBE = """import errno
 import os
 import sys
 
@@ -3684,8 +3782,18 @@ for entry in os.listdir("/dev/fd"):
             raise
         continue
     if os.path.samestat(opened, lock):
-        sys.exit("the subprocess inherited daemon.lock")
-""")
+        sys.exit(f"the subprocess inherited a lock on {sys.argv[1]}")
+"""
+
+
+@JULIA_TESTS
+def test_a_live_script_subprocess_does_not_inherit_the_daemon_lock(
+    live: tuple[Path, Path], tmp_path: Path
+) -> None:
+    """Check that a subprocess of a warmd job cannot retain the daemon lock."""
+    state, repo = live
+    probe = tmp_path / "probe.py"
+    probe.write_text(LOCK_DESCRIPTOR_PROBE)
     script = repo / "lock_probe.jl"
     script.write_text("run(Cmd(ARGS))\n")
     try:
@@ -3693,6 +3801,32 @@ for entry in os.listdir("/dev/fd"):
         assert done.returncode == 0, done.stdout + done.stderr
     finally:
         script.unlink()
+
+
+@JULIA_TESTS
+def test_a_live_script_subprocess_does_not_inherit_the_image_lock(tmp_path: Path) -> None:
+    query = 'println(VERSION, "+", Base.GIT_VERSION_INFO.commit_short); println(unsafe_string(Base.JLOptions().image_file))'
+    julia = subprocess.run(["julia", "--startup-file=no", "-e", query], capture_output=True, check=True, text=True, timeout=30)
+    build, default_image = julia.stdout.splitlines()
+    probe = tmp_path / "probe.py"
+    probe.write_text(LOCK_DESCRIPTOR_PROBE)
+    repo = tmp_path / "repo"
+    files = {name: text for name, text in LIVE_FILES.items() if name.startswith("Toy/")}
+    files["Toy/Manifest.toml"] = 'manifest_format = "2.0"\n'
+    files["lock_probe.jl"] = "run(Cmd(ARGS))\n"
+    with own_daemon(repo, files, LIVE_CONFIG) as state:
+        home = warmd.Home(state / "toy")
+        folder = home.root / "image-first"
+        folder.mkdir()
+        (folder / "sysimage.so").symlink_to(default_image)
+        stamp = f'julia = "{build}"\nmanifest = "Toy/Manifest.toml"\n[sources]\n'
+        (folder / "stamp.toml").write_text(stamp)
+        home.image.symlink_to(folder.name)
+
+        done = live_client((state, repo), "run", "lock_probe.jl", sys.executable, str(probe), str(folder), WARMD_SAMPLE="no")
+        assert done.returncode == 0, done.stdout + done.stderr
+        status = tomllib.loads(home.status.read_text())
+        assert status["image"] == hashlib.sha1(stamp.encode()).hexdigest()
 
 
 @JULIA_TESTS

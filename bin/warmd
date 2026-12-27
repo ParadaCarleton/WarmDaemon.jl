@@ -27,6 +27,7 @@ Lanes: `WARMD_LANE=side` sends `run`, `test` and `stop` to the daemon NAME-side,
 beside a job that holds the other CPUs. The default lane is the daemon NAME on every core.
 """
 import contextlib
+import errno
 import fcntl
 import filecmp
 import hashlib
@@ -43,7 +44,7 @@ import time
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, IO, Iterator, NoReturn
+from typing import Any, IO, Iterator, NamedTuple, NoReturn
 
 CODE = Path(__file__).resolve().parent.parent
 STATE = Path(os.environ.get("WARMD_STATE", Path.home() / ".local" / "state" / "warmd"))
@@ -771,11 +772,19 @@ def image_mismatch(tree: Path, manifest: str, julia: str, sources: dict[str, str
 
 
 def find_image(home: Home, tree: Path) -> Image:
-    """The image in `home` when it can serve `tree` (`image_mismatch`); else identity `none` and the reason."""
+    """The image in `home` when it can serve `tree` (`image_mismatch`); else identity `none` and the reason.
+
+    Follow a link once: an install can move it while the daemon starts, and the stamp must describe the file that Julia opens.
+    """
     try:
-        text = (home.image / "stamp.toml").read_bytes()
+        folder = Path(os.path.realpath(home.image, strict=True))
+        text = (folder / "stamp.toml").read_bytes()
     except FileNotFoundError:
         return Image("none", None, "", "no system image installed")
+    except OSError as problem:
+        if problem.errno not in (errno.ELOOP, errno.ENOTDIR):
+            raise
+        return Image("none", None, "", f"invalid image path {home.image}: {problem}")
     try:
         stamp = tomllib.loads(text.decode())
         julia, manifest, sources = stamp["julia"], stamp["manifest"], stamp["sources"]
@@ -785,15 +794,42 @@ def find_image(home: Home, tree: Path) -> Image:
         if image_os is not None and not isinstance(image_os, str):
             raise ValueError("its os field must be a string")
     except (tomllib.TOMLDecodeError, UnicodeDecodeError, KeyError, ValueError) as problem:
-        return Image("none", None, "", f"malformed image stamp {home.image / 'stamp.toml'}: {problem}")
+        return Image("none", None, "", f"malformed image stamp {folder / 'stamp.toml'}: {problem}")
     if image_os is not None and image_os != (host_os := os.uname().sysname):
         return Image("none", None, julia, f"the system image was built for {image_os}, and this box runs {host_os}")
-    path = home.image / "sysimage.so"
+    path = folder / "sysimage.so"
     if not path.is_file():
         return Image("none", None, julia, f"the system image file is missing: {path}")
     if mismatch := image_mismatch(tree, manifest, julia, sources):
         return Image("none", None, julia, mismatch)
     return Image(hashlib.sha1(text).hexdigest(), path, julia, "")
+
+
+class PinnedImage(NamedTuple):
+    """The startup image and its shared folder lock, when an image is eligible."""
+    image: Image
+    folder_fd: int | None
+
+
+@contextlib.contextmanager
+def pin_image(home: Home) -> Iterator[PinnedImage]:
+    """Block publication and pruning until the selected folder has its shared lock."""
+    try:
+        publishing = home.image.with_name("images.lock").open("a")
+    except FileNotFoundError:
+        # A side daemon can start before its main lane's directory exists.
+        yield PinnedImage(Image("none", None, "", "no system image installed"), None)
+        return
+    with contextlib.ExitStack() as cleanup:
+        with publishing:
+            fcntl.flock(publishing, fcntl.LOCK_SH)
+            image = find_image(home, home.tree)
+            folder_fd = None
+            if image.path is not None:
+                folder_fd = os.open(image.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                cleanup.callback(os.close, folder_fd)
+                fcntl.flock(folder_fd, fcntl.LOCK_SH)
+        yield PinnedImage(image, folder_fd)
 
 
 def julia_build(julia: list[str]) -> str:
@@ -805,14 +841,18 @@ def julia_build(julia: list[str]) -> str:
 # Julia code the daemon start runs: install warmd's environment and the tree's packages, load warmd, then serve; the first
 # run loads the tree. warmd's dependencies resolve in the tree's Manifest first, which may pin a source this depot lacks;
 # the sync lock keeps a client's sync off that Manifest until warmd has loaded.
-SERVE = """using Pkg
+SERVE = """for name in ("WARMD_DAEMON_LOCK_FD", "WARMD_SYNC_LOCK_FD", "WARMD_IMAGE_LOCK_FD")
+    lock = get(ENV, name, nothing)
+    isnothing(lock) && continue
+    # F_SETFD = 2 and FD_CLOEXEC = 1 on Linux and macOS.
+    result = ccall(:fcntl, Cint, (Cint, Cint, Cint...), parse(Cint, lock), Cint(2), Cint(1))
+    Base.systemerror("mark a lock close-on-exec", result != 0)
+end
+using Pkg
 include(joinpath(ENV["WARMD_CODE"], "src", "instantiate.jl"))
-let (daemon_lock, sync_lock) = (parse(Cint, pop!(ENV, name)) for name in ("WARMD_DAEMON_LOCK_FD", "WARMD_SYNC_LOCK_FD"))
-    for lock in (daemon_lock, sync_lock)
-        # F_SETFD = 2 and FD_CLOEXEC = 1 on Linux and macOS.
-        result = ccall(:fcntl, Cint, (Cint, Cint, Cint...), lock, Cint(2), Cint(1))
-        Base.systemerror("mark a lock close-on-exec", result != 0)
-    end
+let sync_lock = parse(Cint, pop!(ENV, "WARMD_SYNC_LOCK_FD"))
+    pop!(ENV, "WARMD_DAEMON_LOCK_FD")
+    pop!(ENV, "WARMD_IMAGE_LOCK_FD", nothing)
     Pkg.activate(ENV["WARMD_CODE"]; io = devnull); Pkg.instantiate()
     instantiate_project!(ENV["WARMD_PROJECT"], stderr)
     Pkg.activate(ENV["WARMD_PROJECT"]; io = devnull)
@@ -1102,19 +1142,12 @@ def daemon(name: str) -> int:
         fail(f"malformed tree: {', '.join(missing)} missing under {home.tree}; run warmd from the repository root")
     project = home.tree / config.package / config.project
     load_path = ["@", *(str(home.tree / config.package / env) for env in config.preload), str(CODE), "@stdlib"]
-    image = find_image(home, home.tree)
     environment = {**os.environ, "WARMD_HASH": config_hash(home.tree), "WARMD_CODE_HASH": code_hash(), "WARMD_CODE": str(CODE),
                    "WARMD_PROJECT": str(project), "WARMD_TREE": str(home.tree), "WARMD_SOCKET": str(home.sock),
                    "WARMD_STATUS": str(home.status), "WARMD_JOB": str(home.job),
                    "WARMD_SKIPS": str(home.skips), "WARMD_LISTING": str(home.listing), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),
                    "JULIA_NUM_PRECOMPILE_TASKS": threads}
     julia = ["julia", f"+{config.julia}"] if config.julia else ["julia"]
-    problem = image.problem or ("" if (built := julia_build(julia)) == image.julia else f"the image was built by Julia {image.julia}, and the daemon runs {built}")
-    environment["WARMD_IMAGE"] = f"rejected:{image.identity}" if problem and not image.problem else image.identity
-    if problem:
-        print(f"warmd daemon {name}: starting without a system image: {problem}", file=sys.stderr, flush=True)
-    # Julia's `Base.julia_cmd()` names the image, so precompile workers and children run on it too.
-    sysimage = [] if problem else [f"--sysimage={image.path}"]
     # Julia marks on half of `-t` by default, which idles cores in allocation-heavy jobs; mark on all of them.
     try:
         budget = memory_budget()
@@ -1126,8 +1159,21 @@ def daemon(name: str) -> int:
     lock_fd = alive.fileno()
     environment["WARMD_DAEMON_LOCK_FD"] = str(lock_fd)
     environment["WARMD_SYNC_LOCK_FD"] = str(sync.fileno())
-    server = subprocess.Popen([*julia, *sysimage, "--startup-file=no", f"--project={project}", "-t", threads, f"--gcthreads={threads}", f"--heap-size-hint={heap}M", "-e", SERVE],
-                              env=environment, pass_fds=(lock_fd, sync.fileno()))
+    with pin_image(home) as pinned:
+        image = pinned.image
+        problem = image.problem or ("" if (built := julia_build(julia)) == image.julia else f"the image was built by Julia {image.julia}, and the daemon runs {built}")
+        environment["WARMD_IMAGE"] = f"rejected:{image.identity}" if problem and not image.problem else image.identity
+        if problem:
+            print(f"warmd daemon {name}: starting without a system image: {problem}", file=sys.stderr, flush=True)
+        # Julia's `Base.julia_cmd()` names the image, so precompile workers and children run on it too.
+        sysimage = [] if problem else [f"--sysimage={image.path}"]
+        image_fds = () if problem or pinned.folder_fd is None else (pinned.folder_fd,)
+        if image_fds:
+            environment["WARMD_IMAGE_LOCK_FD"] = str(pinned.folder_fd)
+        else:
+            environment.pop("WARMD_IMAGE_LOCK_FD", None)
+        server = subprocess.Popen([*julia, *sysimage, "--startup-file=no", f"--project={project}", "-t", threads, f"--gcthreads={threads}", f"--heap-size-hint={heap}M", "-e", SERVE],
+                                  env=environment, pass_fds=(lock_fd, sync.fileno(), *image_fds))
     sync.close()
     code = supervise(server, home, name)
     # An exit after the server wrote its status (a stop, a failed revision or load) leaves no fault.
