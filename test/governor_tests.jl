@@ -722,16 +722,21 @@ end
 end
 
 @testset "two readings of the collector's counters show the collections and the bytes between them" begin
-    """The counts, seconds and GiB in the text of the counters."""
-    read_text(text::AbstractString)::Vector{Float64} = [parse(Float64, found.match) for found in eachmatch(r"[\d.]+\d|\d", text)]
-    before = Base.gc_num()
+    """Read the collections, seconds, and GiB from the counter text."""
+    function read_text(text::AbstractString)::NamedTuple
+        found = something(match(r" collections=(?<collections>\d+) paused=(?<paused>[\d.]+)s allocated=(?<allocated>[\d.]+)GiB$", text))
+        return (; collections = parse(Int, found["collections"]), paused = parse(Float64, found["paused"]),
+                  allocated = parse(Float64, found["allocated"]))
+    end
+    before = G.collector_counts()
     block = zeros(UInt8, gib ÷ 4)
+    Base.donotdelete(block)
     GC.gc(true)
-    after = Base.gc_num()
-    (collections, paused, allocated) = read_text(G.collector_text(after)) .- read_text(G.collector_text(before))
-    @test length(block) == gib ÷ 4 && collections == after.pause - before.pause >= 1
-    @test paused ≈ (after.total_time - before.total_time) / second atol = 0.011
-    @test 0.24 <= allocated <= 1
+    after = G.collector_counts()
+    earlier, later = read_text(G.collector_text(before)), read_text(G.collector_text(after))
+    @test later.collections - earlier.collections == after.collections - before.collections >= 1
+    @test later.paused - earlier.paused ≈ (after.paused_ns - before.paused_ns) / second atol = 0.011
+    @test 0.24 <= later.allocated - earlier.allocated <= 1
 end
 
 @testset "the log trims to its last megabyte at a job's start" begin

@@ -555,13 +555,19 @@ action_text(name::AbstractString, result::NamedTuple)::String =
     string(" ", name, "=", gib_text(result.bytes), " ", name, "_time=", round(result.seconds; digits = 2), "s")
 action_text(::AbstractString, ::Nothing)::String = ""
 
-"""The collector's `counts` since the process started: collections, the seconds they stopped the threads, and the bytes allocated."""
-collector_text(counts::Base.GC_Num)::String =
-    string(" collections=", counts.pause, " paused=", round(counts.total_time / 1_000_000_000; digits = 2), "s",
-           " allocated=", gib_text(Base.gc_total_bytes(counts)))
+"""Read the collector's cumulative counts."""
+function collector_counts()::NamedTuple
+    counts = Base.gc_num()
+    return (; collections = counts.pause, paused_ns = counts.total_time, allocated_bytes = Base.gc_total_bytes(counts))
+end
+
+"""Format the collector's cumulative counts."""
+collector_text(counts::NamedTuple = collector_counts())::String =
+    string(" collections=", counts.collections, " paused=", round(counts.paused_ns / 1_000_000_000; digits = 2), "s",
+           " allocated=", gib_text(counts.allocated_bytes))
 
 """The log line of `reading`, tagged `why`, at the wall-clock `time` (Unix seconds), with the collector's `counts`."""
-function decision_line(time::Real, why::Symbol, reading::NamedTuple, counts::Base.GC_Num)::String
+function decision_line(time::Real, why::Symbol, reading::NamedTuple, counts::NamedTuple)::String
     return string(clock_text(time), " ", why, " step=", gib_text(reading.step), " free=", gib_text(reading.free),
                   " reusable=", gib_text(reading.reusable), " live=", gib_text(reading.live), " swap=", reading.swapping ? "yes" : "no",
                   " act=", reading.wanted, collector_text(counts), action_text("trim", reading.returned), action_text("release", reading.freed))
@@ -584,7 +590,7 @@ function record!(log::DecisionLog, reading::NamedTuple; time::Real = Base.time()
     else
         return nothing
     end
-    append_log!(log, decision_line(time, why, reading, Base.gc_num()))
+    append_log!(log, decision_line(time, why, reading, collector_counts()))
     log.zero_step, log.logged_at = zero_step, reading.at
     return nothing
 end
@@ -654,7 +660,7 @@ function govern_host(timer::Timer, limits::Limits)::Nothing
         govern(timer, mount, group, store_increment!, release_host_memory, limits; report = Base.Fix1(record!, log))
     finally
         try
-            append_log!(log, clock_text(time()) * " job end" * collector_text(Base.gc_num()))
+            append_log!(log, clock_text(time()) * " job end" * collector_text())
         finally
             try_log_io(() -> close(stream), path)
         end
