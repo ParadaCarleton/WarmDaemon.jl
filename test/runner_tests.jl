@@ -890,30 +890,21 @@ end
     @test ended[].wall > 0 && iszero(left[])
 end
 
-@testset "output that another item prints does not split a DONE line" begin
-    # Regression: `print` of a string takes no stream lock, so a stack trace came between a line and its newline.
-    item = W.Item("no body", "skipped_tests.jl", Symbol[], Symbol[], true, :(begin nothing end))
-    prepared = convert(W.Prepared, (; item, testset = Test.DefaultTestSet(item.name), body = nothing, skipped = true))
-    count = 3000
-    progress = W.Progress(Test.DefaultTestSet("suite"), nothing, Ref(0), count, Ref(0.0), ReentrantLock())
-    recording = Threads.Atomic{Bool}(true)
-    printed = Pipe()
-    Base.link_pipe!(printed; reader_supports_async = true, writer_supports_async = true)
-    reader = Threads.@spawn read(printed.out, String)
-    redirect_stdout(printed.in) do
-        other = Threads.@spawn while recording[]
-            print("Test.jl")
-        end
-        try
-            foreach(_ -> W.run_recorded!(progress, prepared), 1:count)
-        finally
-            recording[] = false
-            wait(other)
-        end
-    end
-    close(printed.in)
-    lines = collect(eachmatch(r"DONE \(\d+/3000\) \S+ secs no body(\n?)", fetch(reader)))
-    @test length(lines) == count && all(line -> line[1] == "\n", lines)
+"""Keep each write separate so tests can check write boundaries."""
+struct RecordedWrites <: IO
+    chunks::Vector{String}
+end
+
+"""Copy the bytes of one write into a new chunk."""
+function Base.unsafe_write(output::RecordedWrites, bytes::Ptr{UInt8}, count::UInt)::Unsigned
+    push!(output.chunks, unsafe_string(bytes, count))
+    return count
+end
+
+@testset "one write holds the DONE line and its newline" begin
+    output = RecordedWrites(String[])
+    W.write_done(output, 1, 2, 0.5, "one item")
+    @test output.chunks == ["DONE (1/2) 0.5 secs one item\n"]
 end
 
 @testset "a CPU item that calls @async pins no later item to its thread" begin

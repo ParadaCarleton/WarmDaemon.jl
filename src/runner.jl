@@ -363,6 +363,12 @@ end
 
 const ItemTiming = @NamedTuple{started::Float64, stopped::Float64}
 
+"""Write the DONE record and its newline together so other items cannot split the record."""
+function write_done(output::IO, finished::Integer, total::Integer, seconds::Real, name::AbstractString)::Nothing
+    write(output, "DONE ($finished/$total) $(round(seconds; digits = 1)) secs $name\n")
+    return nothing
+end
+
 """Run `prepared`. Record its duration and testset. Print its line and return its timing."""
 function run_recorded!(progress::Progress, prepared::Prepared)::ItemTiming
     started = time()
@@ -379,8 +385,7 @@ function run_recorded!(progress::Progress, prepared::Prepared)::ItemTiming
         end
         Test.record(progress.results, testset)
         progress.finished[] += 1
-        # `println` writes the newline by itself, and another item's output can come before it.
-        print("DONE ($(progress.finished[])/$(progress.total)) $(round(seconds; digits = 1)) secs $(prepared.item.name)\n")
+        write_done(stdout, progress.finished[], progress.total, seconds, prepared.item.name)
     end
     return (; started, stopped)
 end
