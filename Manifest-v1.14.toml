@@ -4,7 +4,7 @@ environment_id = "0f3b9e47-3bab-4ec9-95cc-38b67b2e5215"
 environment_name = "WarmDaemon"
 julia_version = "1.14.0-rc1"
 manifest_format = "2.2"
-project_hash = "3b6e72958f65b094d8af29b5f11bf84b229e0a26"
+project_hash = "9b5c495c12a2d793da60725930577be8ff2d2e1f"
 
 [[deps.ArgTools]]
 uuid = "0dad84c5-d112-42e6-8d28-ef12dabb789f"
@@ -141,8 +141,8 @@ version = "0.1.12"
 
 [[deps.Fallout]]
 deps = ["Dates", "SHA", "Salsa", "Serialization", "StableHashTraits", "TOML"]
-git-tree-sha1 = "65486824ea7e465a9f9243b223c809c948379ecb"
-repo-rev = "bf717c263dd0484768a8822624de99f114af65ec"
+git-tree-sha1 = "9456bb71e8d73dfe66fe4b8073405be6164e84d0"
+repo-rev = "78f2754a1d33d3d5ec90bdd26eca8363fd001ef6"
 repo-url = "https://github.com/ParadaCarleton/Fallout.jl"
 uuid = "274ebb9d-e75a-429a-8580-dde01b904bae"
 version = "0.5.0"
