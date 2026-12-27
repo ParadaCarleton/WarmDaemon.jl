@@ -341,7 +341,7 @@ end
 """Check for a serial-only tag or operation in the item and its setups."""
 function runs_alone(item::Item, setups::AbstractDict{Symbol, <:Expr})::Bool
     :alone in item.tags && return true
-    code = Iterators.flatten(((item.body,), (get(setups, name, nothing) for name in item.setups)))
+    code = Iterators.flatten(((item.body,), (get(setups, name, nothing) for name in reachable_setups(item, setups))))
     saw_read = Ref(false)
     any(node -> uses_alone_symbol(node, true, saw_read), code) && return true
     return saw_read[] && any(may_shadow_environment_read, code)

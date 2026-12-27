@@ -192,6 +192,26 @@ end
     @test outcome.passed
 end
 
+@testset "an item runs alone when a nested setup changes the environment" begin
+    item = W.Item("uses a nested environment writer", "", [:EnvironmentOuter], Symbol[], false, :(EnvironmentOuter.update!()))
+    setups = Dict(
+        :EnvironmentOuter => :(module EnvironmentOuter
+            using ..EnvironmentMiddle: update!
+        end),
+        :EnvironmentMiddle => :(module EnvironmentMiddle
+            using ..EnvironmentLeaf: update!
+        end),
+        :EnvironmentLeaf => :(module EnvironmentLeaf
+            update!() = (ENV["WARMD_TEST_NESTED_ENV"] = "changed")
+        end),
+    )
+    @test W.runs_alone(item, setups)
+    setups[:EnvironmentLeaf] = :(module EnvironmentLeaf
+        update!() = nothing
+    end)
+    @test !W.runs_alone(item, setups)
+end
+
 @testset "the runner names a setup in either module layout" begin
     # Julia 1.14 parses `module` as Expr(:module, version, std_imports, name, body) (JuliaLang/julia#60018).
     body = Expr(:block, :(x = 1))
