@@ -412,10 +412,11 @@ While the box swaps, `trim` gives them back before a collection reads the heap (
 """
 function turn!(mount::AbstractString, group::AbstractString, set_increment::Setter, release::Release, memory::NamedTuple,
                limits::Limits; reusable::Reusable, trim::Trim = trim_heap,
-               report::Report = discard)::NamedTuple where {Setter, Release, Report, Reusable, Trim}
-    started = time_ns()
-    host = host_memory()
-    now = time_ns()
+               report::Report = discard, read_host::Host = host_memory,
+               clock::Clock = time_ns)::NamedTuple where {Setter, Release, Report, Reusable, Trim, Host, Clock}
+    started = clock()
+    host = read_host()
+    now = clock()
     (; swapping, swapped, read_at, swapped_at) = swap_reading(memory, host.swapped, started, now)
     # Without a v2 path, retain libuv's cgroup v1 bound.
     process_available = Sys.islinux() && isempty(group) ? Int(Sys.free_memory()) : typemax(Int)
@@ -430,7 +431,7 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     trimming = wanted !== :release && trim_due(held, swapping, trimmed, now, limits)
     if trimming
         trim()
-        trimmed = time_ns()
+        trimmed = clock()
     end
     if wanted === :collect || (wanted === :release && previous_largest > step)
         collect_for_target()
@@ -438,7 +439,7 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     if wanted === :release
         freed = release()::Integer
         fruitless = freed < FRUITLESS_BYTES ? min(memory.fruitless + 1, MAX_BACKOFF) : 0
-        trimmed = time_ns()
+        trimmed = clock()
         memory = (; memory..., released = trimmed, fruitless)
     end
     report((; at = now, free, reusable = held, live = Int(live), swapping, step, wanted, trimming))

@@ -478,14 +478,18 @@ end
     @test G.trim_due(gib, true, 0, (G.RELEASE_GAP + 1) * second, defaults)
     @test !G.trim_due(gib, true, nothing, 0, G.Limits(; largest = 0, pressure = 0))
     mktempdir() do mount
-        write(joinpath(mount, "memory.max"), string(10gib, "\n"))
-        write(joinpath(mount, "memory.stat"), "inactive_file 0\n")
+        group = mkpath(joinpath(mount, "job"))
+        write(joinpath(group, "memory.max"), string(10gib, "\n"))
+        write(joinpath(group, "memory.stat"), "inactive_file 0\n")
         trims, readings = Ref(0), NamedTuple[]
+        tick = Ref(0)
+        clock()::Int = (tick[] += second ÷ 100)
+        read_host = Returns((; available = 10gib, swapped = 0))
         """Run one turn of a swapping box whose cgroup has `room` bytes left."""
         function run_turn(memory::NamedTuple, room::Integer)::NamedTuple
-            write(joinpath(mount, "memory.current"), string(10gib - room, "\n"))
-            return G.turn!(mount, "", Returns(nothing), Returns(gib), (; memory..., swapped_at = time_ns()), G.Limits(; guard_share = 0);
-                           reusable = Returns(8gib), trim = () -> trims[] += 1, report = Base.Fix1(push!, readings))
+            write(joinpath(group, "memory.current"), string(10gib - room, "\n"))
+            return G.turn!(mount, "/job", Returns(nothing), Returns(gib), (; memory..., swapped_at = tick[]), G.Limits(; guard_share = 0);
+                           reusable = Returns(8gib), trim = () -> trims[] += 1, report = Base.Fix1(push!, readings), read_host, clock)
         end
         # No earlier step stands, so nothing calls for a collection.
         first_turn = run_turn(G.fresh_memory(), 2gib)
