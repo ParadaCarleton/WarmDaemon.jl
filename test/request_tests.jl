@@ -30,7 +30,8 @@ end
     @test !ispath(path) && !ispath(path * ".partial")
     @test_throws "asked to fail" W.with_job_file(() -> error("asked to fail"), path, 41, CLIENT_LEASE)
     @test !ispath(path)
-    @test W.KILL_SECONDS > W.INTERRUPT_SECONDS
+    @test W.INTERRUPT_SECONDS == 300
+    @test W.KILL_SECONDS == W.INTERRUPT_SECONDS + 60
 end
 
 @testset "any request survives its argument list" begin
