@@ -211,7 +211,11 @@ const MALLINFO2 = OncePerProcess{Ptr{Cvoid}}() do
     return Base.Libc.Libdl.dlsym_e(libc, :mallinfo2)
 end
 
-"""glibc's counts over all of its arenas, or `nothing` without `mallinfo2`."""
+"""
+glibc's counts over all of its arenas, or `nothing` without `mallinfo2`.
+The walk can fault free chunk headers back from swap.
+A collection waits until the walk ends, so all counts are from one side of it.
+"""
 function glibc_counts()::Union{Nothing, MallInfo2}
     mallinfo2 = MALLINFO2()
     return mallinfo2 == C_NULL ? nothing : ccall(mallinfo2, MallInfo2, ())
@@ -245,17 +249,21 @@ function pool_free_bytes()::Int
     return pages * POOL_PAGE - Int(ccall(:jl_gc_pool_live_bytes, Int64, ()))
 end
 
-"""Read total and anonymous resident bytes from Linux's `/proc/self/status`."""
+"""Read total and anonymous resident bytes, and the bytes in swap, from Linux's `/proc/self/status`."""
 function process_resident(text::AbstractString)::NamedTuple
-    total = match(r"^VmRSS:[ \t]+(\d+) kB$"m, text)
-    total === nothing && error("/proc/self/status has no VmRSS")
-    anonymous = match(r"^RssAnon:[ \t]+(\d+) kB$"m, text)
-    anonymous === nothing && error("/proc/self/status has no RssAnon")
-    return (; total = 1024 * parse(Int, total[1]::AbstractString),
-            anonymous = 1024 * parse(Int, anonymous[1]::AbstractString))
+    return (; total = status_bytes(text, r"^VmRSS:[ \t]+(\d+) kB$"m, "VmRSS"),
+            anonymous = status_bytes(text, r"^RssAnon:[ \t]+(\d+) kB$"m, "RssAnon"),
+            swapped = status_bytes(text, r"^VmSwap:[ \t]+(\d+) kB$"m, "VmSwap"))
 end
 
-"""Read both resident counters from one procfs snapshot."""
+"""The bytes in the line `name` of `/proc/self/status`."""
+function status_bytes(text::AbstractString, pattern::Base.AbstractPattern, name::AbstractString)::Int
+    line = match(pattern, text)
+    line === nothing && error("/proc/self/status has no $name")
+    return 1024 * parse(Int, line[1]::AbstractString)
+end
+
+"""Read the counters from one procfs snapshot."""
 process_resident()::NamedTuple = process_resident(read("/proc/self/status", String))
 
 """Read how many bytes of this process are resident in RAM."""
@@ -288,7 +296,7 @@ function allocator_counts()::Union{Nothing, NamedTuple}
 end
 
 const WALK_SHARE = 0.01  # target share of elapsed time for allocator walks
-const WALK_GROWTH = GIB  # anonymous resident bytes gained since the last walk
+const WALK_GROWTH = GIB  # anonymous bytes, resident or in swap, gained since the last walk
 
 """
 Estimate reusable memory between allocator walks.
@@ -297,7 +305,9 @@ After a walk, wait its duration divided by `WALK_SHARE` before the next walk.
 Between walks, subtract Julia's bytes in use and the saved residual from anonymous resident bytes.
 The last walk's free lists bound this reading too, less the growth of Julia's bytes in use.
 A collection raises the bound only at the next walk: it can unmap its buffers instead of filling the free lists.
-Anonymous RSS growth of `WALK_GROWTH` triggers an early walk.
+Growth of `WALK_GROWTH` in anonymous memory triggers an early walk.
+Count both resident and swapped pages when measuring growth.
+The walk can bring swapped pages back into RAM.
 """
 @kwdef mutable struct ReusableReader{Walk, Resident, InUse, Clock}
     walk::Walk = allocator_counts
@@ -315,7 +325,7 @@ end
 function (reader::ReusableReader)(live::Integer)::Int
     started = reader.clock()::UInt64
     resident = reader.resident()::NamedTuple
-    if started < reader.walk_at && resident.anonymous < reader.walk_above
+    if started < reader.walk_at && resident.anonymous + resident.swapped < reader.walk_above
         in_use = Int(reader.in_use()::Integer)
         free = reader.walked_free - max(0, in_use - reader.walked_in_use)
         return clamp(min(resident.anonymous - in_use - reader.other, free), 0, max(0, resident.total - Int(live)))
@@ -324,7 +334,7 @@ function (reader::ReusableReader)(live::Integer)::Int
     ended = reader.clock()::UInt64
     reader.walk_at = ended + round(UInt64, (ended - started) / WALK_SHARE)
     current = reader.resident()::NamedTuple
-    reader.walk_above = current.anonymous + WALK_GROWTH
+    reader.walk_above = current.anonymous + current.swapped + WALK_GROWTH
     counts === nothing && return 0
     # A page can leave or enter RAM while the allocator walk is in progress.
     reusable = reusable_bytes(min(resident.anonymous, current.anonymous), counts, min(resident.total, current.total), live)
@@ -486,14 +496,14 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
                read_live::Live = () -> ccall(:jl_gc_live_bytes, Int64, ()),
                count_compiling::CountCompiling = compiling_tasks,
                clock::Clock = time_ns)::NamedTuple where {Setter, Release, Report, Reusable, Trim, Host, Live, CountCompiling, Clock}
+    live = read_live()::Integer
+    held = reusable(live)::Int
     started = clock()
     host = read_host()
     now = clock()
     swap = swap_reading(memory, host.swapped, started, now)
     compile = compile_reading(memory, count_compiling()::Integer, now)
     headroom = kernel_headroom(mount, group, host.available, limits)
-    live = read_live()::Integer
-    held = reusable(live)::Int
     trimmed = get(memory, :trimmed, memory.released)
     fruitless_trims = get(memory, :fruitless_trims, 0)
     returned = freed = nothing
@@ -507,6 +517,8 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
         returned = timed_bytes(trim, clock)
         trimmed = clock()
         releasing || (fruitless_trims = count_fruitless(fruitless_trims, returned.bytes))
+        live = read_live()::Integer
+        held = reusable(live)::Int
         host = read_host()
         now = clock()
         # Take the rate since the last turn: over a short trim alone, a few pages would count as a burst.
@@ -514,8 +526,6 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
         # Keep the turn's earlier override and its last observed compile. Debounce against the preceding turn.
         compile = compile_reading((; memory..., compile.compiling, compile.compiled_at), count_compiling()::Integer, now)
         headroom = kernel_headroom(mount, group, host.available, limits)
-        live = read_live()::Integer
-        held = reusable(live)::Int
     end
     previous_largest = memory.largest
     (; step, wanted, memory) = decide(headroom, held, swap.swapping, memory, now, limits; compile.compiling)

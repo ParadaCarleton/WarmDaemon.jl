@@ -384,11 +384,11 @@ end
 
 @testset "allocator walks observe the cooldown or run early after anonymous memory grows" begin
     now, walks = Ref(UInt64(0)), Ref(0)
-    resident, file_backed, in_use, used_by_allocator = Ref(20gib), Ref(0), Ref(4gib), Ref(7gib)
+    resident, swapped, file_backed, in_use, used_by_allocator = Ref(20gib), Ref(0), Ref(0), Ref(4gib), Ref(7gib)
     """Advance the clock and return the simulated allocator counts."""
     walk()::NamedTuple = (walks[] += 1; now[] += 100_000_000; (; used = used_by_allocator[], free = 100gib))
-    """Return independent counts for anonymous and total resident memory."""
-    read_resident()::NamedTuple = (; total = resident[] + file_backed[], anonymous = resident[])
+    """Return independent counts for anonymous, total resident and swapped memory."""
+    read_resident()::NamedTuple = (; total = resident[] + file_backed[], anonymous = resident[], swapped = swapped[])
     reader = G.ReusableReader(; walk, resident = read_resident, in_use = () -> in_use[], clock = () -> now[])
     @test reader(3gib) == 13gib && walks[] == 1  # 3 GiB are neither reusable nor in use by Julia
     file_backed[] += gib ÷ 2
@@ -415,14 +415,41 @@ end
     used_by_allocator[] += 8gib
     @test reader(3gib) == 5gib && walks[] == 3
     @test reader(3gib) == 5gib && walks[] == 3
+    resident[] -= 6gib  # the kernel swaps pages out
+    swapped[] += 6gib
+    reader(3gib)
+    @test walks[] == 3
+    resident[] += 6gib  # the job reads them back
+    swapped[] -= 6gib
+    @test reader(3gib) == 5gib && walks[] == 3
+    swapped[] += gib  # the process grows, and the kernel swaps the growth out at once
+    reader(3gib)
+    @test walks[] == 4
+end
+
+@testset "pages that return from swap start no walk, also when the last walk found them there" begin
+    resident, swapped, walks = Ref(4gib), Ref(8gib), Ref(0)
+    """Simulate a walk that reads 2 GiB of free chunks back from swap."""
+    walk()::NamedTuple = (walks[] += 1; resident[] += 2gib; swapped[] -= 2gib; (; used = 3gib, free = 9gib))
+    """Return the counters of a process with no file-backed pages."""
+    read_resident()::NamedTuple = (; total = resident[], anonymous = resident[], swapped = swapped[])
+    reader = G.ReusableReader(; walk, resident = read_resident, in_use = Returns(3gib), clock = Returns(UInt64(5)))
+    reader(3gib)
+    reader.walk_at = typemax(UInt64)
+    for _ in 1:3
+        resident[] += 2gib
+        swapped[] -= 2gib
+        reader(3gib)
+    end
+    @test swapped[] == 0 && walks[] == 1
 end
 
 @testset "between walks, reuse stays within the free lists of the last walk" begin
     resident, in_use, walks = Ref(10gib), Ref(4gib), Ref(0)
     """Return simulated allocator counts with 1 GiB on free lists."""
     walk()::NamedTuple = (walks[] += 1; (; used = 5gib, free = gib))
-    """Return both resident counters for a process with no file-backed pages."""
-    read_resident()::NamedTuple = (; total = resident[], anonymous = resident[])
+    """Return the counters for a process with no file-backed or swapped pages."""
+    read_resident()::NamedTuple = (; total = resident[], anonymous = resident[], swapped = 0)
     reader = G.ReusableReader(; walk, resident = read_resident, in_use = () -> in_use[], clock = Returns(UInt64(5)))
     @test reader(gib) == gib
     reader.walk_at = typemax(UInt64)
@@ -442,8 +469,8 @@ end
         resident[] = 7gib
         return (; used = 4gib, free = 100gib)
     end
-    """Return both resident counters for a process with no file-backed pages."""
-    read_resident()::NamedTuple = (; total = resident[], anonymous = resident[])
+    """Return the counters for a process with no file-backed or swapped pages."""
+    read_resident()::NamedTuple = (; total = resident[], anonymous = resident[], swapped = 0)
     reader = G.ReusableReader(; walk, resident = read_resident, in_use = Returns(4gib))
     @test reader(4gib) == 3gib
     @test reader(4gib) == 3gib
@@ -457,10 +484,15 @@ end
     @test G.reusable_bytes(10gib, counts(4gib, 2gib), 12gib, gib) == 2gib  # 4 GiB belong to no allocator
     @test G.reusable_bytes(4gib, counts(5gib), 12gib, gib) == 0
     @test G.reusable_bytes(4gib, counts(gib), gib, 2gib) == 0
-    @test G.process_resident("VmRSS:\t 900 kB\nRssAnon:\t     512 kB\nRssFile:\t 388 kB\n") ==
-          (; total = 900 * 1024, anonymous = 512 * 1024)
-    @test_throws ErrorException G.process_resident("VmRSS:\t 900 kB\n")
-    @test_throws ErrorException G.process_resident("RssAnon:\t 512 kB\n")
+    status = Dict("VmRSS" => 900, "RssAnon" => 512, "RssFile" => 388, "VmSwap" => 64)
+    """The text of a status file with the lines `names`."""
+    status_text(names::Union{AbstractSet{<:AbstractString}, AbstractVector{<:AbstractString}})::String =
+        join("$name:\t $(status[name]) kB\n" for name in names)
+    @test G.process_resident(status_text(keys(status))) == (; total = 900 * 1024, anonymous = 512 * 1024, swapped = 64 * 1024)
+    for missing_line in ("VmRSS", "RssAnon", "VmSwap")
+        @test_throws "/proc/self/status has no $missing_line" G.process_resident(status_text(filter(!=(missing_line), collect(keys(status)))))
+    end
+    Sys.islinux() && @test G.process_resident().total > 0
 end
 
 @testset "an unavailable allocator walk gives no reusable credit" begin
@@ -520,6 +552,29 @@ end
         G.turn!(mount, "/job", Returns(nothing), Returns(0), G.fresh_memory(), limits;
                 report = Base.Fix1(push!, readings), reusable = Returns(0), read_host)
         @test only(readings).step == 0
+    end
+end
+
+@testset "a turn uses the headroom and swap activity after an allocator walk" begin
+    mktempdir() do mount
+        memory = (; G.fresh_memory()..., swapped = 0, read_at = 0)
+        available, swapped, tick = Ref(10gib), Ref(0), Ref(0)
+        """Simulate a walk during which the job uses headroom and the host swaps."""
+        function reusable(::Integer)::Integer
+            tick[] += 5second
+            available[] = gib ÷ 2
+            swapped[] = gib
+            return 0
+        end
+        """Report the host's current memory counters."""
+        read_host()::NamedTuple = (; available = available[], swapped = swapped[])
+        readings = NamedTuple[]
+        G.turn!(mount, "/job", Returns(nothing), Returns(0), memory, G.Limits(; guard_share = 0);
+                reusable, report = Base.Fix1(push!, readings), read_host, read_live = Returns(gib),
+                count_compiling = Returns(0), clock = () -> tick[])
+        reading = only(readings)
+        @test reading.free == gib ÷ 2 && reading.swapping
+        @test reading.step == 0 && reading.wanted === :release
     end
 end
 
