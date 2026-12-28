@@ -1474,8 +1474,8 @@ end
     mkpath(joinpath(tree, "Toy", "src"))
     test = Dict{String, Any}("dir" => "test", "skip_sources" => ["src"])
     settings(startup::String)::Dict{String, Any} = Dict("package" => "Toy", "test" => test, "project" => "test", "startup" => startup)
-    @test W.skip_paths(settings("using LinearAlgebra: BLAS\nBLAS.set_num_threads(1)\nget!(ENV, \"MODE\", \"fast\")\n# include(\"helper.jl\")\nprintln(\"read\")\n"), tree) isa W.Skips.Paths
-    for startup in ("include(\"helper.jl\")", "foreach(include, [\"helper.jl\"])", "Base.include(Main, \"helper.jl\")", "ENV[\"MODE\"] = read(\"mode.txt\", String)", "const LIMITS = TOML.parsefile(\"limits.toml\")")
+    @test W.skip_paths(settings("using LinearAlgebra: BLAS\nBLAS.set_num_threads(1)\nget!(ENV, \"MODE\", \"fast\")\n# include(\"helper.jl\")\nready = println(\"read\")\n"), tree) isa W.Skips.Paths
+    for startup in ("include(\"helper.jl\")", "foreach(include, [\"helper.jl\"])", "Base.include_string(Main, \"include(raw\\\"helper.jl\\\")\")", "Base.include(Main, \"helper.jl\")", "ENV[\"MODE\"] = read(\"mode.txt\", String)", "const LIMITS = TOML.parsefile(\"limits.toml\")")
         @test_throws "startup" W.skip_paths(settings(startup), tree)
     end
     delete!(test, "skip_sources")

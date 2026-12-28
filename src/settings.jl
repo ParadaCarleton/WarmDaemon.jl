@@ -24,13 +24,17 @@ struct Settings
     suite::Union{ItemSuite, ScriptSuite}
 end
 
+"""Julia's functions that read a file, or run code from a string that can."""
+const FILE_READERS = Set([:include, :include_string, :evalfile, :parsefile, :open, :eachline,
+                          :read, :read!, :readavailable, :readbytes!, :readchomp, :readdir, :readline, :readlines, :readuntil])
+
 """
     file_reader(code)
 
 The first function in the parsed `code` that reads a file, called or passed on; `nothing` without one.
 No map tells which items depend on a file that the startup code reads.
 """
-file_reader(name::Symbol)::Union{Nothing, Symbol} = occursin(r"^(?:include|evalfile|parsefile|open|eachline|read.*)$", string(name)) ? name : nothing
+file_reader(name::Symbol)::Union{Nothing, Symbol} = name in FILE_READERS ? name : nothing
 file_reader(quoted::QuoteNode)::Union{Nothing, Symbol} = file_reader(quoted.value)
 file_reader(call::Expr)::Union{Nothing, Symbol} = something(map(file_reader, call.args)..., Some(nothing))
 file_reader(_)::Nothing = nothing
