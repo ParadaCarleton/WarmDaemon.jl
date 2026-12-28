@@ -3,6 +3,7 @@ Skip the test items that a change cannot reach.
 A map records the functions that each item's compiled code reaches.
 A later run compares its tree with the map's tree and selects the items that the difference can reach.
 A private Git repository beside the map holds the map's tree, since a job directory has no history.
+It holds the contents of code files, and a digest in place of every other file.
 """
 module Skips
 
@@ -99,7 +100,39 @@ end
 map_producer(store::Store)::String = "$(Sys.MACHINE) $(store.code_hash)"
 
 """Keep the Git repository beside the lane's index."""
-git_folder(store::Store)::String = joinpath(dirname(store.index), "tree.git")
+git_folder(store::Store)::String = joinpath(dirname(store.index), "digests.git")
+
+"""
+The attributes of the private repository.
+Git must compare the bytes that Julia reads, even when the source repository uses clean filters.
+The selector reads the contents of `.jl` and `.toml` files. Of any other file it asks only whether it changed, so a digest stands for it and keeps the bundle small.
+"""
+const ATTRIBUTES = """
+* -text -ident filter=digest -working-tree-encoding !diff
+*.jl -filter
+*.toml -filter
+"""
+
+"""Make the private repository in `folder`, complete before it gets its name: the two lanes share it."""
+function make_repository(folder::AbstractString)::Nothing
+    mktempdir(dirname(folder)) do staging
+        repository = joinpath(staging, "digests.git")
+        run(`git init --quiet --bare $repository`)
+        run(`git --git-dir=$repository config core.bare false`)
+        run(`git --git-dir=$repository config filter.digest.clean "git hash-object --stdin"`)
+        run(`git --git-dir=$repository config filter.digest.required true`)
+        mkpath(joinpath(repository, "info"))
+        # The daemon's tree also holds generated files. Only the listed ones count.
+        write(joinpath(repository, "info", "exclude"), "*\n")
+        write(joinpath(repository, "info", "attributes"), ATTRIBUTES)
+        try
+            Base.Filesystem.rename(repository, folder)
+        catch problem
+            problem isa Base.IOError && isdir(folder) || rethrow()
+        end
+    end
+    return nothing
+end
 
 """The variables that point Git at the private repository, for this process and its children."""
 git_variables(store::Store)::Vector{Pair{String, String}} =
@@ -130,15 +163,7 @@ function index_tree!(store::Store)::Union{Nothing, String}
             push!(listed, path)
         end
     end
-    repository = git_folder(store)
-    if !isdir(repository)
-        git(store, "init", "--quiet")
-        # The daemon's tree also holds generated files. Only the listed ones count.
-        write(joinpath(repository, "info", "exclude"), "*\n")
-    end
-    attributes = joinpath(repository, "info", "attributes")
-    # Git must compare the bytes Julia reads, even when the source repository uses clean filters.
-    isfile(attributes) || write(attributes, "* -text -ident -filter -working-tree-encoding !diff\n")
+    isdir(git_folder(store)) || make_repository(git_folder(store))
     dropped = setdiff(split(git(store, "ls-files", "-z"), '\0'; keepempty = false), listed)
     git(store, "update-index", "--force-remove", "-z", "--stdin"; input = join(dropped, '\0'))
     git(store, "update-index", "--add", "-z", "--stdin"; input = join(listed, '\0'))
