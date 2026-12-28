@@ -277,28 +277,30 @@ end
 
 @testset "a struct field follows a redefined struct through an alias, there and back" begin
     tree = mktempdir()
-    text(fields::AbstractString, values::AbstractString)::String = """
-    module GateFieldAlias
-    struct Settings{T<:Real}
-    $fields
+    function text(fields::AbstractString, values::Tuple{Scalar, Vararg{Scalar}})::String where {Scalar <: Real}
+        return """
+        module GateFieldAlias
+        struct Settings{T<:Real}
+        $fields
+        end
+        start() = Settings($(join(repr.(values), ", ")))
+        const Reading{T} = @NamedTuple{settings::Settings{T}, weight::T}
+        struct Readings
+            rows::Matrix{Reading{$Scalar}}
+        end
+        readings() = Readings(fill((; settings = start(), weight = one($Scalar)), 1, 1))
+        struct Race{T<:Real}
+            settings::Settings{T}
+        end
+        const Slopes = @NamedTuple{race::Race{$Scalar}, stayed::BitVector}
+        struct Roots
+            slopes::Union{Nothing, Slopes}
+        end
+        roots() = Roots((; race = Race(start()), stayed = trues(2)))
+        end
+        """
     end
-    start() = Settings($values)
-    const Reading{T} = @NamedTuple{settings::Settings{T}, weight::T}
-    struct Readings
-        rows::Matrix{Reading{Float64}}
-    end
-    readings() = Readings(fill((; settings = start(), weight = 1.0), 1, 1))
-    struct Race{T<:Real}
-        settings::Settings{T}
-    end
-    const Slopes = @NamedTuple{race::Race{Float64}, stayed::BitVector}
-    struct Roots
-        slopes::Union{Nothing, Slopes}
-    end
-    roots() = Roots((; race = Race(start()), stayed = trues(2)))
-    end
-    """
-    narrow, wide = text("    scale::T", "1.0"), text("    scale::T\n    shift::T", "1.0, 2.0")
+    narrow, wide = text("    scale::T", (1.0f0,)), text("    scale::T\n    shift::T", (1.0f0, 2.0f0))
     source, loaded = load_gate_package(tree, "GateFieldAlias", narrow)
     W.record_stamps!(tree)
     settings_fields()::NTuple{2, Tuple{Vararg{Symbol}}} =
