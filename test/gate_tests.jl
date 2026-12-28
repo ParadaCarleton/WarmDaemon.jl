@@ -248,6 +248,23 @@ end
     @test Base.invokelatest(() -> (gate_module.BLOCKS, fieldnames(gate_module.Point))) == (128, (:x, :y))
 end
 
+@testset "a deleted method can return after a lookup of its source failed" begin
+    tree = mktempdir()
+    original = "module ReturningMethod\n\"The price of `input`.\"\nprice(input::Int)::Int = input + 1\nend\n"
+    source, loaded = load_gate_package(tree, "ReturningMethod", original)
+    W.record_stamps!(tree)
+    @lock W.Revise.revise_lock begin
+        method = only(methods(loaded.price))
+        replace_file(source, "module ReturningMethod\nshare(input::Int)::Int = input\nend\n")
+        @test isnothing(W.apply_edits(tree))
+        @test isempty(Base.invokelatest(methods, loaded.price))
+        @test_logs (:warn, r"was not found") match_mode = :any W.Revise.CodeTracking.whereis(method)
+        replace_file(source, original)
+        @test isnothing(W.apply_edits(tree))
+        @test Base.invokelatest(loaded.price, 1) == 2
+    end
+end
+
 @testset "a changed type alias moves an unchanged method signature" begin
     tree = mktempdir()
     original = """

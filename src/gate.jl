@@ -350,8 +350,16 @@ edited_since_read(source::StampedSource)::Bool =
 """Reason to restart before the next request: a failed revision, or a run whose methods cannot be told from a package's."""
 const RESTART_REASON = Ref{Union{Nothing, String}}(nothing)
 
+"""
+Drop Revise's notes that it did not find a method's source.
+A lookup of a deleted method leaves such a note, and Revise throws on it when an edit brings the method back.
+"""
+forget_failed_lookups!()::Nothing =
+    @lock Revise.revise_lock (filter!(!ismissing ∘ last, Revise.CodeTracking.method_info); nothing)
+
 """Apply queued revisions. Report deferred errors and mark a failed pass that may have changed definitions."""
 function revise_pending!()::Union{Nothing, String}
+    forget_failed_lookups!()
     previous_errors = @lock Revise.revise_lock begin
         isempty(Revise.queue_errors) ? nothing : copy(Revise.queue_errors)
     end
