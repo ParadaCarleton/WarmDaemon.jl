@@ -117,7 +117,7 @@ const ATTRIBUTES = """
 function make_repository(folder::AbstractString)::Nothing
     mktempdir(dirname(folder)) do staging
         repository = joinpath(staging, "digests.git")
-        run(`git init --quiet --bare $repository`)
+        run(addenv(`git init --quiet --bare $repository`, "GIT_WORK_TREE" => nothing))
         run(`git --git-dir=$repository config core.bare false`)
         run(`git --git-dir=$repository config filter.digest.clean "git hash-object --stdin"`)
         run(`git --git-dir=$repository config filter.digest.required true`)

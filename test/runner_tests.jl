@@ -1229,6 +1229,20 @@ end
     @test !isdir(W.Skips.git_folder(store))
 end
 
+@testset "the map initializes its repository with a caller's Git worktree set" begin
+    state = mktempdir()
+    tree = mkpath(joinpath(state, "tree"))
+    listing = joinpath(state, "tree.files")
+    store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "digests.index"), "runner")
+    worktree = mkpath(joinpath(state, "caller"))
+    write(listing, "source.jl\n")
+    write(joinpath(tree, "source.jl"), "answer() = 1\n")
+    commit = withenv("GIT_WORK_TREE" => worktree) do
+        W.Skips.snapshot!(store)
+    end
+    @test W.Skips.git(store, "show", "$commit:source.jl") == "answer() = 1\n"
+end
+
 @testset "a link to an external file makes a tree unfit for coverage" begin
     state = mktempdir()
     tree = mkpath(joinpath(state, "tree"))
