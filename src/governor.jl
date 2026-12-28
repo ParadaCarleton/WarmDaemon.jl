@@ -211,10 +211,14 @@ const MALLINFO2 = OncePerProcess{Ptr{Cvoid}}() do
     return Base.Libc.Libdl.dlsym_e(libc, :mallinfo2)
 end
 
-"""glibc's counts over all of its arenas, or `nothing` without `mallinfo2`."""
+"""
+glibc's counts over all of its arenas, or `nothing` without `mallinfo2`.
+The walk reads a page of each free chunk, so it takes many seconds when those pages are in swap.
+Collections run during the walk.
+"""
 function glibc_counts()::Union{Nothing, MallInfo2}
     mallinfo2 = MALLINFO2()
-    return mallinfo2 == C_NULL ? nothing : ccall(mallinfo2, MallInfo2, ())
+    return mallinfo2 == C_NULL ? nothing : @ccall gc_safe = true $mallinfo2()::MallInfo2
 end
 
 """Size classes of Julia's small-object pools on 64-bit Julia (`JL_GC_N_POOLS` in Julia's `src/julia_internal.h`)."""
@@ -245,17 +249,19 @@ function pool_free_bytes()::Int
     return pages * POOL_PAGE - Int(ccall(:jl_gc_pool_live_bytes, Int64, ()))
 end
 
-"""Read total and anonymous resident bytes from Linux's `/proc/self/status`."""
+"""Read total and anonymous resident bytes, and the bytes in swap, from Linux's `/proc/self/status`."""
 function process_resident(text::AbstractString)::NamedTuple
-    total = match(r"^VmRSS:[ \t]+(\d+) kB$"m, text)
-    total === nothing && error("/proc/self/status has no VmRSS")
-    anonymous = match(r"^RssAnon:[ \t]+(\d+) kB$"m, text)
-    anonymous === nothing && error("/proc/self/status has no RssAnon")
-    return (; total = 1024 * parse(Int, total[1]::AbstractString),
-            anonymous = 1024 * parse(Int, anonymous[1]::AbstractString))
+    return (; total = status_bytes(text, "VmRSS"), anonymous = status_bytes(text, "RssAnon"), swapped = status_bytes(text, "VmSwap"))
 end
 
-"""Read both resident counters from one procfs snapshot."""
+"""The bytes in the line `name` of `/proc/self/status`."""
+function status_bytes(text::AbstractString, name::AbstractString)::Int
+    line = match(Regex("^$name:[ \\t]+(\\d+) kB\$", "m"), text)
+    line === nothing && error("/proc/self/status has no $name")
+    return 1024 * parse(Int, line[1]::AbstractString)
+end
+
+"""Read the counters from one procfs snapshot."""
 process_resident()::NamedTuple = process_resident(read("/proc/self/status", String))
 
 """Read how many bytes of this process are resident in RAM."""
@@ -288,7 +294,7 @@ function allocator_counts()::Union{Nothing, NamedTuple}
 end
 
 const WALK_SHARE = 0.01  # target share of elapsed time for allocator walks
-const WALK_GROWTH = GIB  # anonymous resident bytes gained since the last walk
+const WALK_GROWTH = GIB  # anonymous bytes, resident or in swap, gained since the last walk
 
 """
 Estimate reusable memory between allocator walks.
@@ -297,7 +303,8 @@ After a walk, wait its duration divided by `WALK_SHARE` before the next walk.
 Between walks, subtract Julia's bytes in use and the saved residual from anonymous resident bytes.
 The last walk's free lists bound this reading too, less the growth of Julia's bytes in use.
 A collection raises the bound only at the next walk: it can unmap its buffers instead of filling the free lists.
-Anonymous RSS growth of `WALK_GROWTH` triggers an early walk.
+Growth of `WALK_GROWTH` in anonymous memory triggers an early walk.
+The growth counts pages in swap: a page that returns to RAM is no growth, and the walk itself brings many back.
 """
 @kwdef mutable struct ReusableReader{Walk, Resident, InUse, Clock}
     walk::Walk = allocator_counts
@@ -315,7 +322,7 @@ end
 function (reader::ReusableReader)(live::Integer)::Int
     started = reader.clock()::UInt64
     resident = reader.resident()::NamedTuple
-    if started < reader.walk_at && resident.anonymous < reader.walk_above
+    if started < reader.walk_at && resident.anonymous + resident.swapped < reader.walk_above
         in_use = Int(reader.in_use()::Integer)
         free = reader.walked_free - max(0, in_use - reader.walked_in_use)
         return clamp(min(resident.anonymous - in_use - reader.other, free), 0, max(0, resident.total - Int(live)))
@@ -324,7 +331,7 @@ function (reader::ReusableReader)(live::Integer)::Int
     ended = reader.clock()::UInt64
     reader.walk_at = ended + round(UInt64, (ended - started) / WALK_SHARE)
     current = reader.resident()::NamedTuple
-    reader.walk_above = current.anonymous + WALK_GROWTH
+    reader.walk_above = current.anonymous + current.swapped + WALK_GROWTH
     counts === nothing && return 0
     # A page can leave or enter RAM while the allocator walk is in progress.
     reusable = reusable_bytes(min(resident.anonymous, current.anonymous), counts, min(resident.total, current.total), live)
