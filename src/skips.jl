@@ -108,7 +108,7 @@ Git must compare the bytes that Julia reads, even when the source repository use
 The selector reads the contents of `.jl` and `.toml` files. Of any other file it asks only whether it changed, so a digest stands for it and keeps the bundle small.
 """
 const ATTRIBUTES = """
-* -text -ident filter=digest -working-tree-encoding !diff
+* -text -ident filter=warmd-digest -working-tree-encoding !diff
 *.jl -filter
 *.toml -filter
 """
@@ -119,8 +119,8 @@ function make_repository(folder::AbstractString)::Nothing
         repository = joinpath(staging, "digests.git")
         run(addenv(`git init --quiet --bare $repository`, "GIT_WORK_TREE" => nothing))
         run(`git --git-dir=$repository config core.bare false`)
-        run(`git --git-dir=$repository config filter.digest.clean "git hash-object --stdin"`)
-        run(`git --git-dir=$repository config filter.digest.required true`)
+        run(`git --git-dir=$repository config filter.warmd-digest.clean "git hash-object --stdin"`)
+        run(`git --git-dir=$repository config filter.warmd-digest.required true`)
         mkpath(joinpath(repository, "info"))
         # The daemon's tree also holds generated files. Only the listed ones count.
         write(joinpath(repository, "info", "exclude"), "*\n")

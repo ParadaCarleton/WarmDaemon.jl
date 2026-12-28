@@ -1275,6 +1275,22 @@ end
     @test W.Skips.snapshot!(store) != before
 end
 
+@testset "the map's digest filter has its own Git driver name" begin
+    state = mktempdir()
+    tree = mkpath(joinpath(state, "tree"))
+    listing = joinpath(state, "tree.files")
+    store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "digests.index"), "runner")
+    config = joinpath(state, "gitconfig")
+    contents = "name,score\nalice,1\n"
+    write(config, "[filter \"digest\"]\nprocess = false\n")
+    write(listing, "table.csv\n")
+    write(joinpath(tree, "table.csv"), contents)
+    commit = withenv("GIT_CONFIG_GLOBAL" => config) do
+        W.Skips.snapshot!(store)
+    end
+    @test W.Skips.git(store, "show", "$commit:table.csv") == W.Skips.git(store, "hash-object", "--stdin"; input = contents)
+end
+
 @testset "publishing coverage keeps the previous map until the new map is complete" begin
     folder = mktempdir()
     map_path = joinpath(folder, "map.toml")
