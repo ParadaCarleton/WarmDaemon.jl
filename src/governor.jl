@@ -597,7 +597,8 @@ action_text(::AbstractString, ::Nothing)::String = ""
 
 """
 Read the collector's cumulative counts.
-`stop_ns` measures the wait for threads to reach a safepoint, and `longest_stop_ns` the longest one of the process.
+`stop_ns` measures total time spent waiting for threads to reach a safepoint.
+`longest_stop_ns` measures the process's longest safepoint wait.
 `paused_ns` measures collection work after the threads stop.
 `mark_ns` and `sweep_ns` measure parts of that work.
 `page_walk_ns` measures the part of sweeping spent on pool pages.
