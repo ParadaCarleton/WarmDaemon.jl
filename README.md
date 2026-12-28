@@ -247,9 +247,11 @@ The collector's counters run from the start of the daemon.
 They count collections, nanoseconds by phase, and bytes allocated by Julia.
 Add `stop_ns` to `paused_ns` to include the safepoint wait in the collection time.
 `longest_stop_ns` is the longest safepoint wait since the daemon started.
+If it increases between log lines, use the later value as the longest wait in that interval.
+If it stays equal, the interval's longest wait is unknown.
 `mark_ns` and `sweep_ns` are parts of `paused_ns`.
 `page_walk_ns` is part of `sweep_ns`.
-Subtract two lines of one job to measure collections, phase times, and allocations between them.
+Subtract the cumulative counts on two lines of one job to measure collections, total phase times, and allocations.
 For the whole job, subtract the start line from the end line.
 The end line includes the collection that restores adaptive sizing.
 At the start of a job, the governor trims a log over 4 MiB to its last 1 MiB.

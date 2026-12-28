@@ -841,10 +841,15 @@ end
     @test earlier == before && later == after
     @test later.collections > earlier.collections
     @test later.allocated_bytes - earlier.allocated_bytes >= bytes
-    spent = map(-, later, earlier)
-    @test spent.mark_ns > 0 && spent.page_walk_ns > 0
-    @test spent.mark_ns + spent.sweep_ns <= spent.paused_ns
-    @test spent.page_walk_ns <= spent.sweep_ns
+    stopped = later.stop_ns - earlier.stop_ns
+    paused = later.paused_ns - earlier.paused_ns
+    marked = later.mark_ns - earlier.mark_ns
+    swept = later.sweep_ns - earlier.sweep_ns
+    walked = later.page_walk_ns - earlier.page_walk_ns
+    @test earlier.longest_stop_ns <= later.longest_stop_ns <= max(earlier.longest_stop_ns, stopped)
+    @test marked > 0 && walked > 0
+    @test marked + swept <= paused
+    @test walked <= swept
     enabled = GC.enable(false)
     try
         counts = Base.gc_num()
