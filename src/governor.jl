@@ -213,8 +213,9 @@ end
 
 """
 glibc's counts over all of its arenas, or `nothing` without `mallinfo2`.
-The walk reads a page of each free chunk, so it takes many seconds when those pages are in swap.
-Collections run during the walk.
+The walk can fault free chunk headers back from swap.
+Julia can start a collection during the walk.
+The collection can wait for an arena lock.
 """
 function glibc_counts()::Union{Nothing, MallInfo2}
     mallinfo2 = MALLINFO2()
@@ -306,7 +307,8 @@ Between walks, subtract Julia's bytes in use and the saved residual from anonymo
 The last walk's free lists bound this reading too, less the growth of Julia's bytes in use.
 A collection raises the bound only at the next walk: it can unmap its buffers instead of filling the free lists.
 Growth of `WALK_GROWTH` in anonymous memory triggers an early walk.
-The growth counts pages in swap: a page that returns to RAM is no growth, and the walk itself brings many back.
+Count both resident and swapped pages when measuring growth.
+The walk can bring swapped pages back into RAM.
 """
 @kwdef mutable struct ReusableReader{Walk, Resident, InUse, Clock}
     walk::Walk = allocator_counts

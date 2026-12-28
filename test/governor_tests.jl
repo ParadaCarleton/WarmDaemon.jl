@@ -448,7 +448,7 @@ end
     resident, in_use, walks = Ref(10gib), Ref(4gib), Ref(0)
     """Return simulated allocator counts with 1 GiB on free lists."""
     walk()::NamedTuple = (walks[] += 1; (; used = 5gib, free = gib))
-    """Return both resident counters for a process with no file-backed pages."""
+    """Return the counters for a process with no file-backed or swapped pages."""
     read_resident()::NamedTuple = (; total = resident[], anonymous = resident[], swapped = 0)
     reader = G.ReusableReader(; walk, resident = read_resident, in_use = () -> in_use[], clock = Returns(UInt64(5)))
     @test reader(gib) == gib
@@ -469,7 +469,7 @@ end
         resident[] = 7gib
         return (; used = 4gib, free = 100gib)
     end
-    """Return both resident counters for a process with no file-backed pages."""
+    """Return the counters for a process with no file-backed or swapped pages."""
     read_resident()::NamedTuple = (; total = resident[], anonymous = resident[], swapped = 0)
     reader = G.ReusableReader(; walk, resident = read_resident, in_use = Returns(4gib))
     @test reader(4gib) == 3gib
