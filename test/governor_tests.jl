@@ -554,6 +554,29 @@ end
     end
 end
 
+@testset "a turn uses the headroom and swap activity after an allocator walk" begin
+    mktempdir() do mount
+        memory = (; G.fresh_memory()..., swapped = 0, read_at = 0)
+        available, swapped, tick = Ref(10gib), Ref(0), Ref(0)
+        """Simulate a walk during which the job uses headroom and the host swaps."""
+        function reusable(::Integer)::Integer
+            tick[] += 5second
+            available[] = gib ÷ 2
+            swapped[] = gib
+            return 0
+        end
+        """Report the host's current memory counters."""
+        read_host()::NamedTuple = (; available = available[], swapped = swapped[])
+        readings = NamedTuple[]
+        G.turn!(mount, "/job", Returns(nothing), Returns(0), memory, G.Limits(; guard_share = 0);
+                reusable, report = Base.Fix1(push!, readings), read_host, read_live = Returns(gib),
+                count_compiling = Returns(0), clock = () -> tick[])
+        reading = only(readings)
+        @test reading.free == gib ÷ 2 && reading.swapping
+        @test reading.step == 0 && reading.wanted === :release
+    end
+end
+
 @testset "a swapping box gets back the memory that the process holds unused" begin
     @test G.trim_due(gib, true, nothing, 0, defaults)
     @test !G.trim_due(gib, false, nothing, 0, defaults)

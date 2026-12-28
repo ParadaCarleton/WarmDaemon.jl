@@ -493,14 +493,14 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
                read_live::Live = () -> ccall(:jl_gc_live_bytes, Int64, ()),
                count_compiling::CountCompiling = compiling_tasks,
                clock::Clock = time_ns)::NamedTuple where {Setter, Release, Report, Reusable, Trim, Host, Live, CountCompiling, Clock}
+    live = read_live()::Integer
+    held = reusable(live)::Int
     started = clock()
     host = read_host()
     now = clock()
     swap = swap_reading(memory, host.swapped, started, now)
     compile = compile_reading(memory, count_compiling()::Integer, now)
     headroom = kernel_headroom(mount, group, host.available, limits)
-    live = read_live()::Integer
-    held = reusable(live)::Int
     trimmed = get(memory, :trimmed, memory.released)
     fruitless_trims = get(memory, :fruitless_trims, 0)
     returned = freed = nothing
@@ -514,6 +514,8 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
         returned = timed_bytes(trim, clock)
         trimmed = clock()
         releasing || (fruitless_trims = count_fruitless(fruitless_trims, returned.bytes))
+        live = read_live()::Integer
+        held = reusable(live)::Int
         host = read_host()
         now = clock()
         # Take the rate since the last turn: over a short trim alone, a few pages would count as a burst.
@@ -521,8 +523,6 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
         # Keep the turn's earlier override and its last observed compile. Debounce against the preceding turn.
         compile = compile_reading((; memory..., compile.compiling, compile.compiled_at), count_compiling()::Integer, now)
         headroom = kernel_headroom(mount, group, host.available, limits)
-        live = read_live()::Integer
-        held = reusable(live)::Int
     end
     previous_largest = memory.largest
     (; step, wanted, memory) = decide(headroom, held, swap.swapping, memory, now, limits; compile.compiling)
