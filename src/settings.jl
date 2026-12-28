@@ -24,6 +24,9 @@ struct Settings
     suite::Union{ItemSuite, ScriptSuite}
 end
 
+"""A call that reads a file. No map tells which items depend on a file that the startup code reads."""
+const FILE_READ = r"\b(?:include|include_dependency|evalfile|parsefile|open|read\w*)\s*\("
+
 """The paths, relative to the tree, that decide which items a run skips; `nothing` without `test.skip_sources`."""
 function skip_paths(table::AbstractDict{<:AbstractString}, tree::AbstractString)::Union{Nothing, Skips.Paths}
     haskey(table["test"], "skip_sources") || return nothing
@@ -36,6 +39,9 @@ function skip_paths(table::AbstractDict{<:AbstractString}, tree::AbstractString)
         (isabspath(source) || isabspath(path) || first(splitpath(path)) == ".." || !isdir(joinpath(tree, path))) &&
             error("warmd.toml: test.skip_sources entry $(repr(source)) must name a directory inside the tree")
     end
+    reads = match(FILE_READ, get(table, "startup", ""))
+    isnothing(reads) || error("warmd.toml: `startup` calls `$(reads.match)...)`, and test.skip_sources cannot tell which items need that file. ",
+                              "Move the code into `startup` itself, a test setup or a package of the tree")
     return Skips.Paths(inside(table["test"]["dir"]), inside.(sources), "warmd.toml", inside(table["project"]))
 end
 
