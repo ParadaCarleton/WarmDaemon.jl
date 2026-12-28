@@ -303,16 +303,20 @@ end
     narrow, wide = text("    scale::T", (1.0f0,)), text("    scale::T\n    shift::T", (1.0f0, 2.0f0))
     source, loaded = load_gate_package(tree, "GateFieldAlias", narrow)
     W.record_stamps!(tree)
-    settings_fields()::NTuple{2, Tuple{Vararg{Symbol}}} =
-        (fieldnames(typeof(only(loaded.readings().rows).settings)), fieldnames(typeof(loaded.roots().slopes.race.settings)))
-    @test Base.invokelatest(settings_fields) == ((:scale,), (:scale,))
-    for (version, fields) in ((wide, (:scale, :shift)), (narrow, (:scale,)), (wide, (:scale, :shift)))
+    settings_fields()::NamedTuple = (;
+        rows = fieldnames(typeof(only(loaded.readings().rows).settings)),
+        roots = fieldnames(typeof(loaded.roots().slopes.race.settings)),
+    )
+    @test Base.invokelatest(settings_fields) == (; rows = (:scale,), roots = (:scale,))
+    wide_case = (; version = wide, fields = (:scale, :shift))
+    narrow_case = (; version = narrow, fields = (:scale,))
+    for (; version, fields) in (wide_case, narrow_case, wide_case)
         problem = @lock W.Revise.revise_lock begin
             replace_file(source, version)
             W.apply_edits(tree)
         end
         @test problem === nothing
-        @test Base.invokelatest(settings_fields) == (fields, fields)
+        @test Base.invokelatest(settings_fields) == (; rows = fields, roots = fields)
     end
 end
 
