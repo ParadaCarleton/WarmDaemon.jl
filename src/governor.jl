@@ -214,12 +214,11 @@ end
 """
 glibc's counts over all of its arenas, or `nothing` without `mallinfo2`.
 The walk can fault free chunk headers back from swap.
-Julia can start a collection during the walk.
-The collection can wait for an arena lock.
+A collection waits until the walk ends, so all counts are from one side of it.
 """
 function glibc_counts()::Union{Nothing, MallInfo2}
     mallinfo2 = MALLINFO2()
-    return mallinfo2 == C_NULL ? nothing : @ccall gc_safe = true $mallinfo2()::MallInfo2
+    return mallinfo2 == C_NULL ? nothing : ccall(mallinfo2, MallInfo2, ())
 end
 
 """Size classes of Julia's small-object pools on 64-bit Julia (`JL_GC_N_POOLS` in Julia's `src/julia_internal.h`)."""
