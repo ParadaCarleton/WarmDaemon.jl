@@ -275,6 +275,58 @@ end
     end
 end
 
+"""Build package source with the requested fields and constructor arguments."""
+function alias_fixture_source(fields::AbstractString, arguments::Tuple{Scalar, Vararg{Scalar}})::String where {Scalar <: Real}
+    return """
+    module GateFieldAlias
+    struct Settings{T<:Real}
+    $fields
+    end
+    start() = Settings($(join(repr.(arguments), ", ")))
+    const Reading{T} = @NamedTuple{settings::Settings{T}, weight::T}
+    struct Readings
+        rows::Matrix{Reading{$Scalar}}
+    end
+    readings() = Readings(fill((; settings = start(), weight = one($Scalar)), 1, 1))
+    struct Race{T<:Real}
+        settings::Settings{T}
+    end
+    const Slopes = @NamedTuple{race::Race{$Scalar}, stayed::BitVector}
+    struct Roots
+        slopes::Union{Nothing, Slopes}
+    end
+    roots() = Roots((; race = Race(start()), stayed = trues(2)))
+    end
+    """
+end
+
+"""Return the settings fields reached through each alias."""
+function alias_settings_fields(loaded::Module)::NamedTuple
+    return (;
+        rows = fieldnames(typeof(only(loaded.readings().rows).settings)),
+        roots = fieldnames(typeof(loaded.roots().slopes.race.settings)),
+    )
+end
+
+@testset "a struct field follows a redefined struct through an alias, there and back" begin
+    tree = mktempdir()
+    narrow = alias_fixture_source("    scale::T", (1.0f0,))
+    wide = alias_fixture_source("    scale::T\n    shift::T", (1.0f0, 2.0f0))
+    source, loaded = load_gate_package(tree, "GateFieldAlias", narrow)
+    W.record_stamps!(tree)
+    @test Base.invokelatest(alias_settings_fields, loaded) == (; rows = (:scale,), roots = (:scale,))
+    wide_case = (; version = wide, fields = (:scale, :shift))
+    narrow_case = (; version = narrow, fields = (:scale,))
+    for (; version, fields) in (wide_case, narrow_case, wide_case)
+        problem = @lock W.Revise.revise_lock begin
+            replace_file(source, version)
+            W.apply_edits(tree)
+        end
+        @test problem === nothing
+        @test Base.invokelatest(alias_settings_fields, loaded) == (; rows = fields, roots = fields)
+    end
+end
+
 @testset "a changed type alias moves an unchanged method signature" begin
     tree = mktempdir()
     original = """
