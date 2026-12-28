@@ -351,11 +351,13 @@ edited_since_read(source::StampedSource)::Bool =
 const RESTART_REASON = Ref{Union{Nothing, String}}(nothing)
 
 """
-Drop Revise's notes that it did not find a method's source.
+Before queued edits, drop Revise's notes that it did not find a method's source.
 A lookup of a deleted method leaves such a note, and Revise throws on it when an edit brings the method back.
 """
-forget_failed_lookups!()::Nothing =
-    @lock Revise.revise_lock (filter!(!ismissing ∘ last, Revise.CodeTracking.method_info); nothing)
+function forget_failed_lookups!()::Nothing
+    @lock Revise.revise_lock isempty(Revise.revision_queue) || filter!(!ismissing ∘ last, Revise.CodeTracking.method_info)
+    return nothing
+end
 
 """Apply queued revisions. Report deferred errors and mark a failed pass that may have changed definitions."""
 function revise_pending!()::Union{Nothing, String}
