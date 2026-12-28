@@ -250,18 +250,28 @@ end
 
 @testset "a deleted method can return after a lookup of its source failed" begin
     tree = mktempdir()
-    original = "module ReturningMethod\n\"The price of `input`.\"\nprice(input::Int)::Int = input + 1\nend\n"
+    original = """
+    module ReturningMethod
+    "The price of `input`."
+    price(input::Integer)::Integer = input + 1
+    share(input::Integer)::Integer = input
+    end
+    """
+    tracking = W.Revise.CodeTracking
     source, loaded = load_gate_package(tree, "ReturningMethod", original)
     W.record_stamps!(tree)
     @lock W.Revise.revise_lock begin
         method = only(methods(loaded.price))
-        replace_file(source, "module ReturningMethod\nshare(input::Int)::Int = input\nend\n")
+        replace_file(source, "module ReturningMethod\nshare(input::Integer)::Integer = input\nend\n")
         @test isnothing(W.apply_edits(tree))
         @test isempty(Base.invokelatest(methods, loaded.price))
-        @test_logs (:warn, r"was not found") match_mode = :any W.Revise.CodeTracking.whereis(method)
+        @test_logs (:warn, r"was not found") match_mode = :any tracking.whereis(method)
+        @test get(tracking.method_info, tracking.MethodInfoKey(method), nothing) === missing
         replace_file(source, original)
         @test isnothing(W.apply_edits(tree))
         @test Base.invokelatest(loaded.price, 1) == 2
+        share = only(Base.invokelatest(methods, loaded.share))
+        @test last(tracking.whereis(share)) == 4
     end
 end
 
