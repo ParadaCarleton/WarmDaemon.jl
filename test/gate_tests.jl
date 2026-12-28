@@ -275,6 +275,45 @@ end
     end
 end
 
+@testset "a struct field follows a redefined struct through an alias, there and back" begin
+    tree = mktempdir()
+    text(fields::AbstractString, values::AbstractString)::String = """
+    module GateFieldAlias
+    struct Settings{T<:Real}
+    $fields
+    end
+    start() = Settings($values)
+    const Reading{T} = @NamedTuple{settings::Settings{T}, weight::T}
+    struct Readings
+        rows::Matrix{Reading{Float64}}
+    end
+    readings() = Readings(fill((; settings = start(), weight = 1.0), 1, 1))
+    struct Race{T<:Real}
+        settings::Settings{T}
+    end
+    const Slopes = @NamedTuple{race::Race{Float64}, stayed::BitVector}
+    struct Roots
+        slopes::Union{Nothing, Slopes}
+    end
+    roots() = Roots((; race = Race(start()), stayed = trues(2)))
+    end
+    """
+    narrow, wide = text("    scale::T", "1.0"), text("    scale::T\n    shift::T", "1.0, 2.0")
+    source, loaded = load_gate_package(tree, "GateFieldAlias", narrow)
+    W.record_stamps!(tree)
+    settings_fields()::NTuple{2, Tuple{Vararg{Symbol}}} =
+        (fieldnames(typeof(only(loaded.readings().rows).settings)), fieldnames(typeof(loaded.roots().slopes.race.settings)))
+    @test Base.invokelatest(settings_fields) == ((:scale,), (:scale,))
+    for (version, fields) in ((wide, (:scale, :shift)), (narrow, (:scale,)), (wide, (:scale, :shift)))
+        problem = @lock W.Revise.revise_lock begin
+            replace_file(source, version)
+            W.apply_edits(tree)
+        end
+        @test problem === nothing
+        @test Base.invokelatest(settings_fields) == (fields, fields)
+    end
+end
+
 @testset "a changed type alias moves an unchanged method signature" begin
     tree = mktempdir()
     original = """
