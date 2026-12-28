@@ -811,7 +811,7 @@ read_collector_text(text::AbstractString)::NamedTuple =
     G.record!(log, reading(); time = 0)
     G.record!(log, reading(; at = 5second, step = 3gib); time = 5)  # same class, inside the heartbeat
     initial_line = only(readlines(seekstart(copy(stream))))
-    @test occursin(" first step=2.0GiB free=5.0GiB reusable=4.0GiB live=18.0GiB swap=no compile_override=no act=none", initial_line)
+    @test startswith(initial_line, "$(W.clock_text(0)) first step=2.0GiB free=5.0GiB reusable=4.0GiB live=18.0GiB swap=no compile_override=no act=none")
     G.record!(log, reading(; at = 6second, step = 0, swapping = true); time = 6)
     G.record!(log, reading(; at = 7second, step = 0, swapping = true); time = 7)
     G.record!(log, reading(; at = 8second, step = 0, compiling = true, wanted = :collect); time = 8)

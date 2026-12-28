@@ -1,6 +1,9 @@
 """The daemon's own stderr, for its log. A run points fds 1 and 2 at its client's socket, which can close under it."""
 const JOURNAL = Ref{IO}()
 
+"""Format Unix seconds as local time in `HH:MM:SS`."""
+clock_text(seconds::Real)::String = Libc.strftime("%H:%M:%S", seconds)
+
 """Write `parts` as one line of the daemon log, stamped with the local time, and flush it: a test or a reader may look next."""
 journal(parts...)::Nothing = (println(JOURNAL[], Libc.strftime("%F %T ", time()), parts...); flush(JOURNAL[]))
 

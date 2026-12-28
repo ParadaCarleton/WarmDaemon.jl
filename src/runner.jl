@@ -460,7 +460,7 @@ function run_recorded!(progress::Progress, prepared::Prepared)::ItemTiming
     testset = run_item(prepared)
     stopped = time()
     seconds = stopped - started
-    clock = Governor.clock_text(stopped)
+    clock = clock_text(stopped)
     Base.@lock progress.lock begin
         if !isnothing(prepared.body)
             TestOrder.record!(prepared.item.name, seconds)
