@@ -113,7 +113,7 @@ const ATTRIBUTES = """
 *.toml -filter
 """
 
-"""Make the private repository in `folder`, complete before it gets its name: the two lanes share it."""
+"""Publish the lane's private Git repository in `folder` after its files are complete."""
 function make_repository(folder::AbstractString)::Nothing
     mktempdir(dirname(folder)) do staging
         repository = joinpath(staging, "digests.git")
@@ -125,11 +125,7 @@ function make_repository(folder::AbstractString)::Nothing
         # The daemon's tree also holds generated files. Only the listed ones count.
         write(joinpath(repository, "info", "exclude"), "*\n")
         write(joinpath(repository, "info", "attributes"), ATTRIBUTES)
-        try
-            Base.Filesystem.rename(repository, folder)
-        catch problem
-            problem isa Base.IOError && isdir(folder) || rethrow()
-        end
+        Base.Filesystem.rename(repository, folder)
     end
     return nothing
 end

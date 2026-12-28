@@ -1213,6 +1213,7 @@ end
         W.Skips.Store(folder, tree, listing, joinpath(state, "digests.index"), "runner")
     end
     main, side = lanes
+    @test W.Skips.git_folder(main) != W.Skips.git_folder(side)
     W.Skips.index_tree!(main)
     W.Skips.index_tree!(side)
     main_commit = W.Skips.commit_tree!(main)
@@ -1323,10 +1324,11 @@ end
     @test occursin("table.csv", changes) && occursin("gone.csv", changes) && !occursin("source.jl", changes)
 end
 
-@testset "two lanes can make the shared repository at once" begin
-    folder = joinpath(mktempdir(), "digests.git")
-    foreach(wait, [Threads.@spawn W.Skips.make_repository(folder) for _ in 1:4])
-    @test read(joinpath(folder, "info", "attributes"), String) == W.Skips.ATTRIBUTES
+@testset "publishing a digest repository reports a failed rename" begin
+    folder = mkpath(joinpath(mktempdir(), "digests.git"))
+    write(joinpath(folder, "old"), "keep me")
+    @test_throws Base.IOError W.Skips.make_repository(folder)
+    @test read(joinpath(folder, "old"), String) == "keep me"
     @test readdir(dirname(folder)) == ["digests.git"]
 end
 
