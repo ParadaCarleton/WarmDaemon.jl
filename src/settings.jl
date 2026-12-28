@@ -24,8 +24,16 @@ struct Settings
     suite::Union{ItemSuite, ScriptSuite}
 end
 
-"""A call that reads a file. No map tells which items depend on a file that the startup code reads."""
-const FILE_READ = r"\b(?:include|include_dependency|evalfile|parsefile|open|read\w*)\s*\("
+"""
+    file_reader(code)
+
+The first function in the parsed `code` that reads a file, called or passed on; `nothing` without one.
+No map tells which items depend on a file that the startup code reads.
+"""
+file_reader(name::Symbol)::Union{Nothing, Symbol} = occursin(r"^(?:include|evalfile|parsefile|open|eachline|read.*)$", string(name)) ? name : nothing
+file_reader(quoted::QuoteNode)::Union{Nothing, Symbol} = file_reader(quoted.value)
+file_reader(call::Expr)::Union{Nothing, Symbol} = something(map(file_reader, call.args)..., Some(nothing))
+file_reader(_)::Nothing = nothing
 
 """The paths, relative to the tree, that decide which items a run skips; `nothing` without `test.skip_sources`."""
 function skip_paths(table::AbstractDict{<:AbstractString}, tree::AbstractString)::Union{Nothing, Skips.Paths}
@@ -39,8 +47,8 @@ function skip_paths(table::AbstractDict{<:AbstractString}, tree::AbstractString)
         (isabspath(source) || isabspath(path) || first(splitpath(path)) == ".." || !isdir(joinpath(tree, path))) &&
             error("warmd.toml: test.skip_sources entry $(repr(source)) must name a directory inside the tree")
     end
-    reads = match(FILE_READ, get(table, "startup", ""))
-    isnothing(reads) || error("warmd.toml: `startup` calls `$(reads.match)...)`, and test.skip_sources cannot tell which items need that file. ",
+    reader = file_reader(Meta.parseall(get(table, "startup", "")))
+    isnothing(reader) || error("warmd.toml: `startup` uses `$reader`, and test.skip_sources cannot tell which items need that file. ",
                               "Move the code into `startup` itself, a test setup or a package of the tree")
     return Skips.Paths(inside(table["test"]["dir"]), inside.(sources), "warmd.toml", inside(table["project"]))
 end
