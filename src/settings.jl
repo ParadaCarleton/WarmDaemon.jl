@@ -24,6 +24,21 @@ struct Settings
     suite::Union{ItemSuite, ScriptSuite}
 end
 
+"""The functions of Julia and Revise that read a file, or run code from a string that can."""
+const FILE_READERS = Set([:include, :includet, Symbol("@includet"), :include_string, :evalfile, :parsefile, :open, :eachline,
+                          :read, :read!, :readavailable, :readbytes!, :readchomp, :readdir, :readline, :readlines, :readuntil])
+
+"""
+    file_reader(code)
+
+The first function in the parsed `code` that reads a file, called or passed on; `nothing` without one.
+No map tells which items depend on a file that the startup code reads.
+"""
+file_reader(name::Symbol)::Union{Nothing, Symbol} = name in FILE_READERS ? name : nothing
+file_reader(quoted::QuoteNode)::Union{Nothing, Symbol} = file_reader(quoted.value)
+file_reader(call::Expr)::Union{Nothing, Symbol} = something(map(file_reader, call.args)..., Some(nothing))
+file_reader(_)::Nothing = nothing
+
 """The paths, relative to the tree, that decide which items a run skips; `nothing` without `test.skip_sources`."""
 function skip_paths(table::AbstractDict{<:AbstractString}, tree::AbstractString)::Union{Nothing, Skips.Paths}
     haskey(table["test"], "skip_sources") || return nothing
@@ -36,6 +51,9 @@ function skip_paths(table::AbstractDict{<:AbstractString}, tree::AbstractString)
         (isabspath(source) || isabspath(path) || first(splitpath(path)) == ".." || !isdir(joinpath(tree, path))) &&
             error("warmd.toml: test.skip_sources entry $(repr(source)) must name a directory inside the tree")
     end
+    reader = file_reader(Meta.parseall(get(table, "startup", "")))
+    isnothing(reader) || error("warmd.toml: `startup` uses `$reader`, and test.skip_sources cannot tell which items need that file. ",
+                              "Move the code into `startup` itself, a test setup or a package of the tree")
     return Skips.Paths(inside(table["test"]["dir"]), inside.(sources), "warmd.toml", inside(table["project"]))
 end
 

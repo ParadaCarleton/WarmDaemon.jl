@@ -1467,3 +1467,17 @@ end
         @test_throws "test.skip_sources" W.skip_paths(settings, tree)
     end
 end
+
+@testset "a suite that skips items refuses startup code that reads a file" begin
+    # An edit of the file changes every item of a fresh daemon, and no map shows it.
+    tree = mktempdir()
+    mkpath(joinpath(tree, "Toy", "src"))
+    test = Dict{String, Any}("dir" => "test", "skip_sources" => ["src"])
+    settings(startup::String)::Dict{String, Any} = Dict("package" => "Toy", "test" => test, "project" => "test", "startup" => startup)
+    @test W.skip_paths(settings("using LinearAlgebra: BLAS\nBLAS.set_num_threads(1)\nget!(ENV, \"MODE\", \"fast\")\n# include(\"helper.jl\")\nready = println(\"read\")\n"), tree) isa W.Skips.Paths
+    for startup in ("include(\"helper.jl\")", "foreach(include, [\"helper.jl\"])", "using Revise\nincludet(\"helper.jl\")", "using Revise\nRevise.@includet \"helper.jl\"", "Base.include_string(Main, \"include(raw\\\"helper.jl\\\")\")", "Base.include(Main, \"helper.jl\")", "ENV[\"MODE\"] = read(\"mode.txt\", String)", "const LIMITS = TOML.parsefile(\"limits.toml\")")
+        @test_throws "startup" W.skip_paths(settings(startup), tree)
+    end
+    delete!(test, "skip_sources")
+    @test isnothing(W.skip_paths(settings("include(\"helper.jl\")"), tree))
+end

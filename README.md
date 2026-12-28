@@ -65,7 +65,7 @@ Install on a box before a boxrun job that runs warmd starts there: boxrun binds 
 | `test.entry` | Script that runs the suite, from `package` |
 | `test.cpu_use_floor` | Optional CPU use below which a warm whole-suite run prints a warning; a cold run reruns its CPU items to measure it |
 | `test.test_suffixes`, `test.setup_suffixes` | Optional file suffixes of test and setup files |
-| `test.skip_sources` | Optional source directories relative to `package`. Enable test selection by change. |
+| `test.skip_sources` | Optional source directories relative to `package`. Enable test selection by change. `startup` must then read no file. |
 
 A `@testsetup` can use another one (`using ..Other`, `import Main: Other`). The runner builds the used setup first, and builds both again after a change in it.
 The runner reads these imports from the source text. It builds each setup that an import names, also when the import stands in an inactive `@static` or `if` branch.
