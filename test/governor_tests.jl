@@ -489,7 +489,7 @@ end
     status_text(names)::String = join("$name:\t $(status[name]) kB\n" for name in names)
     @test G.process_resident(status_text(keys(status))) == (; total = 900 * 1024, anonymous = 512 * 1024, swapped = 64 * 1024)
     for missing_line in ("VmRSS", "RssAnon", "VmSwap")
-        @test_throws ErrorException G.process_resident(status_text(filter(!=(missing_line), collect(keys(status)))))
+        @test_throws "/proc/self/status has no $missing_line" G.process_resident(status_text(filter(!=(missing_line), collect(keys(status)))))
     end
     Sys.islinux() && @test G.process_resident().total > 0
 end

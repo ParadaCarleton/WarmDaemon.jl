@@ -251,12 +251,14 @@ end
 
 """Read total and anonymous resident bytes, and the bytes in swap, from Linux's `/proc/self/status`."""
 function process_resident(text::AbstractString)::NamedTuple
-    return (; total = status_bytes(text, "VmRSS"), anonymous = status_bytes(text, "RssAnon"), swapped = status_bytes(text, "VmSwap"))
+    return (; total = status_bytes(text, r"^VmRSS:[ \t]+(\d+) kB$"m, "VmRSS"),
+            anonymous = status_bytes(text, r"^RssAnon:[ \t]+(\d+) kB$"m, "RssAnon"),
+            swapped = status_bytes(text, r"^VmSwap:[ \t]+(\d+) kB$"m, "VmSwap"))
 end
 
 """The bytes in the line `name` of `/proc/self/status`."""
-function status_bytes(text::AbstractString, name::AbstractString)::Int
-    line = match(Regex("^$name:[ \\t]+(\\d+) kB\$", "m"), text)
+function status_bytes(text::AbstractString, pattern::Base.AbstractPattern, name::AbstractString)::Int
+    line = match(pattern, text)
     line === nothing && error("/proc/self/status has no $name")
     return 1024 * parse(Int, line[1]::AbstractString)
 end
