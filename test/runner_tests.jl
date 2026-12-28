@@ -1318,11 +1318,13 @@ end
     tree = mkpath(joinpath(state, "tree"))
     listing = joinpath(state, "tree.files")
     store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "digests.index"), "runner")
-    code, data, gone = ("source.jl", "answer() = 1\n"), ("table.csv", rand(UInt8, 2^20)), ("gone.csv", rand(UInt8, 2^20))
-    foreach(((name, contents),) -> write(joinpath(tree, name), contents), (code, data, gone))
+    code = (; path = "source.jl", contents = "answer() = 1\n")
+    data = (; path = "table.csv", contents = rand(UInt8, 2^20))
+    gone = (; path = "gone.csv", contents = rand(UInt8, 2^20))
+    foreach(fixture -> write(joinpath(tree, fixture.path), fixture.contents), (code, data, gone))
     write(listing, "source.jl\ntable.csv\ngone.csv\n")
     before = W.Skips.snapshot!(store)
-    @test W.Skips.git(store, "show", "$before:source.jl") == last(code)
+    @test W.Skips.git(store, "show", "$before:$(code.path)") == code.contents
     W.Skips.git(store, "update-ref", "refs/heads/map", before)
     bundle = joinpath(state, "map.bundle")
     W.Skips.git(store, "bundle", "create", "--quiet", bundle, "refs/heads/map")
@@ -1331,8 +1333,8 @@ end
 
     # Another box imports the bundle, and its tree differs in both data files.
     other = W.Skips.Store(store.folder, mkpath(joinpath(state, "other", "tree")), joinpath(state, "other", "tree.files"), joinpath(state, "other", "digests.index"), "runner")
-    write(joinpath(other.tree, first(code)), last(code))
-    write(joinpath(other.tree, first(data)), [last(data); 0x00])
+    write(joinpath(other.tree, code.path), code.contents)
+    write(joinpath(other.tree, data.path), [data.contents; 0x00])
     write(other.listing, "source.jl\ntable.csv\n")
     W.Skips.index_tree!(other)
     W.Skips.git(other, "fetch", "--quiet", bundle, "+refs/heads/map:refs/warmd/imported-map")
