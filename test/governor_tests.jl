@@ -826,7 +826,7 @@ read_collector_text(text::AbstractString)::NamedTuple =
     @test occursin("swap=yes", entries[2])
     @test occursin("compile_override=yes act=collect", entries[3])
     @test [endswith(line, " trim=2.0GiB trim_time=0.12s") for line in entries] == (kinds .== "trim")
-    fields = (:collections, :paused_ns, :allocated_bytes, :stop_ns, :mark_ns, :sweep_ns, :page_walk_ns)
+    fields = (:collections, :paused_ns, :allocated_bytes, :stop_ns, :longest_stop_ns, :mark_ns, :sweep_ns, :page_walk_ns)
     @test all(line -> issubset(fields, keys(read_collector_text(line))), entries)
     @test [endswith(line, " release=3.0GiB release_time=2.5s") for line in entries] == (kinds .== "release")
 end
@@ -851,6 +851,7 @@ end
         reading = G.collector_counts()
         @test reading.paused_ns == counts.total_time
         @test reading.stop_ns == counts.total_time_to_safepoint
+        @test reading.longest_stop_ns == counts.max_time_to_safepoint
         @test reading.mark_ns == counts.total_mark_time
         @test reading.sweep_ns == counts.total_sweep_time
         @test reading.page_walk_ns == counts.total_sweep_page_walk_time

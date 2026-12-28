@@ -597,7 +597,7 @@ action_text(::AbstractString, ::Nothing)::String = ""
 
 """
 Read the collector's cumulative counts.
-`stop_ns` measures the wait for threads to reach a safepoint.
+`stop_ns` measures the wait for threads to reach a safepoint, and `longest_stop_ns` the longest one of the process.
 `paused_ns` measures collection work after the threads stop.
 `mark_ns` and `sweep_ns` measure parts of that work.
 `page_walk_ns` measures the part of sweeping spent on pool pages.
@@ -605,7 +605,7 @@ Read the collector's cumulative counts.
 function collector_counts()::NamedTuple
     counts = Base.gc_num()
     return (; collections = counts.pause, paused_ns = counts.total_time, allocated_bytes = Base.gc_total_bytes(counts),
-            stop_ns = counts.total_time_to_safepoint, mark_ns = counts.total_mark_time, sweep_ns = counts.total_sweep_time,
+            stop_ns = counts.total_time_to_safepoint, longest_stop_ns = counts.max_time_to_safepoint, mark_ns = counts.total_mark_time, sweep_ns = counts.total_sweep_time,
             page_walk_ns = counts.total_sweep_page_walk_time)
 end
 
