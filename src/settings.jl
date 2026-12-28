@@ -24,8 +24,8 @@ struct Settings
     suite::Union{ItemSuite, ScriptSuite}
 end
 
-"""Julia's functions that read a file, or run code from a string that can."""
-const FILE_READERS = Set([:include, :include_string, :evalfile, :parsefile, :open, :eachline,
+"""The functions of Julia and Revise that read a file, or run code from a string that can."""
+const FILE_READERS = Set([:include, :includet, Symbol("@includet"), :include_string, :evalfile, :parsefile, :open, :eachline,
                           :read, :read!, :readavailable, :readbytes!, :readchomp, :readdir, :readline, :readlines, :readuntil])
 
 """
