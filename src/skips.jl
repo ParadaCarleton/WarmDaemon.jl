@@ -3,7 +3,9 @@ Skip the test items that a change cannot reach.
 A map records the functions that each item's compiled code reaches.
 A later run compares its tree with the map's tree and selects the items that the difference can reach.
 A private Git repository beside the map holds the map's tree, since a job directory has no history.
-It holds the contents of code files, and a digest in place of every other file.
+It holds the contents of regular `.jl` and `.toml` files.
+It holds a digest for other regular files.
+It holds the target path of each symbolic link.
 """
 module Skips
 
@@ -103,9 +105,9 @@ map_producer(store::Store)::String = "$(Sys.MACHINE) $(store.code_hash)"
 git_folder(store::Store)::String = joinpath(dirname(store.index), "digests.git")
 
 """
-The attributes of the private repository.
-Git must compare the bytes that Julia reads, even when the source repository uses clean filters.
-The selector reads the contents of `.jl` and `.toml` files. Of any other file it asks only whether it changed, so a digest stands for it and keeps the bundle small.
+Set the attributes of the private repository.
+Keep the bytes of regular `.jl` and `.toml` files.
+Use digests to compare the contents of other regular files.
 """
 const ATTRIBUTES = """
 * -text -ident filter=warmd-digest -working-tree-encoding !diff

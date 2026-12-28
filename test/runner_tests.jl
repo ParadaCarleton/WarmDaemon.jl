@@ -1252,7 +1252,8 @@ end
     write(listing, "fixture.txt\n")
     symlink("../fixture.txt", joinpath(tree, "fixture.txt"))
     # The link can be dangling when the producer writes the map.
-    @test !isempty(W.Skips.snapshot!(store))
+    commit = W.Skips.snapshot!(store)
+    @test W.Skips.git(store, "show", "$commit:fixture.txt") == "../fixture.txt"
     write(joinpath(mkpath(W.Skips.map_folder(store.folder)), "map.toml"), "[incomplete")
     write(joinpath(state, "fixture.txt"), "now visible outside the tree")
     @test isnothing(W.Skips.select(store))
