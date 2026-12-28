@@ -1035,8 +1035,9 @@ end
     progress = W.Progress(Test.DefaultTestSet("suite"), nothing, Ref(0), 1, Ref(0.0), ReentrantLock())
     ended = Ref((; wall = 0.0, cpu = 0.0, compile_ns = UInt64(0)))
     left = Threads.Atomic{Int}(1)
-    timing = W.start_shared_item!(progress, prepared, Threads.Atomic{Bool}(false), left, ended)
+    timing, printed = captured(() -> W.start_shared_item!(progress, prepared, Threads.Atomic{Bool}(false), left, ended))
     @test timing isa W.ItemTiming
+    @test startswith(printed, "$(Libc.strftime("%H:%M:%S", timing.stopped)) DONE (1/1) ")
     @test progress.finished[] == 1 && progress.seconds[] == 0
     @test ended[].wall > 0 && iszero(left[])
 end
@@ -1054,9 +1055,8 @@ end
 
 @testset "one write holds the DONE line and its newline" begin
     output = RecordedWrites(String[])
-    stopped = time()
-    W.write_done(output, 1, 2, stopped, 0.5, "one item")
-    @test output.chunks == ["$(Libc.strftime("%H:%M:%S", stopped)) DONE (1/2) 0.5 secs one item\n"]
+    W.write_done(output, 1, 2, "one item"; seconds = 0.5, clock = "12:34:56")
+    @test output.chunks == ["12:34:56 DONE (1/2) 0.5 secs one item\n"]
 end
 
 @testset "a CPU item that calls @async pins no later item to its thread" begin
