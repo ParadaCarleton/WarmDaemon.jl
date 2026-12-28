@@ -1054,8 +1054,9 @@ end
 
 @testset "one write holds the DONE line and its newline" begin
     output = RecordedWrites(String[])
-    W.write_done(output, 1, 2, 0.5, "one item")
-    @test output.chunks == ["DONE (1/2) 0.5 secs one item\n"]
+    stopped = time()
+    W.write_done(output, 1, 2, stopped, 0.5, "one item")
+    @test output.chunks == ["$(Libc.strftime("%H:%M:%S", stopped)) DONE (1/2) 0.5 secs one item\n"]
 end
 
 @testset "a CPU item that calls @async pins no later item to its thread" begin

@@ -444,9 +444,12 @@ end
 
 const ItemTiming = @NamedTuple{started::Float64, stopped::Float64}
 
-"""Write the DONE record and its newline together so other items cannot split the record."""
-function write_done(output::IO, finished::Integer, total::Integer, seconds::Real, name::AbstractString)::Nothing
-    write(output, "DONE ($finished/$total) $(round(seconds; digits = 1)) secs $name\n")
+"""
+Write the DONE record and its newline together so other items cannot split the record.
+It starts with the clock time at which the item stopped, in the form of `governor.log`.
+"""
+function write_done(output::IO, finished::Integer, total::Integer, stopped::Real, seconds::Real, name::AbstractString)::Nothing
+    write(output, "$(Governor.clock_text(stopped)) DONE ($finished/$total) $(round(seconds; digits = 1)) secs $name\n")
     return nothing
 end
 
@@ -466,7 +469,7 @@ function run_recorded!(progress::Progress, prepared::Prepared)::ItemTiming
         end
         Test.record(progress.results, testset)
         progress.finished[] += 1
-        write_done(stdout, progress.finished[], progress.total, seconds, prepared.item.name)
+        write_done(stdout, progress.finished[], progress.total, stopped, seconds, prepared.item.name)
     end
     return (; started, stopped)
 end
