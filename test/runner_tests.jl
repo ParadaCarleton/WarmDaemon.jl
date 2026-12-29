@@ -1619,7 +1619,9 @@ end
 end
 
 @testset "a run compiles its GPU items' kernels beside its shared items and before an `:alone` item" begin
-    item(name, tags, body) = "@testitem \"$name\" tags = $tags begin\n    using Random\n    $body\nend\n"
+    """Make a GPU-marked item with the requested tags and body."""
+    item(name::AbstractString, tags::AbstractString, body::AbstractString)::String =
+        "@testitem \"$name\" tags = $tags begin\n    using Random\n    $body\nend\n"
     source = item("launches", "[]", "Kernels = Base.loaded_modules[Base.PkgId(Base.UUID(\"$(Base.PkgId(W).uuid)\"), \"WarmDaemon\")].Kernels\n    Kernels.note_use!(typeof(sum), Tuple{Vector{Float32}}, (;))\n    @test true") *
              item("launches alone", "[:alone]", "@test Main.KERNELS_BUILT[] == Main.KERNELS_WANTED[]")
     built, wanted = Ref(0), Ref(0)

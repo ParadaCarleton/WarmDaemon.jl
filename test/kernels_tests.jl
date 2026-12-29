@@ -12,8 +12,8 @@ function with_kernels(f::Function, compile::Union{Nothing, Function} = nothing):
 end
 
 """Note one launch of `callee` with `arguments` by `item`."""
-launch(item::String, callee::Function, arguments::Type; options...)::Nothing =
-    Base.ScopedValues.with(() -> W.Kernels.note_use!(typeof(callee), arguments, values(options)), W.Kernels.ITEM => item)
+launch(item::AbstractString, callee::Function, arguments::Type; options...)::Nothing =
+    Base.ScopedValues.with(() -> W.Kernels.note_use!(typeof(callee), arguments, values(options)), W.Kernels.ITEM => String(item))
 
 """List one kernel of the item `sums` and one of the item `sines`."""
 function list_two()::Nothing
@@ -42,7 +42,8 @@ end
 @testset "a new daemon compiles the kernels that its items launched before" begin
     path = joinpath(mktempdir(), "kernels.toml")
     built = Any[]
-    compile(kernel...)::Bool = (push!(built, kernel); true)
+    """Record the fake compiler's inputs in order."""
+    compile(callee::Type, arguments::Type, options::NamedTuple)::Bool = (push!(built, (; callee, arguments, options)); true)
     with_kernels(compile) do
         W.Kernels.load!(path)  # no file yet
         list_two()
@@ -51,8 +52,8 @@ end
         W.Kernels.load!(path)
         @test W.Kernels.finish!(W.Kernels.compile_ahead(["sines", "sums", "unknown"])) == 2
     end
-    @test built == [(typeof(sin), Tuple{NamedTuple{(:left, :right), Tuple{Float32, Base.OneTo{Int}}}}, (;)),
-                    (typeof(sum), Tuple{Vector{Float32}, Val{12}}, (; name = nothing, always_inline = false))]
+    @test built == [(; callee = typeof(sin), arguments = Tuple{NamedTuple{(:left, :right), Tuple{Float32, Base.OneTo{Int}}}}, options = (;)),
+                    (; callee = typeof(sum), arguments = Tuple{Vector{Float32}, Val{12}}, options = (; name = nothing, always_inline = false))]
 end
 
 @testset "a run without a device or a listed kernel starts no task" begin
@@ -101,7 +102,8 @@ end
 
 @testset "a stop ends the compiles after the one in progress" begin
     entered, release = Base.Event(), Base.Event()
-    compile(_...)::Bool = (notify(entered); wait(release); true)
+    """Hold one compile in progress until it receives the release event."""
+    compile(::Type, ::Type, ::NamedTuple)::Bool = (notify(entered); wait(release); true)
     with_kernels(compile) do
         list_two()
         ahead = W.Kernels.compile_ahead(["sums", "sines"])
