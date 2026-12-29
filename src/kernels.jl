@@ -1,0 +1,158 @@
+"""
+Compile the GPU kernels of a run's items at its start, on one task beside the CPU items.
+The extension of a device library reports each kernel at its first launch and compiles a kernel without launching it.
+The list of each item's kernels stands beside the item durations, so a fresh daemon knows them.
+"""
+module Kernels
+
+using Base.ScopedValues: ScopedValue
+using ..TestOrder: read_table, replace_table
+
+public ITEM, COMPILER, compile_ahead, finish!, load!, note_use!, record!, stop!
+
+"""A kernel as Julia text: the type of its function, the type of its arguments and its compiler options."""
+const Kernel = @NamedTuple{callee::String, arguments::String, options::String}
+
+"""The first launch of a kernel by `item`, before it becomes text."""
+const Use = @NamedTuple{item::String, callee::Type, arguments::Type, options::NamedTuple}
+
+"""The item that the current task runs, or `nothing`."""
+const ITEM = ScopedValue{Union{Nothing, String}}(nothing)
+
+"""
+Returns `compile(callee, arguments, options)::Bool` for a working device, or `nothing`. A device extension sets it.
+`compile` returns whether the process lacked the kernel.
+"""
+const COMPILER = Ref{Function}(Returns(nothing))
+
+"""The kernels of each item."""
+const LISTED = Dict{String, Vector{Kernel}}()
+
+"""Launches that `record!` has not read."""
+const USES = Use[]
+
+"""Kernels compiled ahead that no item has launched since."""
+const UNUSED = Set{Kernel}()
+
+"""Protects `LISTED`, `USES` and `UNUSED`."""
+const LOCK = ReentrantLock()
+
+"""The file that keeps `LISTED` between daemons. `nothing` keeps it in memory only."""
+const PATH = Ref{Union{Nothing, String}}(nothing)
+
+"""Set `PATH` to `path` and read the lists of the items that have none in memory."""
+function load!(path::AbstractString)::Nothing
+    PATH[] = String(path)
+    for (item, kernels) in read_table(path)
+        valid = kernels isa Vector && all(each -> each isa Vector{String} && length(each) == 3, kernels)
+        valid && !haskey(LISTED, item) && (LISTED[item] = Kernel[Kernel(Tuple(each)) for each in kernels])
+    end
+    return nothing
+end
+
+"""Note that the current item launches a kernel for the first time. A launch outside an item has no list to join."""
+function note_use!(callee::Type, arguments::Type, options::NamedTuple)::Nothing
+    item = ITEM[]
+    isnothing(item) || @lock LOCK push!(USES, (; item, callee, arguments, options))
+    return nothing
+end
+
+"""Put the loaded package in place of its name at the root of each qualified name in `node`."""
+rooted(node::Any, ::AbstractDict{Symbol, Module})::Any = node
+function rooted(node::Expr, packages::AbstractDict{Symbol, Module})::Expr
+    if node.head === :. && first(node.args) isa Symbol && haskey(packages, first(node.args))
+        return Expr(:., packages[first(node.args)], node.args[2:end]...)
+    end
+    return Expr(node.head, (rooted(each, packages) for each in node.args)...)
+end
+
+"""The object that `text` names. It evaluates in `Base` and defines nothing, so the world age stands still."""
+function read_part(text::AbstractString)::Any
+    packages = @lock Base.require_lock Dict{Symbol, Module}(Symbol(id.name) => package for (id, package) in Base.loaded_modules)
+    packages[:Main] = Main
+    return Core.eval(Base, rooted(Meta.parse(text), packages))
+end
+
+"""`part` as text, or `nothing` if the text does not read back, as for a type that a test item defines."""
+function written(part::Any)::Union{Nothing, String}
+    text = repr(part; context = :module => Core)
+    try
+        return isequal(read_part(text), part) ? text : nothing
+    catch problem
+        problem isa InterruptException && rethrow()
+        return nothing
+    end
+end
+
+"""A task that compiles kernels until `stopping`, and returns how many it compiled."""
+struct Ahead
+    task::Task
+    stopping::Threads.Atomic{Bool}
+end
+
+"""
+Compile `kernel`, and return whether the process lacked it.
+Drop a kernel that no longer reads or compiles from every list. An item that still launches it lists it again.
+"""
+function compile_listed!(compile::Function, kernel::Kernel)::Bool
+    try
+        lacked = compile(map(read_part, Tuple(kernel))...)::Bool
+        lacked && @lock LOCK push!(UNUSED, kernel)
+        return lacked
+    catch problem
+        problem isa InterruptException && rethrow()
+        @lock LOCK foreach(kernels -> filter!(!=(kernel), kernels), values(LISTED))
+        return false
+    end
+end
+
+"""Start to compile the listed kernels of `items`, in their order. Return `nothing` without a device or a kernel."""
+function compile_ahead(items::AbstractVector{<:AbstractString})::Union{Nothing, Ahead}
+    compile = Base.invokelatest(COMPILER[])::Union{Nothing, Function}
+    kernels = @lock LOCK unique!(Kernel[kernel for item in items for kernel in get(LISTED, item, Kernel[])])
+    (isnothing(compile) || isempty(kernels)) && return nothing
+    stopping = Threads.Atomic{Bool}(false)
+    task = Threads.@spawn count(kernel -> !stopping[] && compile_listed!(compile, kernel), kernels)
+    return Ahead(task, stopping)
+end
+
+"""Let the compile in progress be the last one."""
+stop!(::Nothing)::Nothing = nothing
+function stop!(ahead::Ahead)::Nothing
+    ahead.stopping[] = true
+    return nothing
+end
+
+"""Wait until `ahead` ends, and return the number of kernels that it compiled."""
+finish!(::Nothing)::Int = 0
+finish!(ahead::Ahead)::Int = fetch(ahead.task)
+
+"""
+Add the kernels that items launched to their lists, and save the lists.
+Drop each kernel that was compiled ahead for an item in `passed` and that no item launched.
+"""
+function record!(passed::AbstractSet{<:AbstractString})::Nothing
+    @lock LOCK begin
+        changed = !isempty(USES)
+        for use in USES
+            callee, arguments, options = written(use.callee), written(use.arguments), written(use.options)
+            (isnothing(callee) || isnothing(arguments) || isnothing(options)) && continue
+            kernel = (; callee, arguments, options)
+            delete!(UNUSED, kernel)
+            kernels = get!(Vector{Kernel}, LISTED, use.item)
+            kernel in kernels || push!(kernels, kernel)
+        end
+        empty!(USES)
+        for item in passed
+            kernels = get(LISTED, item, Kernel[])
+            isdisjoint(kernels, UNUSED) && continue
+            filter!(!in(UNUSED), kernels)
+            changed = true
+        end
+        changed && !isnothing(PATH[]) &&
+            replace_table(PATH[], Dict(item => [collect(kernel) for kernel in kernels] for (item, kernels) in LISTED if !isempty(kernels)))
+    end
+    return nothing
+end
+
+end

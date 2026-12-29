@@ -18,6 +18,7 @@ end
 end
 
 include("test_order_tests.jl")
+include("kernels_tests.jl")
 include("runner_tests.jl")
 include("request_tests.jl")
 include("gate_tests.jl")

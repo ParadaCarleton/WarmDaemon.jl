@@ -1617,3 +1617,20 @@ end
     delete!(test, "skip_sources")
     @test isnothing(W.skip_paths(settings("include(\"helper.jl\")"), tree))
 end
+
+@testset "a run compiles its GPU items' kernels beside its shared items and before an `:alone` item" begin
+    item(name, tags, body) = "@testitem \"$name\" tags = $tags begin\n    using Random\n    $body\nend\n"
+    source = item("launches", "[]", "Kernels = Base.loaded_modules[Base.PkgId(Base.UUID(\"$(Base.PkgId(W).uuid)\"), \"WarmDaemon\")].Kernels\n    Kernels.note_use!(typeof(sum), Tuple{Vector{Float32}}, (;))\n    @test true") *
+             item("launches alone", "[:alone]", "@test Main.KERNELS_BUILT[] == Main.KERNELS_WANTED[]")
+    built, wanted = Ref(0), Ref(0)
+    Core.eval(Main, :(const KERNELS_BUILT = $built; const KERNELS_WANTED = $wanted))
+    with_kernels((_, _, _) -> (sleep(0.2); built[] += 1; true)) do
+        first_run, printed = run_items(source; gpu_packages = ["Random"])
+        @test first_run.passed
+        @test !occursin("WARMD-KERNELS", printed)
+        wanted[] = 1
+        second_run, printed = run_items(source; gpu_packages = ["Random"])
+        @test second_run.passed
+        @test occursin("WARMD-KERNELS compiled 1 GPU kernels ahead of their items", printed)
+    end
+end

@@ -8,6 +8,39 @@ using WarmDaemon: WarmDaemon as W
 
 functional() || error("CUDA is not functional here; run this file in a job granted a GPU")
 
+"""Fill the device array `out` with `number`."""
+function fill_all!(out::CUDACore.CuDeviceVector{Float32}, number::Float32)::Nothing
+    out[CUDACore.threadIdx().x] = number
+    return nothing
+end
+
+@testset "the CUDA probe makes no context" begin
+    @test Base.get_extension(W, :WarmDaemonCUDAExt).context_problem() === nothing
+    @test !any(device -> CUDACore.isactive(CUDACore.CuPrimaryContext(device)), CUDACore.devices())
+end
+
+@testset "an item's kernel is listed, then compiled ahead of the launch" begin
+    out = CuArray(zeros(Float32, 4))
+    launch(number::Float32)::Nothing = (@cuda threads = 4 fill_all!(out, number); nothing)
+    Base.ScopedValues.with(() -> launch(1.0f0), W.Kernels.ITEM => "fills")
+    W.Kernels.record!(Set(["fills"]))
+    @test Array(out) == ones(Float32, 4)
+    kernel = only(W.Kernels.LISTED["fills"])
+    @test occursin("fill_all!", kernel.callee)
+    # This process holds the kernel, so there is nothing to compile.
+    @test W.Kernels.finish!(W.Kernels.compile_ahead(["fills"])) == 0
+    # A changed method drops the compiled kernel. The launch then compiles nothing itself.
+    @eval function fill_all!(out::CUDACore.CuDeviceVector{Float32}, number::Float32)::Nothing
+        out[CUDACore.threadIdx().x] = 2 * number
+        return nothing
+    end
+    @test W.Kernels.finish!(Base.invokelatest(W.Kernels.compile_ahead, ["fills"])) == 1
+    compiled = CUDACore.compile_stats.compile_count[]
+    Base.invokelatest(launch, 1.0f0)
+    @test Array(out) == fill(2.0f0, 4)
+    @test CUDACore.compile_stats.compile_count[] == compiled
+end
+
 """Store through a device pointer no allocation holds: an illegal address, which leaves a sticky error in the context."""
 function store_out_of_bounds()::Nothing
     pointer = reinterpret(Core.LLVMPtr{Float32, 1}, UInt(16))
@@ -19,9 +52,6 @@ end
     extension = Base.get_extension(W, :WarmDaemonCUDAExt)
     @test !isnothing(extension)
     @test W.DEVICE_PROBES == Function[extension.context_problem]
-    # No run has made a context yet, and the probe makes none.
-    @test extension.context_problem() === nothing
-    @test !any(device -> CUDACore.isactive(CUDACore.CuPrimaryContext(device)), CUDACore.devices())
     @test sum(CuArray(Float32[1, 2, 3])) == 6
     @test extension.context_problem() === nothing
     @test W.device_problem(W.DEVICE_PROBES) === nothing

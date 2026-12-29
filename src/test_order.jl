@@ -6,7 +6,7 @@ module TestOrder
 
 using TOML: TOML
 
-public DURATIONS, PATH, load!, save, record!, observed, longest_first!
+public DURATIONS, PATH, load!, save, record!, observed, longest_first!, read_table, replace_table
 
 """Seconds of each item's last run, by item name."""
 const DURATIONS = Dict{String, Float64}()
@@ -17,6 +17,18 @@ const OBSERVED = Set{String}()
 """The file that keeps `DURATIONS` between runs. `nothing` keeps them in memory only."""
 const PATH = Ref{Union{Nothing, String}}(nothing)
 
+"""Read the TOML file at `path`. Warn about an unreadable file, and return an empty table for it or for no file."""
+function read_table(path::AbstractString)::Dict{String, Any}
+    isfile(path) || return Dict{String, Any}()
+    try
+        return TOML.parsefile(path)
+    catch problem
+        problem isa Union{TOML.ParserError, SystemError, Base.IOError} || rethrow()
+        @warn "a file of the test runner is unreadable" path exception = (problem, catch_backtrace())
+        return Dict{String, Any}()
+    end
+end
+
 """
 Set `PATH` to `path`.
 Load durations for names that lack an in-memory entry and return the number loaded.
@@ -24,16 +36,8 @@ Warn if the file cannot be read.
 """
 function load!(path::AbstractString)::Int
     PATH[] = String(path)
-    isfile(path) || return 0
-    stored = try
-        TOML.parsefile(path)
-    catch problem
-        problem isa Union{TOML.ParserError, SystemError, Base.IOError} || rethrow()
-        @warn "item durations file is unreadable" path exception = (problem, catch_backtrace())
-        return 0
-    end
     added = 0
-    for (name, seconds) in stored
+    for (name, seconds) in read_table(path)
         seconds isa Real && isfinite(seconds) && seconds >= 0 && !haskey(DURATIONS, name) || continue
         DURATIONS[name] = Float64(seconds)
         added += 1
@@ -41,23 +45,24 @@ function load!(path::AbstractString)::Int
     return added
 end
 
-"""Replace the durations file in one rename. Warn on filesystem errors and keep timings in memory."""
-function save()::Nothing
-    path = PATH[]
-    isnothing(path) && return nothing
+"""Replace the TOML file at `path` with `table` in one rename. Warn on filesystem errors."""
+function replace_table(path::AbstractString, table::AbstractDict{String})::Nothing
     try
         mktemp(dirname(path)) do partial, stream
-            contents = sprint(io -> TOML.print(io, DURATIONS; sorted = true))
-            write(stream, contents) == ncodeunits(contents) || throw(Base.IOError("short item durations write", Base.UV_EIO))
+            contents = sprint(io -> TOML.print(io, table; sorted = true))
+            write(stream, contents) == ncodeunits(contents) || throw(Base.IOError("short write", Base.UV_EIO))
             close(stream)
             Base.rename(partial, path)
         end
     catch problem
         problem isa Union{SystemError, Base.IOError} || rethrow()
-        @warn "could not save item durations" path exception = (problem, catch_backtrace())
+        @warn "could not save a file of the test runner" path exception = (problem, catch_backtrace())
     end
     return nothing
 end
+
+"""Save the durations. An unsaved file keeps the timings in memory."""
+save()::Nothing = isnothing(PATH[]) ? nothing : replace_table(PATH[], DURATIONS)
 
 """Record that item `name` took `seconds`."""
 function record!(name::AbstractString, seconds::Real)::Nothing

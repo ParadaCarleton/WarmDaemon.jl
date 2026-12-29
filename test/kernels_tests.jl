@@ -1,0 +1,98 @@
+"""Run `f` with empty kernel lists and the compiler `compile`, then restore both."""
+function with_kernels(f::Function, compile::Union{Nothing, Function} = nothing)::Any
+    compiler, path = W.Kernels.COMPILER[], W.Kernels.PATH[]
+    try
+        W.Kernels.COMPILER[] = () -> compile
+        return f()
+    finally
+        W.Kernels.COMPILER[], W.Kernels.PATH[] = compiler, path
+        foreach(empty!, (W.Kernels.LISTED, W.Kernels.USES, W.Kernels.UNUSED))
+    end
+end
+
+"""Note one launch of `callee` with `arguments` by `item`."""
+launch(item::String, callee::Function, arguments::Type; options...)::Nothing =
+    Base.ScopedValues.with(() -> W.Kernels.note_use!(typeof(callee), arguments, values(options)), W.Kernels.ITEM => item)
+
+"""List one kernel of the item `sums` and one of the item `sines`."""
+function list_two()::Nothing
+    launch("sums", sum, Tuple{Vector{Float32}, Val{12}}; name = nothing, always_inline = false)
+    launch("sines", sin, Tuple{NamedTuple{(:left, :right), Tuple{Float32, Base.OneTo{Int}}}})
+    return W.Kernels.record!(Set{String}())
+end
+
+@testset "a kernel's text reads back as the same types" begin
+    parts = Any[typeof(sum), Tuple{Vector{Float32}, Val{12}}, typeof(W.TestOrder.load!), Tuple{W.TestRequest},
+                Tuple{NamedTuple{(:left,), Tuple{Base.OneTo{Int}}}}, (; name = nothing, always_inline = false, maxthreads = 32)]
+    for part in parts
+        world = Base.get_world_counter()
+        text = W.Kernels.written(part)
+        @test text isa String
+        @test isequal(W.Kernels.read_part(text), part)
+        @test Base.get_world_counter() == world
+    end
+    # A test item's module is reachable by no name.
+    hidden = Core.eval(Module(:Hidden), :(struct Local end; Local))
+    @test W.Kernels.written(hidden) === nothing
+end
+
+@testset "a new daemon compiles the kernels that its items launched before" begin
+    path = joinpath(mktempdir(), "kernels.toml")
+    built = Any[]
+    compile(kernel...)::Bool = (push!(built, kernel); true)
+    with_kernels(compile) do
+        W.Kernels.load!(path)  # no file yet
+        list_two()
+        empty!(W.Kernels.LISTED)
+        W.Kernels.load!(path)
+        @test W.Kernels.finish!(W.Kernels.compile_ahead(["sines", "sums", "unknown"])) == 2
+    end
+    @test built == [(typeof(sin), Tuple{NamedTuple{(:left, :right), Tuple{Float32, Base.OneTo{Int}}}}, (;)),
+                    (typeof(sum), Tuple{Vector{Float32}, Val{12}}, (; name = nothing, always_inline = false))]
+end
+
+@testset "a run without a device or a listed kernel starts no task" begin
+    with_kernels() do
+        list_two()
+        @test W.Kernels.compile_ahead(["sums"]) === nothing
+        @test W.Kernels.finish!(nothing) == 0
+    end
+    with_kernels(Returns(true)) do
+        @test W.Kernels.compile_ahead(["sums"]) === nothing
+    end
+end
+
+@testset "a kernel that does not compile leaves the lists" begin
+    with_kernels((_, _, _) -> error("no such method")) do
+        list_two()
+        @test W.Kernels.finish!(W.Kernels.compile_ahead(["sums"])) == 0
+        @test isempty(W.Kernels.LISTED["sums"])
+        @test length(W.Kernels.LISTED["sines"]) == 1
+    end
+end
+
+@testset "a kernel that its passing item no longer launches leaves the lists" begin
+    with_kernels(Returns(true)) do
+        list_two()
+        W.Kernels.finish!(W.Kernels.compile_ahead(["sums", "sines"]))
+        launch("sines", sin, Tuple{NamedTuple{(:left, :right), Tuple{Float32, Base.OneTo{Int}}}})
+        W.Kernels.record!(Set(["sines"]))  # `sums` failed, perhaps before its launch
+        @test length(W.Kernels.LISTED["sums"]) == length(W.Kernels.LISTED["sines"]) == 1
+        W.Kernels.record!(Set(["sums", "sines"]))
+        @test isempty(W.Kernels.LISTED["sums"])
+        @test length(W.Kernels.LISTED["sines"]) == 1
+    end
+end
+
+@testset "a stop ends the compiles after the one in progress" begin
+    entered, release = Base.Event(), Base.Event()
+    compile(_...)::Bool = (notify(entered); wait(release); true)
+    with_kernels(compile) do
+        list_two()
+        ahead = W.Kernels.compile_ahead(["sums", "sines"])
+        wait(entered)
+        W.Kernels.stop!(ahead)
+        notify(release)
+        @test W.Kernels.finish!(ahead) == 1
+    end
+end

@@ -457,7 +457,7 @@ end
 """Run `prepared`. Record its duration and testset. Print its line and return its timing."""
 function run_recorded!(progress::Progress, prepared::Prepared)::ItemTiming
     started = time()
-    testset = run_item(prepared)
+    testset = Base.ScopedValues.with(() -> run_item(prepared), Kernels.ITEM => prepared.item.name)
     stopped = time()
     seconds = stopped - started
     clock = clock_text(stopped)
@@ -607,7 +607,8 @@ Measure CPU use and warmth through the end of the shared CPU items.
 Return `nothing` for CPU use when no shared CPU item ran.
 Call `start_profile` before the shared items start.
 Call its returned function after the shared items end to stop profiling and get the report lines.
-Run the `:alone` items after profiling stops.
+Compile the listed kernels of the GPU items on one task from the start of the shared items.
+Run the `:alone` items after profiling and that task stop.
 Mark a measured run cold when compile time exceeds both `COLD_COMPILE_SECONDS` and `COLD_COMPILE_SHARE` of measured item time.
 """
 function run_suite(files::AbstractVector{<:AbstractString}; setup_files::AbstractVector{<:AbstractString},
@@ -656,23 +657,31 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     progress = Progress(DefaultTestSet(SETTINGS[].package_name), outcomes, Ref(0), length(items), Ref(0.0), ReentrantLock())
     world = Base.get_world_counter()
     shared = kind(false, false)
-    alone = [kind(false, true); kind(true, true)]
+    gpu_shared, gpu_alone = kind(true, false), kind(true, true)
+    alone = [kind(false, true); gpu_alone]
+    ahead = Kernels.compile_ahead(String[each.item.name for each in [gpu_shared; gpu_alone] if !isnothing(each.body)])
     local window, world_held
     profile_lines = String[]
     try
         finish_profile = start_profile()
         try
-            window = run_together!(progress, kind(true, false), shared)
+            window = run_together!(progress, gpu_shared, shared)
             world_held = Base.get_world_counter() == world  # `:alone` items may define methods
         finally
             append!(profile_lines, finish_profile())
         end
+        # The `:alone` items read process-wide counters, so no compile may run beside them.
+        isempty(gpu_alone) && Kernels.stop!(ahead)
+        built = Kernels.finish!(ahead)
+        built > 0 && println("WARMD-KERNELS compiled $built GPU kernels ahead of their items")
         for each in alone
             cd(() -> run_recorded!(progress, each), ".")
         end
     finally
+        Kernels.stop!(ahead)
         TestOrder.save()
     end
+    Kernels.record!(Set{String}(each.description for each in progress.results.results if all_passed(each)))
     shared_compile_seconds = (window.ended.compile_ns - compile_start) / 1.0e9
     # The CPU-use gate ends with the last shared item; a lane that runs on keeps one thread busy while the device works.
     cpu_wall, cpu_seconds = window.ended.wall - wall_start, window.ended.cpu - cpu_start

@@ -69,7 +69,7 @@ end
         previous_path = W.TestOrder.PATH[]
         try
             W.TestOrder.load!(path)
-            @test (@test_logs (:warn, r"could not save item durations") W.TestOrder.save()) === nothing
+            @test (@test_logs (:warn, r"could not save a file of the test runner") W.TestOrder.save()) === nothing
             @test read(marker, String) == "original"
             @test readdir(directory) == ["durations.toml"]
         finally
