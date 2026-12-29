@@ -740,7 +740,7 @@ end
 
 """
 Share of the daemon's memory budget it may keep live between runs.
-Julia never frees the records of compiled code, so they grow with each edit and slow every collection.
+Repeated edits can accumulate compiler state and increase collection time.
 """
 const KEPT_SHARE = 0.2
 
@@ -748,8 +748,9 @@ const KEPT_SHARE = 0.2
 last_live_heap_bytes()::Integer = ccall(:jl_gc_live_bytes, Int64, ())
 
 """
-Why the live memory between runs calls for a new process, or `nothing`.
-Take the reading of the last collection first. Collect and read again only when that is too high.
+Return a restart reason if a full collection leaves the live heap over the threshold.
+Read the last collection's live-byte count first.
+Run a full collection when that count exceeds the threshold.
 """
 function kept_memory_problem(budget::Integer = collection_limit(); live::Live = last_live_heap_bytes,
                              collect_all::Collect = () -> GC.gc(true))::Union{Nothing, String} where {Live, Collect}
