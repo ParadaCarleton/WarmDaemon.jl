@@ -382,7 +382,10 @@ After shared items finish, run `:alone` items one at a time.
 Read a literal environment key outside macro arguments to keep the item eligible for parallel execution.
 Use `ENV["KEY"]`, `haskey(ENV, "KEY")`, or `get(ENV, "KEY", default)` for these reads.
 An item runs alone if the runner detects a replacement of a lookup name in its body or setups.
-Tag an item `:alone` if a helper outside its body and setups changes the environment.
+An item with a visible `cd` call runs alone.
+The runner restores the working directory after preparing each item and after running each serial item.
+Pass directories as arguments to keep items eligible for parallel execution.
+Tag an item `:alone` if a helper outside its body and setups changes the environment or the folder.
 
 ## Tests
 

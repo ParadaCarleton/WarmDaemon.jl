@@ -320,7 +320,7 @@ function needs_gpu(item::Item, setups::AbstractDict{Symbol, <:Expr}, gpu_package
 end
 
 """Symbols whose items run alone: they read process-wide allocation or time counters, or change process-wide state."""
-const ALONE_SYMBOLS = Set(Symbol.(["@allocated", "@allocations", "@elapsed", "@timed", "@time", "@timev", "set_num_threads", "redirect_stdout", "redirect_stderr", "ENV", "withenv", "Profile", "@profile"]))
+const ALONE_SYMBOLS = Set(Symbol.(["@allocated", "@allocations", "@elapsed", "@timed", "@time", "@timev", "set_num_threads", "redirect_stdout", "redirect_stderr", "cd", "ENV", "withenv", "Profile", "@profile"]))
 
 """Recognize plain or Base-qualified lookups of a literal environment key."""
 function environment_lookup(node::Expr)::Bool
@@ -639,7 +639,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
         isempty(items) && return (; passed = true, cpu_use = nothing, warm = false, outcomes, skipped_by_map)
     end
     TestOrder.longest_first!(items, item -> item.name)
-    prepared = [prepare(item, setups) for item in items]
+    prepared = [cd(() -> prepare(item, setups), ".") for item in items]
     reasons = ["skip = $(each.item.skip)" for each in prepared if each.skipped]
     known = [TestOrder.observed(each.item.name) for each in prepared if !isnothing(each.body)]
     # The client reads this line and fails the run after that many seconds without output (`bin/warmd` `stream`).
@@ -667,7 +667,9 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
         finally
             append!(profile_lines, finish_profile())
         end
-        foreach(each -> run_recorded!(progress, each), alone)
+        for each in alone
+            cd(() -> run_recorded!(progress, each), ".")
+        end
     finally
         TestOrder.save()
     end

@@ -108,16 +108,82 @@ end
 end
 
 @testset "the runner runs items alone that read or change process state" begin
-    bodies = ["@test (@allocated sum(1:3)) == 0", "using LinearAlgebra\n    BLAS.set_num_threads(1)", "ENV[\"X\"] = \"1\"", "@test sum(1:3) == 6",
-              "Profile.init(; n = 1000)", "@profile sum(1:3)"]
-    source = join("@testitem \"item $index\" begin\n    $body\nend\n" for (index, body) in enumerate(bodies)) *
+    cases = (
+        (; name = "reads allocation counts", body = "@test (@allocated sum(1:3)) == 0", alone = true),
+        (; name = "sets BLAS threads", body = "using LinearAlgebra\n    BLAS.set_num_threads(1)", alone = true),
+        (; name = "writes the environment", body = "ENV[\"X\"] = \"1\"", alone = true),
+        (; name = "adds numbers", body = "@test sum(1:3) == 6", alone = false),
+        (; name = "initializes the profiler", body = "Profile.init(; n = 1000)", alone = true),
+        (; name = "runs the profiler", body = "@profile sum(1:3)", alone = true),
+        (; name = "changes directory for a callback", body = "cd(() -> 1, tempdir())", alone = true),
+        (; name = "changes directory in a do block", body = "cd(tempdir()) do\n        1\n    end", alone = true),
+        (; name = "changes directory through Base", body = "Base.cd(tempdir())", alone = true),
+    )
+    source = join("@testitem $(repr(each.name)) begin\n    $(each.body)\nend\n" for each in cases) *
              "@testitem \"tagged\" tags = [:alone] begin\n    @test true\nend\n" *
              "@testsetup module Environ\nset_flag() = (ENV[\"Y\"] = \"1\")\nend\n" *
              "@testitem \"through a setup\" setup = [Environ] begin\n    Environ.set_flag()\nend\n"
     path = joinpath(mktempdir(), "alone_tests.jl")
     write(path, source)
     items, setups = W.discover([path])
-    @test W.runs_alone.(items, Ref(setups)) == [true, true, true, false, true, true, true, true]
+    expected = Dict(each.name => each.alone for each in cases)
+    expected["tagged"] = expected["through a setup"] = true
+    @test Dict(item.name => W.runs_alone(item, setups) for item in items) == expected
+end
+
+@testset "an item that changes directories leaves the next serial item in the job directory" begin
+    mktempdir() do job
+        elsewhere = mkdir(joinpath(job, "elsewhere"))
+        write(joinpath(job, "input.txt"), "job input")
+        write(joinpath(elsewhere, "input.txt"), "wrong input")
+        W.TestOrder.record!("changes directory", 60.0)
+        W.TestOrder.record!("reads from the job directory", 1.0)
+        source = """
+        @testitem "changes directory" begin
+            cd($(repr(elsewhere)))
+            @test read("input.txt", String) == "wrong input"
+        end
+        @testitem "reads from the job directory" tags = [:alone] begin
+            @test read("input.txt", String) == "job input"
+        end
+        """
+        cd(job) do
+            initial = pwd()
+            outcome, printed = run_items(source)
+            @test outcome.passed
+            @test occursin("2 of 2 items alone", printed)
+            @test pwd() == initial
+        end
+    end
+end
+
+@testset "preparing an item preserves the working directory" begin
+    mktempdir() do job
+        elsewhere = mkdir(joinpath(job, "elsewhere"))
+        write(joinpath(job, "input.txt"), "job input")
+        write(joinpath(elsewhere, "input.txt"), "wrong input")
+        from_skip = """
+        @testitem "changes directory in skip expression" skip = (cd($(repr(elsewhere))); false) begin
+            @test read("input.txt", String) == "job input"
+        end
+        """
+        from_setup = """
+        @testsetup module PreparationDirectory
+        cd($(repr(elsewhere)))
+        end
+        @testitem "changes directory at setup load" setup = [PreparationDirectory] begin
+            @test read("input.txt", String) == "job input"
+        end
+        """
+        for source in (from_skip, from_setup)
+            cd(job) do
+                initial = pwd()
+                outcome, _ = run_items(source)
+                @test outcome.passed
+                @test pwd() == initial
+            end
+        end
+    end
 end
 
 @testset "an item that only reads ENV runs beside the others" begin
