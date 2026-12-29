@@ -816,6 +816,15 @@ def test_the_daemon_runs_and_precompiles_on_every_core_unless_told(state: Path, 
     assert not (state / "toy" / "status").exists(), "the start left the status of a daemon that exited"
 
 
+def test_the_daemon_keeps_its_machine_code_in_a_cache_of_its_own(state: Path, tmp_path: Path) -> None:
+    """Another Julia process with a smaller limit would shrink a shared cache."""
+    make_repo(state / "toy" / "tree")
+    path = fake_julia(tmp_path, f'[[ $* == *serve* ]] && echo "$JULIA_OBJCACHE_PATH $JULIA_OBJCACHE_CAPACITY" > {tmp_path / "cache"} && touch "$WARMD_STATUS"\nexit 0')
+    done = start(state, PATH=path, JULIA_OBJCACHE_CAPACITY="1")
+    assert done.returncode == 0, done.stderr
+    assert (tmp_path / "cache").read_text().split() == [str(state / "objcache"), str(2 * 2**30)]
+
+
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
 def test_the_daemon_runs_the_configured_julia_channel(state: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                     platform: str) -> None:

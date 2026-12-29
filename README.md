@@ -146,7 +146,7 @@ Warmd does not see one replacement: text that a run evaluates under the name of 
 ## Usage report
 
 Each `warmd run` ends with `WARMD-USE` lines on stderr, so no script has to measure its own use of the box.
-The daemon's log takes the lines of a job whose client left, as after `boxrun stop`.
+The daemon's log takes the lines of a job whose client left, as after `boxrun stop`, on a best effort: a daemon that ends first writes none.
 
 The lines give:
 
@@ -277,6 +277,7 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 ## Restarts
 
 - A start installs the tree's packages, loads warmd and serves. It loads no package of the tree: hq owns every box's CPUs, so the daemon works only while a client waits.
+- The daemon keeps Julia's cache of machine code in `~/.local/state/warmd/objcache`, so a cold start loads code that an earlier daemon compiled. The cache drops old code past 2 GiB, and its file takes at most 4 GiB of disk.
 - warmd's dependencies resolve in the tree's Manifest first, so a tree may pin one, such as Revise, to a fork.
 - The first run precompiles and loads the tree. Its client gets the output.
 - The load fails when the tree's package, a preload package, an extension or the startup code fails. That run exits 79 and names the problem, then the daemon exits.
