@@ -11,8 +11,10 @@ const defaults = G.Limits()
     step(free::Integer)::Integer = G.bounded_step(free, defaults)
     @test step(-gib) == 0
     @test step(2gib) == 0
-    @test step(4gib - 2) == 0  # a step under 1 GiB
+    @test step(3gib - 1) == 0  # the smallest step would eat into the reserve
+    @test step(3gib) == gib
     @test step(4gib) == gib
+    @test step(4gib + 2) == gib + 1
     @test step(7gib) == 5gib ÷ 2
     @test step(10gib) == 4gib
     @test step(100gib) == 4gib
@@ -23,6 +25,7 @@ end
 @testset "a repository's limits replace the defaults" begin
     @test G.bounded_step(20gib, G.Limits(; largest = 8gib)) == 8gib
     @test G.bounded_step(20gib, G.Limits(; largest = 0)) == 0
+    @test G.bounded_step(20gib, G.Limits(; largest = gib - 1)) == 0  # no step lies between the limits
     @test G.bounded_step(4gib, G.Limits(; reserve = 0, smallest = 0)) == 2gib
     @test !G.release_due(0, nothing, 0, G.Limits(; pressure = 0))
     @test G.release_due(-gib, nothing, 0, G.Limits(; pressure = 0))
@@ -63,19 +66,21 @@ end
     """The expected step and action."""
     outcome(step::Integer, wanted::Symbol)::NamedTuple = (; step, wanted)
     start = G.fresh_memory()
-    @test readings(start, sample(10gib, 0), sample(5gib, 1), sample(3gib, 2), sample(3gib, 3)) ==
+    @test readings(start, sample(10gib, 0), sample(5gib, 1), sample(3gib - 1, 2), sample(3gib - 1, 3)) ==
           (outcome(4gib, :none), outcome(3gib ÷ 2, :none), outcome(0, :collect), outcome(0, :none))
-    @test readings(start, sample(4gib, 0), sample(4gib - 1, 1)) == (outcome(gib, :none), outcome(0, :none))
+    @test readings(start, sample(3gib, 0), sample(3gib - 1, 1)) == (outcome(gib, :none), outcome(0, :none))
+    @test readings(start, sample(10gib, 0), sample(3gib, 1), sample(3gib, 2)) ==
+          (outcome(4gib, :none), outcome(gib, :collect), outcome(gib, :none))
     # Release once per gap, also under a limit set below the usage; collect after a recovery inside the gap.
     @test readings(start, sample(gib - 1, 20), sample(gib - 1, 21), sample(-gib, 22),
-                   sample(10gib, 23), sample(3gib, 24), sample(-gib, 31)) ==
+                   sample(10gib, 23), sample(3gib - 1, 24), sample(-gib, 31)) ==
           (outcome(0, :release), outcome(0, :none), outcome(0, :none),
            outcome(4gib, :none), outcome(0, :collect), outcome(0, :release))
     @test !G.release_due(gib, nothing, 0, defaults)
     past_step = (; released = nothing, largest = 4gib, fruitless = 0)
     @test G.decide(4gib, 0, false, past_step, 0, defaults) == (; step = gib, wanted = :none, memory = past_step)
     past_free = G.decide(4gib - 1, 0, false, past_step, 0, defaults)
-    @test (past_free.step, past_free.wanted, past_free.memory.largest) == (0, :collect, 0)
+    @test (past_free.step, past_free.wanted, past_free.memory.largest) == (gib, :collect, gib)
     @test G.decide(4gib - 1, 0, false, past_free.memory, second, defaults).wanted === :none
 end
 
@@ -148,7 +153,8 @@ end
     @test decided(10gib, true) == (; step = 4gib, wanted = :none)
     @test decided(5gib, true) == (; step = 3gib ÷ 2, wanted = :none)
     # The past step no longer fits the headroom.
-    @test decided(7gib ÷ 2, true) == (; step = 0, wanted = :collect)
+    @test decided(7gib ÷ 2, true) == (; step = gib, wanted = :collect)
+    @test decided(3gib - 1, true) == (; step = 0, wanted = :collect)
     @test decided(gib ÷ 2, true) == (; step = 0, wanted = :release)
 end
 
@@ -265,7 +271,7 @@ end
     end
     total = 32gib
     guard = round(Int, defaults.guard_share * total)
-    free_at_step = G.above_guard(guard + 4gib, total, defaults)
+    free_at_step = G.above_guard(guard + 3gib, total, defaults)
     @test G.bounded_step(free_at_step, defaults) == gib
     @test G.bounded_step(free_at_step - 1, defaults) == 0
     free_at_release = G.above_guard(guard + gib, total, defaults)

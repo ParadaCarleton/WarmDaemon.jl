@@ -229,7 +229,7 @@ By default, it subtracts 10% of total RAM from available host memory before appl
 On Linux with glibc allocator counters, the governor adds an estimate of reusable memory to this headroom.
 The estimate subtracts allocations tracked by glibc, Julia's small-object pools, and compiled code from anonymous resident memory.
 The estimate is limited to resident memory beyond the live heap.
-It uses Julia's default target with less than 4 GiB free by this count.
+With 3 to 4 GiB free by this count, the increment is 1 GiB. With less, the governor uses Julia's default target.
 It releases memory when less than 1 GiB is still free after the trim, before that credit.
 A release runs a full collection, which stops every Julia thread. At least 10 seconds pass between releases.
 A release that reduces resident memory by less than 256 MiB doubles the gap, up to 160 seconds.
