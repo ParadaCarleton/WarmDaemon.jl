@@ -944,6 +944,7 @@ end
     # A restart cannot help when one run alone leaves this much.
     @test verdict(9, 6.5; first_kept = 6) === nothing && iszero(collections[])
     @test verdict(13, 12.5; first_kept = 6) isa String
+    @test verdict(14, 13; first_kept = 11) isa String  # half of the budget is the most
     G.FIRST_KEPT[] = nothing
     @test G.kept_memory_problem(25G.GIB; live = () -> 6G.GIB, collect_all = error) === nothing
     @test G.FIRST_KEPT[] == 6G.GIB

@@ -752,14 +752,14 @@ const FIRST_KEPT = Ref{Union{Nothing, Int}}(nothing)
 
 """
 Return a restart reason if a full collection leaves the live heap over the threshold.
-The threshold is `KEPT_SHARE` of `budget`, or twice what the first run left if that is more.
+The threshold is `KEPT_SHARE` of `budget`, or twice what the first run left if that is more, up to half of `budget`.
 Read the last collection's live-byte count first.
 Run a full collection when that count exceeds the threshold.
 """
 function kept_memory_problem(budget::Integer = collection_limit(); live::Live = last_live_heap_bytes,
                              collect_all::Collect = () -> GC.gc(true))::Union{Nothing, String} where {Live, Collect}
     first_kept = @something FIRST_KEPT[] (FIRST_KEPT[] = live())
-    allowed = max(KEPT_SHARE * budget, 2 * first_kept)
+    allowed = clamp(2 * first_kept, KEPT_SHARE * budget, budget / 2)
     live() <= allowed && return nothing
     collect_all()
     kept = live()
