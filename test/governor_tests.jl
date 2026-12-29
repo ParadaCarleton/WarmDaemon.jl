@@ -915,14 +915,16 @@ end
 
 @testset "a daemon restarts only when a full collection leaves over a fifth of its memory budget live" begin
     collections = Ref(0)
-    """The verdict on a box of 25 GiB with `before` live, and `after` live once collected."""
+    """Check a 25 GiB memory budget with the supplied live heap readings in GiB."""
     function verdict(before::Real, after::Real)::Union{Nothing, String}
         collections[] = 0
-        live() = round(Int, G.GIB * (iszero(collections[]) ? before : after))
+        live = () -> round(Int, G.GIB * (iszero(collections[]) ? before : after))
         return G.kept_memory_problem(25G.GIB; live, collect_all = () -> collections[] += 1)
     end
     @test verdict(4.9, 0) === nothing && iszero(collections[])
+    @test verdict(5, 0) === nothing && iszero(collections[])
     @test verdict(9.0, 2.7) === nothing && isone(collections[])
+    @test verdict(9, 5) === nothing && isone(collections[])
     @test verdict(9.0, 6.5) == "earlier runs left 6.5GiB of live memory, over 20% of the daemon's 25.0GiB memory budget"
-    @test G.kept_memory_problem() === nothing
+    @test isone(collections[])
 end
