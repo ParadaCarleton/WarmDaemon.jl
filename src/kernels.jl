@@ -73,14 +73,15 @@ function discard_uses!()::Nothing
     return nothing
 end
 
-"""Put the loaded package in place of its name at the root of each qualified name in `node`."""
+"""The object of a qualified name. Each part before the last one names a module, and the first is a loaded package."""
+qualified(name::Symbol, packages::AbstractDict{Symbol, Module})::Module = packages[name]
+qualified(name::Expr, packages::AbstractDict{Symbol, Module})::Any =
+    getglobal(qualified(first(name.args), packages)::Module, last(name.args).value::Symbol)
+
+"""Put its object in place of each qualified name in `node`."""
 rooted(node::Any, ::AbstractDict{Symbol, Module})::Any = node
-function rooted(node::Expr, packages::AbstractDict{Symbol, Module})::Expr
-    if node.head === :. && first(node.args) isa Symbol && haskey(packages, first(node.args))
-        return Expr(:., packages[first(node.args)], node.args[2:end]...)
-    end
-    return Expr(node.head, (rooted(each, packages) for each in node.args)...)
-end
+rooted(node::Expr, packages::AbstractDict{Symbol, Module})::Union{Expr, QuoteNode} =
+    node.head === :. ? QuoteNode(qualified(node, packages)) : Expr(node.head, (rooted(each, packages) for each in node.args)...)
 
 """Whether `node` only names types and literal options: it runs no function but `typeof` and assigns nothing."""
 names_data(::Any)::Bool = true

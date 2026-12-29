@@ -38,6 +38,8 @@ end
     for text in ("identity(1)", "(threads = identity(32),)", "left_over = 1", "Val{(left_over = 1; 2)}", "(threads = (left_over = 1),)", "println.(1)", "Base.println.(1)")
         @test_throws ArgumentError W.Kernels.read_part(text)
     end
+    # A property of an object can run code, so only a module may stand before a dot.
+    @test_throws TypeError W.Kernels.read_part("Base.stdout.bytesavailable")
 end
 
 @testset "a new daemon compiles the kernels that its items launched before" begin
