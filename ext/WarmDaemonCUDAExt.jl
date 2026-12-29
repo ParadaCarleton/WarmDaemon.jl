@@ -64,7 +64,7 @@ function report_kernels()::Nothing
     isdefined(CUDACore, :KernelLinker) || return nothing
     Core.eval(CUDACore, quote
         function (linker::KernelLinker)()
-            $(WarmDaemon.Kernels.note_use!)(linker.ft, linker.tt, values(linker.kw))
+            $(WarmDaemon.Kernels.note_use!)(linker.ft, linker.tt, linker.kw)
             return cufunction_link(methodinstance(linker.ft, linker.tt); linker.kw...)
         end
     end)
