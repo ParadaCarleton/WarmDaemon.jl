@@ -738,6 +738,26 @@ function governed(job::Job, governor::Governing = govern_host)::Int where {Job, 
     return failed && iszero(code) ? 1 : code
 end
 
+"""
+Share of the box's memory that a daemon may keep live between runs before the next run starts in a new process.
+Julia never frees the records of compiled code, so they grow with each edit and slow every collection.
+"""
+const KEPT_SHARE = 0.2
+
+"""
+Why the live memory between runs calls for a new process, or `nothing`.
+Take the reading of the last collection first. Collect and read again only when that is too high.
+"""
+function kept_memory_problem(total::Integer = Sys.total_memory(); live::Live = () -> Base.gc_live_bytes(),
+                             collect_all::Collect = () -> GC.gc(true))::Union{Nothing, String} where {Live, Collect}
+    allowed = KEPT_SHARE * total
+    live() <= allowed && return nothing
+    collect_all()
+    kept = live()
+    kept <= allowed && return nothing
+    return "earlier runs left $(gib_text(kept)) of live memory, over $(round(Int, 100 * KEPT_SHARE))% of this box's $(gib_text(total))"
+end
+
 """Wait for `task`; return whether it ended without an exception."""
 function succeeded(task::Task)::Bool
     try
