@@ -311,7 +311,7 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - A daemon on Julia's default image restarts when the installed image matches the tree.
 - It does not restart again for an image that its Julia refused.
 - A CUDA context with a sticky error, or with work still pending after 30 s, restarts the daemon cold before the next run (`WarmDaemonCUDAExt`).
-- A daemon that keeps over a fifth of the box's memory live between runs restarts cold before the next run. Julia never frees the records of compiled code.
+- A daemon that keeps over a fifth of its memory budget live between runs restarts cold before the next run.
 - A daemon can exit before it takes a run, as for a restart. The client then sends the run once more to the next daemon.
 - A cached item or setup builds again when the content of a file it included changes. Revise tracks none of those files.
 

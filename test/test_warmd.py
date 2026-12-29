@@ -3985,6 +3985,26 @@ def test_a_run_without_a_stall_bound_waits() -> None:
 
 
 @JULIA_TESTS
+def test_a_live_daemon_restarts_before_the_next_request_when_it_exceeds_its_live_memory_budget(tmp_path: Path) -> None:
+    """Use a small collector budget so a small retained buffer exercises the cold retry."""
+    repo = tmp_path / "repo"
+    script = ('using WarmDaemon\n'
+              'const BUFFER = fill(UInt8(1), 16 * 2^20)\n'
+              'Core.eval(Main, :(const WARMD_RESTART_BUFFER = $BUFFER))\n'
+              'WarmDaemon.Governor.set_collection_limit!(4 * sizeof(BUFFER))\n'
+              'println("RETAINED ", sizeof(BUFFER))\n')
+    files = {**LIVE_FILES, "retain.jl": script}
+    with own_daemon(repo, files, LIVE_CONFIG) as state:
+        first = live_client((state, repo), "run", "retain.jl")
+        assert first.returncode == 0 and "RETAINED" in first.stdout, first.stdout + first.stderr
+        previous = daemon_pid(state)
+        second = live_client((state, repo), "run", "args.jl")
+        assert second.returncode == 0 and second.stdout.count("ARGS ") == 1, second.stdout + second.stderr
+        assert "earlier runs left" in second.stderr and "memory budget" in second.stderr, second.stderr
+        assert daemon_pid(state) != previous
+
+
+@JULIA_TESTS
 def test_a_live_daemon_governs_its_collector_within_the_trees_limits(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     script = ('observed = timedwait(() -> Base.JLOptions().heap_target_increment == 3, 10)\n'
