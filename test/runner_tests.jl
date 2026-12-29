@@ -146,6 +146,35 @@ end
     end
 end
 
+@testset "preparing an item preserves the working directory" begin
+    mktempdir() do job
+        elsewhere = mkdir(joinpath(job, "elsewhere"))
+        write(joinpath(job, "input.txt"), "job input")
+        write(joinpath(elsewhere, "input.txt"), "wrong input")
+        from_skip = """
+        @testitem "changes directory in skip expression" skip = (cd($(repr(elsewhere))); false) begin
+            @test read("input.txt", String) == "job input"
+        end
+        """
+        from_setup = """
+        @testsetup module PreparationDirectory
+        cd($(repr(elsewhere)))
+        end
+        @testitem "changes directory at setup load" setup = [PreparationDirectory] begin
+            @test read("input.txt", String) == "job input"
+        end
+        """
+        for source in (from_skip, from_setup)
+            cd(job) do
+                initial = pwd()
+                outcome, _ = run_items(source)
+                @test outcome.passed
+                @test pwd() == initial
+            end
+        end
+    end
+end
+
 @testset "an item that only reads ENV runs beside the others" begin
     """Check the isolation decision for a single item body."""
     alone(body::Expr)::Bool = W.runs_alone(W.Item("environment", "", Symbol[], Symbol[], false, body), Dict{Symbol, Expr}())

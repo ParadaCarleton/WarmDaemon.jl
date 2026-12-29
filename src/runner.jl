@@ -639,7 +639,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
         isempty(items) && return (; passed = true, cpu_use = nothing, warm = false, outcomes, skipped_by_map)
     end
     TestOrder.longest_first!(items, item -> item.name)
-    prepared = [prepare(item, setups) for item in items]
+    prepared = [cd(() -> prepare(item, setups), ".") for item in items]
     reasons = ["skip = $(each.item.skip)" for each in prepared if each.skipped]
     known = [TestOrder.observed(each.item.name) for each in prepared if !isnothing(each.body)]
     # The client reads this line and fails the run after that many seconds without output (`bin/warmd` `stream`).
