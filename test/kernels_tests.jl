@@ -35,7 +35,7 @@ end
     # A test item's module is reachable by no name.
     hidden = Core.eval(Module(:Hidden), :(struct Local end; Local))
     @test W.Kernels.written(hidden) === nothing
-    for text in ("identity(1)", "(threads = identity(32),)", "left_over = 1", "Val{(left_over = 1; 2)}", "(threads = (left_over = 1),)")
+    for text in ("identity(1)", "(threads = identity(32),)", "left_over = 1", "Val{(left_over = 1; 2)}", "(threads = (left_over = 1),)", "println.(1)", "Base.println.(1)")
         @test_throws ArgumentError W.Kernels.read_part(text)
     end
 end

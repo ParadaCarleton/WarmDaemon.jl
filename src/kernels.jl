@@ -85,7 +85,9 @@ end
 """Whether `node` only names types and literal options: it runs no function but `typeof` and assigns nothing."""
 names_data(::Any)::Bool = true
 function names_data(node::Expr)::Bool
-    plain = node.head in (:., :curly, :tuple, :parameters, :braces, :(::), :where, :(<:)) ||
+    # A dot before a tuple is a broadcast call; a qualified name has a quoted symbol there.
+    plain = (node.head === :. && first(node.args) isa Union{Symbol, Expr} && last(node.args) isa QuoteNode) ||
+            node.head in (:curly, :tuple, :parameters, :braces, :(::), :where, :(<:)) ||
             (node.head === :call && first(node.args) in (:typeof, :NamedTuple)) ||
             (node.head === :macrocall && first(node.args) === Symbol("@NamedTuple"))
     parts = node.head === :tuple ? Any[Meta.isexpr(part, :(=)) ? last(part.args) : part for part in node.args] : node.args
