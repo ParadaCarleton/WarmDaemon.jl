@@ -744,11 +744,14 @@ Julia never frees the records of compiled code, so they grow with each edit and 
 """
 const KEPT_SHARE = 0.2
 
+"""Read the collector's live-byte count before adding allocations since the last collection."""
+last_live_heap_bytes()::Integer = ccall(:jl_gc_live_bytes, Int64, ())
+
 """
 Why the live memory between runs calls for a new process, or `nothing`.
 Take the reading of the last collection first. Collect and read again only when that is too high.
 """
-function kept_memory_problem(budget::Integer = collection_limit(); live::Live = () -> Base.gc_live_bytes(),
+function kept_memory_problem(budget::Integer = collection_limit(); live::Live = last_live_heap_bytes,
                              collect_all::Collect = () -> GC.gc(true))::Union{Nothing, String} where {Live, Collect}
     allowed = KEPT_SHARE * budget
     live() <= allowed && return nothing

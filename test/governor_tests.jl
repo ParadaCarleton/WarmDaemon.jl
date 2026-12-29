@@ -913,6 +913,19 @@ end
     end
 end
 
+@testset "the restart reading uses bytes kept by the collection" begin
+    allocated = 256 * 1024
+    enabled = GC.enable(false)
+    try
+        before = G.last_live_heap_bytes()
+        Base.donotdelete(zeros(UInt8, allocated))
+        @test Base.gc_live_bytes() >= before + allocated
+        @test G.last_live_heap_bytes() == before
+    finally
+        GC.enable(enabled)
+    end
+end
+
 @testset "a daemon restarts only when a full collection leaves over a fifth of its memory budget live" begin
     collections = Ref(0)
     """Check a 25 GiB memory budget with the supplied live heap readings in GiB."""
