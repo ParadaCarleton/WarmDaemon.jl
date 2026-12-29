@@ -82,11 +82,23 @@ function rooted(node::Expr, packages::AbstractDict{Symbol, Module})::Expr
     return Expr(node.head, (rooted(each, packages) for each in node.args)...)
 end
 
+"""Whether `node` only names types and literal options: it runs no function but `typeof` and assigns nothing."""
+names_data(::Any)::Bool = true
+function names_data(node::Expr)::Bool
+    plain = node.head in (:., :curly, :tuple, :parameters, :braces, :(::), :where, :(<:)) ||
+            (node.head === :call && first(node.args) in (:typeof, :NamedTuple)) ||
+            (node.head === :macrocall && first(node.args) === Symbol("@NamedTuple"))
+    parts = node.head === :tuple ? Any[Meta.isexpr(part, :(=)) ? last(part.args) : part for part in node.args] : node.args
+    return plain && all(names_data, parts)
+end
+
 """The object that `text` names. It evaluates in `Base` and defines nothing, so the world age stands still."""
 function read_part(text::AbstractString)::Any
     packages = @lock Base.require_lock Dict{Symbol, Module}(Symbol(id.name) => package for (id, package) in Base.loaded_modules)
     packages[:Main] = Main
-    return Core.eval(Base, rooted(Meta.parse(text), packages))
+    node = Meta.parse(text)
+    names_data(node) || throw(ArgumentError("a kernel's text does more than name types: $text"))
+    return Core.eval(Base, rooted(node, packages))
 end
 
 """`part` as text, or `nothing` if the text does not read back, as for a type that a test item defines."""

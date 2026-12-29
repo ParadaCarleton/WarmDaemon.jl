@@ -23,7 +23,7 @@ function list_two()::Nothing
 end
 
 @testset "a kernel's text reads back as the same types" begin
-    parts = Any[typeof(sum), Tuple{Vector{Float32}, Val{12}}, typeof(W.TestOrder.load!), Tuple{W.TestRequest},
+    parts = Any[typeof(sum), Tuple{Vector{Float32}, Val{12}}, typeof(W.TestOrder.load!), Tuple{W.TestRequest}, Tuple{Union{Int, Nothing}, Vector{<:Real}, Array{Float32}},
                 Tuple{NamedTuple{(:left,), Tuple{Base.OneTo{Int}}}}, (; name = nothing, always_inline = false, maxthreads = 32)]
     for part in parts
         world = Base.get_world_counter()
@@ -35,6 +35,9 @@ end
     # A test item's module is reachable by no name.
     hidden = Core.eval(Module(:Hidden), :(struct Local end; Local))
     @test W.Kernels.written(hidden) === nothing
+    for text in ("identity(1)", "(threads = identity(32),)", "left_over = 1", "Val{(left_over = 1; 2)}", "(threads = (left_over = 1),)")
+        @test_throws ArgumentError W.Kernels.read_part(text)
+    end
 end
 
 @testset "a new daemon compiles the kernels that its items launched before" begin
