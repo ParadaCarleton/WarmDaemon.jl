@@ -47,7 +47,7 @@ end
     with_kernels(compile) do
         W.Kernels.load!(path)  # no file yet
         list_two()
-        @test Set(keys(only(W.TestOrder.read_table(path)["sums"]))) == Set(["callee", "arguments", "options"])
+        @test Set(keys(only(W.read_runner_table(path)["sums"]))) == Set(["callee", "arguments", "options"])
         empty!(W.Kernels.LISTED)
         W.Kernels.load!(path)
         @test W.Kernels.finish!(W.Kernels.compile_ahead(["sines", "sums", "unknown"])) == 2

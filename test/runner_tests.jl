@@ -1007,7 +1007,7 @@ end
         end
         """
         @test_throws InterruptException run_items(source)
-        saved = W.TestOrder.TOML.parsefile(path)
+        saved = W.read_runner_table(path)
         @test haskey(saved, "completed before interrupt")
         @test !haskey(saved, "interrupted alone")
     finally

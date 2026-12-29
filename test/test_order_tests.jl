@@ -43,7 +43,7 @@ end
         @test W.TestOrder.load!(path) == 1
         @test W.TestOrder.DURATIONS == Dict("good" => 3.0)
         W.TestOrder.save()  # a run replaces the file
-        @test W.TestOrder.TOML.parsefile(path) == Dict("good" => 3.0)
+        @test W.read_runner_table(path) == Dict("good" => 3.0)
     finally
         W.TestOrder.PATH[] = old_path
         empty!(W.TestOrder.DURATIONS)

@@ -6,7 +6,7 @@ The list of each item's kernels stands beside the item durations, so a fresh dae
 module Kernels
 
 using Base.ScopedValues: ScopedValue
-using ..TestOrder: read_table, replace_table
+using ..WarmDaemon: read_runner_table, replace_runner_table
 
 public ITEM, COMPILER, compile_ahead, discard_uses!, finish!, load!, note_use!, record!, stop!
 
@@ -46,7 +46,7 @@ const PATH = Ref{Union{Nothing, String}}(nothing)
 """Set `PATH` to `path` and read the lists of the items that have none in memory."""
 function load!(path::AbstractString)::Nothing
     PATH[] = String(path)
-    for (item, entries) in read_table(path)
+    for (item, entries) in read_runner_table(path)
         entries isa AbstractVector && !haskey(LISTED, item) || continue
         kernels = Kernel[]
         for entry in entries
@@ -205,7 +205,7 @@ function record!(passed::AbstractSet{<:AbstractString})::Nothing
             changed = true
         end
         changed && !isnothing(PATH[]) &&
-            replace_table(PATH[], Dict(item => [Dict(String(key) => part for (key, part) in pairs(kernel)) for kernel in kernels]
+            replace_runner_table(PATH[], Dict(item => [Dict(String(key) => part for (key, part) in pairs(kernel)) for kernel in kernels]
                                       for (item, kernels) in LISTED if !isempty(kernels)))
         DIRTY[] = false
     end
