@@ -58,7 +58,10 @@ end
         @test W.Kernels.finish!(nothing) == 0
     end
     with_kernels(Returns(true)) do
+        W.Kernels.COMPILER[] = () -> error("CUDA must stay unprobed without work")
         @test W.Kernels.compile_ahead(["sums"]) === nothing
+        list_two()
+        @test W.Kernels.compile_ahead(String[]) === nothing
     end
 end
 

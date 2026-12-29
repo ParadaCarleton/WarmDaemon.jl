@@ -108,9 +108,11 @@ end
 
 """Start to compile the listed kernels of `items`, in their order. Return `nothing` without a device or a kernel."""
 function compile_ahead(items::AbstractVector{<:AbstractString})::Union{Nothing, Ahead}
-    compile = Base.invokelatest(COMPILER[])::Union{Nothing, Function}
+    isempty(items) && return nothing
     kernels = @lock LOCK unique!(Kernel[kernel for item in items for kernel in get(LISTED, item, Kernel[])])
-    (isnothing(compile) || isempty(kernels)) && return nothing
+    isempty(kernels) && return nothing
+    compile = Base.invokelatest(COMPILER[])::Union{Nothing, Function}
+    isnothing(compile) && return nothing
     stopping = Threads.Atomic{Bool}(false)
     task = Threads.@spawn count(kernel -> !stopping[] && compile_listed!(compile, kernel), kernels)
     return Ahead(task, stopping)
