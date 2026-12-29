@@ -390,6 +390,7 @@ A kernel leaves the list when its item passes without it.
 The runner compiles the bodies of the `:alone` items beside the shared items.
 
 After shared items finish, run `:alone` items one at a time.
+Each item runs in its own task, so an item that calls `@async` pins no later item to its thread.
 Read a literal environment key outside macro arguments to keep the item eligible for parallel execution.
 Use `ENV["KEY"]`, `haskey(ENV, "KEY")`, or `get(ENV, "KEY", default)` for these reads.
 An item runs alone if the runner detects a replacement of a lookup name in its body or setups.

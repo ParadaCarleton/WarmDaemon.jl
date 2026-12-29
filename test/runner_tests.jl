@@ -17,6 +17,9 @@ function run_items(source::AbstractString; path::AbstractString = joinpath(mktem
     return captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.AllItems, chosen = nothing, start_profile = W.no_profile))
 end
 
+"""Marks that the items of the interrupt test set."""
+const ALONE_ITEM_STARTED, ALONE_ITEM_ENDED, LATER_ITEM_RAN = (Threads.Atomic{Bool}(false) for _ in 1:3)
+
 """A setup whose `meet(count)` waits up to 30 s until `count` items arrived; `tag` makes a fresh module with a zero count."""
 meeting(tag::String)::String = """
 @testsetup module Meeting
@@ -1040,13 +1043,38 @@ end
             throw(InterruptException())
         end
         """
-        @test_throws InterruptException run_items(source)
+        @test_throws TaskFailedException run_items(source)
         saved = W.read_runner_table(path)
         @test haskey(saved, "completed before interrupt")
         @test !haskey(saved, "interrupted alone")
     finally
         W.TestOrder.PATH[] = old
     end
+end
+
+@testset "an interrupt of the run reaches the alone item, and the run waits for the item's end" begin
+    source = """
+    @testitem "waits alone" tags = [:alone] begin
+        Main.ALONE_ITEM_STARTED[] = true
+        try
+            wait(Base.Event())
+        finally
+            Main.ALONE_ITEM_ENDED[] = true
+        end
+    end
+    @testitem "comes after the interrupted item" tags = [:alone] begin
+        Main.LATER_ITEM_RAN[] = true
+    end
+    """
+    foreach(flag -> flag[] = false, (ALONE_ITEM_STARTED, ALONE_ITEM_ENDED, LATER_ITEM_RAN))
+    W.TestOrder.record!("waits alone", 2.0)
+    W.TestOrder.record!("comes after the interrupted item", 1.0)
+    run = Threads.@spawn run_items(source)
+    @test timedwait(() -> ALONE_ITEM_STARTED[], 60) === :ok
+    @test timedwait(() -> W.interrupt_job!(run), 10) === :ok
+    @test timedwait(() -> istaskdone(run), 10) === :ok
+    @test run.result isa InterruptException
+    @test ALONE_ITEM_ENDED[] && !LATER_ITEM_RAN[]
 end
 
 @testset "interrupt on $lane stops admissions on both lanes" for lane in (:cpu, :gpu)
@@ -1159,10 +1187,11 @@ end
     @test output.chunks == ["12:34:56 DONE (1/2) 0.5 secs one item\n"]
 end
 
-@testset "a CPU item that calls @async pins no later item to its thread" begin
+@testset "an item that calls @async pins no later item to its thread, with $tags" for tags in ("tags = []", "tags = [:alone]")
     # Regression: workers ran items in their own tasks, so pinned workers piled up on some threads and left others idle.
+    # Regression: `:alone` items shared one task. An item that filled every other thread took that task's own thread, and waited for good.
     items = join("""
-        @testitem "CPU item $index starts unpinned" begin
+        @testitem "item $index starts unpinned" $tags begin
             pinned = current_task().sticky
             wait(@async nothing)
             @test !pinned && current_task().sticky
