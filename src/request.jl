@@ -89,6 +89,30 @@ function job_exit_code(job::Task)::Int
 end
 
 """
+Run `work()` for `script` while one task compiles the GPU kernels that earlier runs of `script` launched.
+The lists name types of the device packages, so load those first; the script would load them itself.
+Save the kernels that `work` launches, also when it fails or is interrupted. Only a run that ends well shortens the list.
+"""
+function with_kernels_ahead(work::F, script::String, gpu_packages::AbstractVector{<:AbstractString})::Any where {F}
+    ahead, passed = nothing, Set{String}()
+    try
+        if Kernels.has_kernels(script) && !job_without_gpu()
+            foreach(Base.require, filter(!isnothing, Base.identify_package.(gpu_packages)))
+            ahead = Base.invokelatest(Kernels.compile_ahead, [script])
+        end
+        result = Base.ScopedValues.with(work, Kernels.ITEM => script)
+        push!(passed, script)
+        return result
+    finally
+        Kernels.stop!(ahead)
+        built = Kernels.finish!(ahead)
+        # The stream of a client that left is closed.
+        built > 0 && !CLIENT_LEFT[] && println("WARMD-KERNELS compiled $built GPU kernels ahead of the script")
+        Base.invokelatest(Kernels.record!, passed)
+    end
+end
+
+"""
 Run `request` in `script_module`: the script (a path from the tree root, or absolute), or the tree's suite. The cwd is
 the client's job directory. A script's run ends with its usage report (`Usage`), which the client prints. The journal takes the
 report of a client that left. Returns the exit code.
@@ -101,7 +125,9 @@ function perform(request::Request, script_module::Module)::Int
     try
         Usage.with_report(path) do report
             own = Usage.sources(SETTINGS[].tree, Base.active_project(), script)
-            Usage.reported(() -> Base.include(script_module, script), report, own; sample = Usage.samples_threads(script))
+            Usage.reported(report, own; sample = Usage.samples_threads(script)) do
+                with_kernels_ahead(() -> Base.include(script_module, script), request.script, SETTINGS[].gpu_packages)
+            end
         end
     finally
         CLIENT_LEFT[] && isfile(path) && journal_or_drop("warmd: usage of the stopped job ", request.script, ":\n", read(path, String))

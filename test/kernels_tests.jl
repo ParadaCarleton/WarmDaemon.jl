@@ -211,3 +211,35 @@ end
         @test isempty(W.Kernels.LISTED)
     end
 end
+
+@testset "a script compiles the kernels of its earlier runs ahead, and keeps them when it fails" begin
+    built = Ref(0)
+    script = "fits/one.jl"
+    """Launch a kernel once the earlier one is compiled."""
+    function work()::Int
+        @test timedwait(() -> built[] == length(get(W.Kernels.LISTED, script, [])), 10) === :ok
+        W.Kernels.note_use!(typeof(sum), Tuple{Vector{Float32}}, (;))
+        return 7
+    end
+    with_kernels((_, _, _) -> (built[] += 1; true)) do
+        result, printed = captured(() -> W.with_kernels_ahead(work, script, ["Random", "NoSuchPackage"]))
+        @test (result, printed) == (7, "")
+        @test length(W.Kernels.LISTED[script]) == 1
+        result, printed = captured(() -> W.with_kernels_ahead(work, script, ["Random", "NoSuchPackage"]))
+        @test (result, printed) == (7, "WARMD-KERNELS compiled 1 GPU kernels ahead of the script\n")
+        withenv("HQ_JOB_ID" => "1", "HQ_RESOURCE_REQUEST_gpus" => nothing) do
+            @test captured(() -> W.with_kernels_ahead(() -> 7, script, String[])) == (7, "")
+        end
+        @test length(W.Kernels.LISTED[script]) == 1
+        @test_throws InterruptException captured() do
+            W.with_kernels_ahead(script, String[]) do
+                W.Kernels.note_use!(typeof(sin), Tuple{Float32}, (;))
+                throw(InterruptException())
+            end
+        end
+        @test length(W.Kernels.LISTED[script]) == 2
+        @test isempty(W.Kernels.USES)
+        captured(() -> W.with_kernels_ahead(() -> sleep(0.5), script, String[]))
+        @test isempty(W.Kernels.LISTED[script])
+    end
+end
