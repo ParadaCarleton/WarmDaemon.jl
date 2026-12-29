@@ -378,6 +378,10 @@ Within each lane, workers prefer items without a recorded duration, then the lon
 The daemon keeps timing history in `durations.toml` beside its status file.
 `install.sh` seeds the file from the installing machine when the destination box has no copy.
 
+At the start of a run, one task compiles the GPU kernels that the run's GPU items launched before.
+The daemon keeps the list of each item's kernels in `kernels.toml` beside its status file.
+A kernel leaves the list when its item passes without it.
+
 After shared items finish, run `:alone` items one at a time.
 Read a literal environment key outside macro arguments to keep the item eligible for parallel execution.
 Use `ENV["KEY"]`, `haskey(ENV, "KEY")`, or `get(ENV, "KEY", default)` for these reads.

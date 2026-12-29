@@ -4,7 +4,7 @@ Use those durations to order items from longest to shortest.
 """
 module TestOrder
 
-using TOML: TOML
+using ..WarmDaemon: read_runner_table, replace_runner_table
 
 public DURATIONS, PATH, load!, save, record!, observed, longest_first!
 
@@ -24,16 +24,8 @@ Warn if the file cannot be read.
 """
 function load!(path::AbstractString)::Int
     PATH[] = String(path)
-    isfile(path) || return 0
-    stored = try
-        TOML.parsefile(path)
-    catch problem
-        problem isa Union{TOML.ParserError, SystemError, Base.IOError} || rethrow()
-        @warn "item durations file is unreadable" path exception = (problem, catch_backtrace())
-        return 0
-    end
     added = 0
-    for (name, seconds) in stored
+    for (name, seconds) in read_runner_table(path)
         seconds isa Real && isfinite(seconds) && seconds >= 0 && !haskey(DURATIONS, name) || continue
         DURATIONS[name] = Float64(seconds)
         added += 1
@@ -41,23 +33,8 @@ function load!(path::AbstractString)::Int
     return added
 end
 
-"""Replace the durations file in one rename. Warn on filesystem errors and keep timings in memory."""
-function save()::Nothing
-    path = PATH[]
-    isnothing(path) && return nothing
-    try
-        mktemp(dirname(path)) do partial, stream
-            contents = sprint(io -> TOML.print(io, DURATIONS; sorted = true))
-            write(stream, contents) == ncodeunits(contents) || throw(Base.IOError("short item durations write", Base.UV_EIO))
-            close(stream)
-            Base.rename(partial, path)
-        end
-    catch problem
-        problem isa Union{SystemError, Base.IOError} || rethrow()
-        @warn "could not save item durations" path exception = (problem, catch_backtrace())
-    end
-    return nothing
-end
+"""Save the durations. An unsaved file keeps the timings in memory."""
+save()::Nothing = isnothing(PATH[]) ? nothing : replace_runner_table(PATH[], DURATIONS)
 
 """Record that item `name` took `seconds`."""
 function record!(name::AbstractString, seconds::Real)::Nothing

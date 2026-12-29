@@ -1,10 +1,11 @@
 """
-The CUDA device probe. A kernel fault leaves a sticky error in its CUDA context, and every later call there fails, so a
-daemon must not serve another run from it.
+The CUDA device probe, and the compiler of a run's kernels.
+A kernel fault leaves a sticky error in its CUDA context, and every later call there fails, so a daemon must not serve
+another run from it.
 """
 module WarmDaemonCUDAExt
 
-using CUDACore: CuDevice, CuPrimaryContext, device!, device_synchronize, deviceid, devices, functional, isactive
+using CUDACore: CUDACore, CuDevice, CuPrimaryContext, device!, device_synchronize, deviceid, devices, functional, isactive
 using WarmDaemon: WarmDaemon
 
 """Seconds a probe waits for a device's pending work before it calls the device stuck."""
@@ -39,8 +40,42 @@ function context_problem()::Union{Nothing, String}
     return nothing
 end
 
+"""
+Compile a kernel to device code and keep it in CUDA.jl's cache. Return whether the process lacked it.
+The lock is the one that a launch takes, so an item that needs the same kernel waits for it.
+"""
+function compile_kernel(callee::Type, arguments::Type, options::NamedTuple)::Bool
+    source = CUDACore.methodinstance(callee, arguments)
+    job = CUDACore.CompilerJob(source, CUDACore.compiler_config(CUDACore.device(); options...))
+    @lock CUDACore.cufunction_lock begin
+        known = CUDACore.GPUCompiler.cached_results(CUDACore.CUDACompilerResults, job)
+        lacked = isnothing(known) || isnothing(known.image)
+        lacked && CUDACore.compile_or_lookup(job)
+        return lacked
+    end
+end
+
+"""
+Report each kernel to `WarmDaemon.Kernels` where CUDA.jl links it for its first launch.
+GPUCompiler's compile hook would report it too, but turns off the launch cache while it is set.
+A CUDA.jl without `KernelLinker` reports nothing, so no kernel is compiled ahead.
+"""
+function report_kernels()::Nothing
+    isdefined(CUDACore, :KernelLinker) || return nothing
+    Core.eval(CUDACore, quote
+        function (linker::KernelLinker)()
+            $(WarmDaemon.Kernels.note_use!)(linker.ft, linker.tt, linker.kw)
+            return cufunction_link(methodinstance(linker.ft, linker.tt); linker.kw...)
+        end
+    end)
+    WarmDaemon.Kernels.COMPILER[] = () -> functional() ? compile_kernel : nothing
+    return nothing
+end
+
 function __init__()::Nothing
     push!(WarmDaemon.DEVICE_PROBES, context_problem)
+    # A process that writes a package image cannot change another package's methods.
+    ccall(:jl_generating_output, Cint, ()) == 0 && report_kernels()
     return nothing
 end
 

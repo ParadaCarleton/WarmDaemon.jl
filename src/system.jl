@@ -4,6 +4,34 @@ const JOURNAL = Ref{IO}()
 """Format Unix seconds as local time in `HH:MM:SS`."""
 clock_text(seconds::Real)::String = Libc.strftime("%H:%M:%S", seconds)
 
+"""Read the runner's TOML table. Warn and use an empty table if the file is unreadable."""
+function read_runner_table(path::AbstractString)::Dict{String, Any}
+    isfile(path) || return Dict{String, Any}()
+    try
+        return TOML.parsefile(path)
+    catch problem
+        problem isa Union{TOML.ParserError, SystemError, Base.IOError} || rethrow()
+        @warn "a file of the test runner is unreadable" path exception = (problem, catch_backtrace())
+        return Dict{String, Any}()
+    end
+end
+
+"""Replace the runner's TOML table at `path` in one rename. Warn on filesystem errors."""
+function replace_runner_table(path::AbstractString, table::AbstractDict{String})::Nothing
+    try
+        mktemp(dirname(path)) do partial, stream
+            contents = sprint(io -> TOML.print(io, table; sorted = true))
+            write(stream, contents) == ncodeunits(contents) || throw(Base.IOError("short write", Base.UV_EIO))
+            close(stream)
+            Base.rename(partial, path)
+        end
+    catch problem
+        problem isa Union{SystemError, Base.IOError} || rethrow()
+        @warn "could not save a file of the test runner" path exception = (problem, catch_backtrace())
+    end
+    return nothing
+end
+
 """Write `parts` as one line of the daemon log, stamped with the local time, and flush it: a test or a reader may look next."""
 journal(parts...)::Nothing = (println(JOURNAL[], Libc.strftime("%F %T ", time()), parts...); flush(JOURNAL[]))
 
