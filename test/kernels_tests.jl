@@ -7,6 +7,7 @@ function with_kernels(f::Function, compile::Union{Nothing, Function} = nothing):
     finally
         W.Kernels.COMPILER[], W.Kernels.PATH[] = compiler, path
         foreach(empty!, (W.Kernels.LISTED, W.Kernels.USES, W.Kernels.UNUSED))
+        W.Kernels.DIRTY[] = false
     end
 end
 
@@ -69,11 +70,19 @@ end
 end
 
 @testset "a kernel that does not compile leaves the lists" begin
-    with_kernels((_, _, _) -> error("no such method")) do
+    path = joinpath(mktempdir(), "kernels.toml")
+    broken = (_, _, _) -> error("no such method")
+    with_kernels() do
+        W.Kernels.load!(path)
         list_two()
-        @test W.Kernels.finish!(W.Kernels.compile_ahead(["sums"])) == 0
+        kernel = only(W.Kernels.LISTED["sums"])
+        @test (@test_logs (:warn, r"could not compile a listed kernel") W.Kernels.compile_listed!(broken, kernel)) === false
         @test isempty(W.Kernels.LISTED["sums"])
         @test length(W.Kernels.LISTED["sines"]) == 1
+        W.Kernels.record!(Set{String}())
+        empty!(W.Kernels.LISTED)
+        W.Kernels.load!(path)
+        @test Set(keys(W.Kernels.LISTED)) == Set(["sines"])
     end
 end
 

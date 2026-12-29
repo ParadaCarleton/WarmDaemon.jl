@@ -34,7 +34,10 @@ const USES = Use[]
 """Kernels compiled ahead that no item has launched since."""
 const UNUSED = Set{Kernel}()
 
-"""Protects `LISTED`, `USES` and `UNUSED`."""
+"""Whether a failed precompile removed entries from the saved lists."""
+const DIRTY = Ref(false)
+
+"""Protects `LISTED`, `USES`, `UNUSED` and `DIRTY`."""
 const LOCK = ReentrantLock()
 
 """The file that keeps `LISTED` between daemons. `nothing` keeps it in memory only."""
@@ -119,7 +122,7 @@ function written(part::Any)::Union{Nothing, String}
     try
         return isequal(read_part(text), part) ? text : nothing
     catch problem
-        problem isa InterruptException && rethrow()
+        problem isa Union{ArgumentError, UndefVarError, TypeError, Meta.ParseError} || rethrow()
         return nothing
     end
 end
@@ -141,7 +144,11 @@ function compile_listed!(compile::Function, kernel::Kernel)::Bool
         return lacked
     catch problem
         problem isa InterruptException && rethrow()
-        @lock LOCK foreach(kernels -> filter!(!=(kernel), kernels), values(LISTED))
+        @warn "could not compile a listed kernel" kernel exception = (problem, catch_backtrace())
+        @lock LOCK begin
+            foreach(kernels -> filter!(!=(kernel), kernels), values(LISTED))
+            DIRTY[] = true
+        end
         return false
     end
 end
@@ -175,7 +182,7 @@ Drop each kernel that was compiled ahead for an item in `passed` and that no ite
 """
 function record!(passed::AbstractSet{<:AbstractString})::Nothing
     @lock LOCK begin
-        changed = !isempty(USES)
+        changed = DIRTY[] || !isempty(USES)
         for use in USES
             callee, arguments, options = written(use.callee), written(use.arguments), written(use.options)
             (isnothing(callee) || isnothing(arguments) || isnothing(options)) && continue
@@ -194,6 +201,7 @@ function record!(passed::AbstractSet{<:AbstractString})::Nothing
         changed && !isnothing(PATH[]) &&
             replace_table(PATH[], Dict(item => [Dict(String(key) => part for (key, part) in pairs(kernel)) for kernel in kernels]
                                       for (item, kernels) in LISTED if !isempty(kernels)))
+        DIRTY[] = false
     end
     return nothing
 end
