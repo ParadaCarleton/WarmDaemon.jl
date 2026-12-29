@@ -1210,9 +1210,10 @@ end
         listing = joinpath(state, "tree.files")
         write(joinpath(tree, "source.jl"), "# $name\n")
         write(listing, "source.jl\n")
-        W.Skips.Store(folder, tree, listing, joinpath(state, "tree.index"), "runner")
+        W.Skips.Store(folder, tree, listing, joinpath(state, "digests.index"), "runner")
     end
     main, side = lanes
+    @test W.Skips.git_folder(main) != W.Skips.git_folder(side)
     W.Skips.index_tree!(main)
     W.Skips.index_tree!(side)
     main_commit = W.Skips.commit_tree!(main)
@@ -1224,20 +1225,35 @@ end
 
 @testset "a box with no map needs no Git index for selection" begin
     state = mktempdir()
-    store = W.Skips.Store(joinpath(state, "maps"), state, joinpath(state, "missing.files"), joinpath(state, "tree.index"), "runner")
+    store = W.Skips.Store(joinpath(state, "maps"), state, joinpath(state, "missing.files"), joinpath(state, "digests.index"), "runner")
     @test isnothing(W.Skips.select(store))
     @test !isdir(W.Skips.git_folder(store))
+end
+
+@testset "the map initializes its repository with a caller's Git worktree set" begin
+    state = mktempdir()
+    tree = mkpath(joinpath(state, "tree"))
+    listing = joinpath(state, "tree.files")
+    store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "digests.index"), "runner")
+    worktree = mkpath(joinpath(state, "caller"))
+    write(listing, "source.jl\n")
+    write(joinpath(tree, "source.jl"), "answer() = 1\n")
+    commit = withenv("GIT_WORK_TREE" => worktree) do
+        W.Skips.snapshot!(store)
+    end
+    @test W.Skips.git(store, "show", "$commit:source.jl") == "answer() = 1\n"
 end
 
 @testset "a link to an external file makes a tree unfit for coverage" begin
     state = mktempdir()
     tree = mkpath(joinpath(state, "tree"))
     listing = joinpath(state, "tree.files")
-    store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "tree.index"), "runner")
+    store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "digests.index"), "runner")
     write(listing, "fixture.txt\n")
     symlink("../fixture.txt", joinpath(tree, "fixture.txt"))
     # The link can be dangling when the producer writes the map.
-    @test !isempty(W.Skips.snapshot!(store))
+    commit = W.Skips.snapshot!(store)
+    @test W.Skips.git(store, "show", "$commit:fixture.txt") == "../fixture.txt"
     write(joinpath(mkpath(W.Skips.map_folder(store.folder)), "map.toml"), "[incomplete")
     write(joinpath(state, "fixture.txt"), "now visible outside the tree")
     @test isnothing(W.Skips.select(store))
@@ -1248,7 +1264,7 @@ end
     state = mktempdir()
     tree = mkpath(joinpath(state, "tree"))
     listing = joinpath(state, "tree.files")
-    store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "tree.index"), "runner")
+    store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "digests.index"), "runner")
     write(listing, ".gitattributes\nsource.jl\n")
     write(joinpath(tree, ".gitattributes"), "*.jl ident\n")
     source = joinpath(tree, "source.jl")
@@ -1258,6 +1274,22 @@ end
     @test W.Skips.git(store, "show", "$before:source.jl") == original
     write(source, replace(original, "original" => "changed"))
     @test W.Skips.snapshot!(store) != before
+end
+
+@testset "the map's digest filter has its own Git driver name" begin
+    state = mktempdir()
+    tree = mkpath(joinpath(state, "tree"))
+    listing = joinpath(state, "tree.files")
+    store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "digests.index"), "runner")
+    config = joinpath(state, "gitconfig")
+    contents = "name,score\nalice,1\n"
+    write(config, "[filter \"digest\"]\nprocess = false\n")
+    write(listing, "table.csv\n")
+    write(joinpath(tree, "table.csv"), contents)
+    commit = withenv("GIT_CONFIG_GLOBAL" => config) do
+        W.Skips.snapshot!(store)
+    end
+    @test W.Skips.git(store, "show", "$commit:table.csv") == W.Skips.git(store, "hash-object", "--stdin"; input = contents)
 end
 
 @testset "publishing coverage keeps the previous map until the new map is complete" begin
@@ -1282,10 +1314,47 @@ end
     @test read(bundle, String) == "new bundle"
 end
 
+@testset "the bundle holds a digest of a data file, and its changes still show" begin
+    state = mktempdir()
+    tree = mkpath(joinpath(state, "tree"))
+    listing = joinpath(state, "tree.files")
+    store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "digests.index"), "runner")
+    code = (; path = "source.jl", contents = "answer() = 1\n")
+    data = (; path = "table.csv", contents = rand(UInt8, 2^20))
+    gone = (; path = "gone.csv", contents = rand(UInt8, 2^20))
+    foreach(fixture -> write(joinpath(tree, fixture.path), fixture.contents), (code, data, gone))
+    write(listing, "source.jl\ntable.csv\ngone.csv\n")
+    before = W.Skips.snapshot!(store)
+    @test W.Skips.git(store, "show", "$before:$(code.path)") == code.contents
+    W.Skips.git(store, "update-ref", "refs/heads/map", before)
+    bundle = joinpath(state, "map.bundle")
+    W.Skips.git(store, "bundle", "create", "--quiet", bundle, "refs/heads/map")
+    # The commit message lists the packages, so a small tree still needs some kilobytes.
+    @test filesize(bundle) < 2^17
+
+    # Another box imports the bundle, and its tree differs in both data files.
+    other = W.Skips.Store(store.folder, mkpath(joinpath(state, "other", "tree")), joinpath(state, "other", "tree.files"), joinpath(state, "other", "digests.index"), "runner")
+    write(joinpath(other.tree, code.path), code.contents)
+    write(joinpath(other.tree, data.path), [data.contents; 0x00])
+    write(other.listing, "source.jl\ntable.csv\n")
+    W.Skips.index_tree!(other)
+    W.Skips.git(other, "fetch", "--quiet", bundle, "+refs/heads/map:refs/warmd/imported-map")
+    changes = W.Skips.git(other, "diff", "--no-ext-diff", "--cached", before)
+    @test occursin("table.csv", changes) && occursin("gone.csv", changes) && !occursin("source.jl", changes)
+end
+
+@testset "publishing a digest repository reports a failed rename" begin
+    folder = mkpath(joinpath(mktempdir(), "digests.git"))
+    write(joinpath(folder, "old"), "keep me")
+    @test_throws Base.IOError W.Skips.make_repository(folder)
+    @test read(joinpath(folder, "old"), String) == "keep me"
+    @test readdir(dirname(folder)) == ["digests.git"]
+end
+
 @testset "coverage maps identify their platform and runner" begin
     state = mktempdir()
     tree = mkpath(joinpath(state, "tree"))
-    folder, listing, index = joinpath(state, "maps"), joinpath(state, "tree.files"), joinpath(state, "tree.index")
+    folder, listing, index = joinpath(state, "maps"), joinpath(state, "tree.files"), joinpath(state, "digests.index")
     store = W.Skips.Store(folder, tree, listing, index, "producer")
     other_runner = W.Skips.Store(folder, tree, listing, index, "consumer")
     write(joinpath(tree, "tests.jl"), "@testset \"known\" begin\n    @test true\nend\n")
@@ -1392,7 +1461,7 @@ end
           ("[[deps.$name]]\npath = \"$name\"\nuuid = \"$uuid\"\n" for (name, uuid) in uuids)...)
     listing = joinpath(state, "tree.files")
     write(listing, "Project.toml\nManifest.toml\nTested/src/Tested.jl\nBeside/src/Beside.jl\n")
-    store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "tree.index"), "runner")
+    store = W.Skips.Store(joinpath(state, "maps"), tree, listing, joinpath(state, "digests.index"), "runner")
     commit = W.Skips.snapshot!(store)
     mapped = Dict("$name $uuid" => ["", ""] for (name, uuid) in uuids)
     """The packages counted as edited after a change of the package `name`."""

@@ -3375,8 +3375,8 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
         installed = state / "toy/skips"
         shutil.copytree(repo / "out/map", installed)
         # A different box has no reference or object from the producer's private Git repository.
-        shutil.rmtree(state / "toy/tree.git")
-        (state / "toy/tree.index").unlink()
+        shutil.rmtree(state / "toy/digests.git")
+        (state / "toy/digests.index").unlink()
 
         names, unchanged = ran(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="init.defaultBranch", GIT_CONFIG_VALUE_0="map")
         assert names == {"broken"} and unchanged.returncode == 1 and "2 of 3 items skipped" in unchanged.stdout, unchanged.stdout + unchanged.stderr

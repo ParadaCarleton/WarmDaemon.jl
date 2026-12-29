@@ -3,6 +3,9 @@ Skip the test items that a change cannot reach.
 A map records the functions that each item's compiled code reaches.
 A later run compares its tree with the map's tree and selects the items that the difference can reach.
 A private Git repository beside the map holds the map's tree, since a job directory has no history.
+It holds the contents of regular `.jl` and `.toml` files.
+It holds a digest for other regular files.
+It holds the target path of each symbolic link.
 """
 module Skips
 
@@ -99,7 +102,35 @@ end
 map_producer(store::Store)::String = "$(Sys.MACHINE) $(store.code_hash)"
 
 """Keep the Git repository beside the lane's index."""
-git_folder(store::Store)::String = joinpath(dirname(store.index), "tree.git")
+git_folder(store::Store)::String = joinpath(dirname(store.index), "digests.git")
+
+"""
+Set the attributes of the private repository.
+Keep the bytes of regular `.jl` and `.toml` files.
+Use digests to compare the contents of other regular files.
+"""
+const ATTRIBUTES = """
+* -text -ident filter=warmd-digest -working-tree-encoding !diff
+*.jl -filter
+*.toml -filter
+"""
+
+"""Publish the lane's private Git repository in `folder` after its files are complete."""
+function make_repository(folder::AbstractString)::Nothing
+    mktempdir(dirname(folder)) do staging
+        repository = joinpath(staging, "digests.git")
+        run(addenv(`git init --quiet --bare $repository`, "GIT_WORK_TREE" => nothing))
+        run(`git --git-dir=$repository config core.bare false`)
+        run(`git --git-dir=$repository config filter.warmd-digest.clean "git hash-object --stdin"`)
+        run(`git --git-dir=$repository config filter.warmd-digest.required true`)
+        mkpath(joinpath(repository, "info"))
+        # The daemon's tree also holds generated files. Only the listed ones count.
+        write(joinpath(repository, "info", "exclude"), "*\n")
+        write(joinpath(repository, "info", "attributes"), ATTRIBUTES)
+        Base.Filesystem.rename(repository, folder)
+    end
+    return nothing
+end
 
 """The variables that point Git at the private repository, for this process and its children."""
 git_variables(store::Store)::Vector{Pair{String, String}} =
@@ -130,15 +161,7 @@ function index_tree!(store::Store)::Union{Nothing, String}
             push!(listed, path)
         end
     end
-    repository = git_folder(store)
-    if !isdir(repository)
-        git(store, "init", "--quiet")
-        # The daemon's tree also holds generated files. Only the listed ones count.
-        write(joinpath(repository, "info", "exclude"), "*\n")
-    end
-    attributes = joinpath(repository, "info", "attributes")
-    # Git must compare the bytes Julia reads, even when the source repository uses clean filters.
-    isfile(attributes) || write(attributes, "* -text -ident -filter -working-tree-encoding !diff\n")
+    isdir(git_folder(store)) || make_repository(git_folder(store))
     dropped = setdiff(split(git(store, "ls-files", "-z"), '\0'; keepempty = false), listed)
     git(store, "update-index", "--force-remove", "-z", "--stdin"; input = join(dropped, '\0'))
     git(store, "update-index", "--add", "-z", "--stdin"; input = join(listed, '\0'))
