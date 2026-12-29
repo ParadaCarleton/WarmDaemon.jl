@@ -667,7 +667,9 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
         finally
             append!(profile_lines, finish_profile())
         end
-        foreach(each -> run_recorded!(progress, each), alone)
+        for each in alone
+            cd(() -> run_recorded!(progress, each), ".")
+        end
     finally
         TestOrder.save()
     end

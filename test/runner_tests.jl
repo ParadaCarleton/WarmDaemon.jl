@@ -120,6 +120,32 @@ end
     @test W.runs_alone.(items, Ref(setups)) == [true, true, true, false, true, true, true, true, true, true]
 end
 
+@testset "an item that changes directories leaves the next serial item in the job directory" begin
+    mktempdir() do job
+        elsewhere = mkdir(joinpath(job, "elsewhere"))
+        write(joinpath(job, "input.txt"), "job input")
+        write(joinpath(elsewhere, "input.txt"), "wrong input")
+        W.TestOrder.record!("changes directory", 60.0)
+        W.TestOrder.record!("reads from the job directory", 1.0)
+        source = """
+        @testitem "changes directory" begin
+            cd($(repr(elsewhere)))
+            @test read("input.txt", String) == "wrong input"
+        end
+        @testitem "reads from the job directory" tags = [:alone] begin
+            @test read("input.txt", String) == "job input"
+        end
+        """
+        cd(job) do
+            initial = pwd()
+            outcome, printed = run_items(source)
+            @test outcome.passed
+            @test occursin("2 of 2 items alone", printed)
+            @test pwd() == initial
+        end
+    end
+end
+
 @testset "an item that only reads ENV runs beside the others" begin
     """Check the isolation decision for a single item body."""
     alone(body::Expr)::Bool = W.runs_alone(W.Item("environment", "", Symbol[], Symbol[], false, body), Dict{Symbol, Expr}())
