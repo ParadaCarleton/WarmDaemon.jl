@@ -129,12 +129,18 @@ end
 """
 Try to send `InterruptException` to a job with a nonempty queue field.
 Return true if the job is done or the scheduler accepted the exception.
+The scheduler throws an error for a job that woke or ended since the check of its queue.
 """
 function interrupt_job!(job::Union{Task, Nothing})::Bool
     job isa Task || return false
     istaskdone(job) && return true
     job.queue === nothing && return false
-    schedule(job, InterruptException(); error = true)
+    try
+        schedule(job, InterruptException(); error = true)
+    catch problem
+        problem isa ErrorException || rethrow()
+        return istaskdone(job)
+    end
     return true
 end
 

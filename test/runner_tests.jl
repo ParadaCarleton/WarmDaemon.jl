@@ -18,7 +18,8 @@ function run_items(source::AbstractString; path::AbstractString = joinpath(mktem
 end
 
 """What the items of the interrupt test set did."""
-const INTERRUPTED_RUN = (; item_started = Threads.Atomic{Bool}(false), item_ended = Threads.Atomic{Bool}(false), later_item_ran = Threads.Atomic{Bool}(false))
+const INTERRUPTED_RUN = (; item_started = Threads.Atomic{Bool}(false), item_interrupted = Threads.Atomic{Bool}(false), item_ended = Threads.Atomic{Bool}(false),
+                         later_item_ran = Threads.Atomic{Bool}(false), item_may_end = Base.Event())
 
 """A setup whose `meet(count)` waits up to 30 s until `count` items arrived; `tag` makes a fresh module with a zero count."""
 meeting(tag::String)::String = """
@@ -1059,6 +1060,8 @@ end
         try
             wait(Base.Event())
         finally
+            Main.INTERRUPTED_RUN.item_interrupted[] = true
+            wait(Main.INTERRUPTED_RUN.item_may_end)
             Main.INTERRUPTED_RUN.item_ended[] = true
         end
     end
@@ -1066,12 +1069,14 @@ end
         Main.INTERRUPTED_RUN.later_item_ran[] = true
     end
     """
-    foreach(flag -> flag[] = false, INTERRUPTED_RUN)
     W.TestOrder.record!("waits alone", 2.0)
     W.TestOrder.record!("comes after the interrupted item", 1.0)
     run = Threads.@spawn run_items(source)
     @test timedwait(() -> INTERRUPTED_RUN.item_started[], 60) === :ok
     @test timedwait(() -> W.interrupt_job!(run), 10) === :ok
+    @test timedwait(() -> INTERRUPTED_RUN.item_interrupted[], 10) === :ok
+    @test timedwait(() -> istaskdone(run), 0.5) === :timed_out
+    notify(INTERRUPTED_RUN.item_may_end)
     @test timedwait(() -> istaskdone(run), 10) === :ok
     @test run.result isa InterruptException
     @test INTERRUPTED_RUN.item_ended[] && !INTERRUPTED_RUN.later_item_ran[]

@@ -594,11 +594,14 @@ function run_alone_item!(progress::Progress, each::Prepared)::ItemTiming
         return fetch(item)
     catch problem
         problem isa InterruptException || rethrow()
-        # The scheduler takes an exception for a waiting task only.
-        while !interrupt_job!(item)
-            sleep(0.01)
+        try
+            # The scheduler takes an exception for a waiting task only.
+            while !interrupt_job!(item)
+                sleep(0.01)
+            end
+        finally
+            wait(item; throw = false)
         end
-        wait(item; throw = false)
         rethrow()
     end
 end
