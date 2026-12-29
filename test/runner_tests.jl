@@ -447,7 +447,7 @@ end
     \"\"\"Whether `helper`, which the alone item calls, has compiled code.\"\"\"
     function compiled()::Bool
         instance = Base.method_instance(helper, (Int,))
-        return !isnothing(instance) && isdefined(instance, :cache) && (@atomic instance.cache.invoke) != C_NULL
+        return !isnothing(instance) && isdefined(instance, :cache, :acquire) && (@atomic :acquire (@atomic :acquire instance.cache).invoke) != C_NULL
     end
     end
     @testitem "waits for the compiled body" setup = [Ahead] begin

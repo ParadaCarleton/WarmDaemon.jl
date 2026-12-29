@@ -678,12 +678,13 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     alone = [kind(false, true); gpu_alone]
     ahead = Kernels.compile_ahead(String[each.item.name for each in [gpu_shared; gpu_alone] if !isnothing(each.body)])
     stop_bodies = Threads.Atomic{Bool}(false)
-    bodies = compile_bodies(alone, stop_bodies)
+    bodies = Task[]
     local window, world_held
     profile_lines = String[]
     try
         finish_profile = start_profile()
         try
+            append!(bodies, compile_bodies(alone, stop_bodies))
             window = run_together!(progress, gpu_shared, shared)
             world_held = Base.get_world_counter() == world  # `:alone` items may define methods
         finally
