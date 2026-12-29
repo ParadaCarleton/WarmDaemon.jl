@@ -70,6 +70,16 @@ end
     end
 end
 
+@testset "ahead compilation sees methods built after the suite task started" begin
+    previous_world = Base.get_world_counter()
+    with_kernels((_, _, _) -> Base.tls_world_age() > previous_world) do
+        list_two()
+        Core.eval(Module(:KernelWorld), :(kernel() = nothing))
+        ahead = Base.invoke_in_world(previous_world, W.Kernels.compile_ahead, ["sums"])
+        @test W.Kernels.finish!(ahead) == 1
+    end
+end
+
 @testset "a kernel that does not compile leaves the lists" begin
     path = joinpath(mktempdir(), "kernels.toml")
     broken = (_, _, _) -> error("no such method")

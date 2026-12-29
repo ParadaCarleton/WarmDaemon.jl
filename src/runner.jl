@@ -678,7 +678,8 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
         for each in alone
             cd(() -> run_recorded!(progress, each), ".")
         end
-        Kernels.record!(Set{String}(each.item.name for each in prepared if !isnothing(each.body) && all_passed(each.testset)))
+        passed = Set{String}(each.item.name for each in prepared if !isnothing(each.body) && all_passed(each.testset))
+        Base.invokelatest(Kernels.record!, passed)
     finally
         try
             Kernels.stop!(ahead)

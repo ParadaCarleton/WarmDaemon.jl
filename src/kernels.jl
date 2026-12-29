@@ -167,7 +167,8 @@ function compile_ahead(items::AbstractVector{<:AbstractString})::Union{Nothing, 
     compile = Base.invokelatest(COMPILER[])::Union{Nothing, Function}
     isnothing(compile) && return nothing
     stopping = Threads.Atomic{Bool}(false)
-    task = Threads.@spawn count(kernel -> !stopping[] && compile_listed!(compile, kernel), kernels)
+    world = Base.get_world_counter()
+    task = Threads.@spawn count(kernel -> !stopping[] && Base.invoke_in_world(world, compile_listed!, compile, kernel), kernels)
     return Ahead(task, stopping)
 end
 
