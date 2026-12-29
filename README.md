@@ -387,7 +387,7 @@ The daemon keeps timing history in `durations.toml` beside its status file.
 At the start of a run, one task compiles the GPU kernels that the run's GPU items launched before.
 The daemon keeps the list of each item's kernels in `kernels.toml` beside its status file.
 A kernel leaves the list when its item passes without it.
-Threads that the shared items leave free compile the bodies of the `:alone` items.
+The runner compiles the bodies of the `:alone` items beside the shared items.
 
 After shared items finish, run `:alone` items one at a time.
 Read a literal environment key outside macro arguments to keep the item eligible for parallel execution.

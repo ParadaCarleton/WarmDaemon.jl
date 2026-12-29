@@ -465,7 +465,9 @@ end
     item(name::String, body) = (; item = W.Item(name, "", Symbol[], Symbol[], false, :(begin end)), testset = Test.DefaultTestSet(name), body, skipped = isnothing(body))
     compiled(body::Function)::Bool = (found = Base.method_instance(body, ()); !isnothing(found) && isdefined(found, :cache) && (@atomic found.cache.invoke) != C_NULL)
     first_body, second_body = @eval(() -> sum(abs2, (1, 2))), @eval(() -> sum(abs2, (3, 4)))
-    foreach(wait, Base.invokelatest(W.compile_bodies, W.Prepared[item("skipped", nothing), item("compiled", first_body)], Threads.Atomic{Bool}(false)))
+    tasks = Base.invokelatest(W.compile_bodies, W.Prepared[item("skipped", nothing), item("compiled", first_body)], Threads.Atomic{Bool}(false))
+    @test length(tasks) == 1
+    foreach(wait, tasks)
     @test compiled(first_body)
     foreach(wait, Base.invokelatest(W.compile_bodies, W.Prepared[item("stopped", second_body)], Threads.Atomic{Bool}(true)))
     @test !compiled(second_body)
