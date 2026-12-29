@@ -2855,6 +2855,7 @@ def test_a_client_that_leaves_a_waiting_job_interrupts_it_and_the_daemon_stays(l
     pid, log = leave_a_running_job(live, script)
     assert "the client left a running job; interrupting it" in log and "the job ended; the daemon stays" in log, log
     assert running(pid) and daemon_pid(live[0]) == pid, log
+    assert re.search(rf"usage of the stopped job \S*{script}:\nWARMD-USE wall ", log), log
     after = live_client(live, "run", "args.jl")
     assert after.returncode == 0 and after.stdout.startswith("ARGS "), after.stdout + after.stderr + log
     assert daemon_pid(live[0]) == pid

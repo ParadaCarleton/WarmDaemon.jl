@@ -145,7 +145,10 @@ Warmd does not see one replacement: text that a run evaluates under the name of 
 
 ## Usage report
 
-Each `warmd run` ends with `WARMD-USE` lines on stderr, so no script has to measure its own use of the box:
+Each `warmd run` ends with `WARMD-USE` lines on stderr, so no script has to measure its own use of the box.
+The daemon's log takes the lines of a job whose client left, as after `boxrun stop`.
+
+The lines give:
 
 - wall, collector and compile seconds, the wait for threads to stop, and allocated bytes
 - mean box-wide NVIDIA device utilization for jobs with a GPU reservation

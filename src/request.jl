@@ -90,15 +90,21 @@ end
 
 """
 Run `request` in `script_module`: the script (a path from the tree root, or absolute), or the tree's suite. The cwd is
-the client's job directory. A script's run ends with its usage report (`Usage`), which the client prints. Returns the exit code.
+the client's job directory. A script's run ends with its usage report (`Usage`), which the client prints. The journal takes the
+report of a client that left. Returns the exit code.
 """
 function perform(request::Request, script_module::Module)::Int
     request.kind === :test && return run_tests(SETTINGS[].suite, request.args, script_module)
     script = joinpath(SETTINGS[].tree, request.script)
     Core.eval(Base, :(PROGRAM_FILE = $script))
-    Usage.with_report(Usage.REPORT_PATH[]::String) do report
-        own = Usage.sources(SETTINGS[].tree, Base.active_project(), script)
-        Usage.reported(() -> Base.include(script_module, script), report, own; sample = Usage.samples_threads(script))
+    path = Usage.REPORT_PATH[]::String
+    try
+        Usage.with_report(path) do report
+            own = Usage.sources(SETTINGS[].tree, Base.active_project(), script)
+            Usage.reported(() -> Base.include(script_module, script), report, own; sample = Usage.samples_threads(script))
+        end
+    finally
+        CLIENT_LEFT[] && isfile(path) && journal_or_drop("warmd: usage of the stopped job ", request.script, ":\n", read(path, String))
     end
     return 0
 end
