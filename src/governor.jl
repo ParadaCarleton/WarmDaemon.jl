@@ -50,7 +50,9 @@ disabled(limits::Limits)::Bool = iszero(limits.largest) && iszero(limits.pressur
 
 """
 Take half the free memory above the reserve as the collector step, within the smallest and the largest step.
-Return zero during the compilation override, or when the free memory above the reserve cannot hold the smallest step.
+Return zero during the compilation override.
+Return zero if the free memory above the reserve is below the smallest step.
+Return zero if the largest step is below the smallest step.
 """
 function bounded_step(free::Integer, limits::Limits; compiling::Bool = false)::Integer
     (compiling || free <= limits.reserve) && return 0

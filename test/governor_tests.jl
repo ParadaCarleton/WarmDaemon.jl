@@ -26,6 +26,7 @@ end
     @test G.bounded_step(20gib, G.Limits(; largest = 8gib)) == 8gib
     @test G.bounded_step(20gib, G.Limits(; largest = 0)) == 0
     @test G.bounded_step(20gib, G.Limits(; largest = gib - 1)) == 0  # no step lies between the limits
+    @test G.bounded_step(3gib, G.Limits(; largest = gib)) == gib
     @test G.bounded_step(4gib, G.Limits(; reserve = 0, smallest = 0)) == 2gib
     @test !G.release_due(0, nothing, 0, G.Limits(; pressure = 0))
     @test G.release_due(-gib, nothing, 0, G.Limits(; pressure = 0))
