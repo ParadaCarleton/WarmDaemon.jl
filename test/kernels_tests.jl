@@ -34,6 +34,8 @@ end
     # A test item's module is reachable by no name.
     hidden = Core.eval(Module(:Hidden), :(struct Local end; Local))
     @test W.Kernels.written(hidden) === nothing
+    @test_throws ArgumentError W.Kernels.read_part("identity(1)")
+    @test_throws ArgumentError W.Kernels.read_part("(threads = identity(32),)")
 end
 
 @testset "a new daemon compiles the kernels that its items launched before" begin
