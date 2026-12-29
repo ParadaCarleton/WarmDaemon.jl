@@ -439,6 +439,40 @@ end
     @test shared_item_seconds ≈ round(W.TestOrder.DURATIONS["runs beside others"]; digits = 1)
 end
 
+@testset "the body of an `:alone` item is compiled while the shared items run" begin
+    # Two threads: one runs the shared item, which sleeps, and one compiles.
+    source = """
+    @testsetup module Ahead
+    @noinline helper(number::Int)::Int = number + 1
+    \"\"\"Whether `helper`, which the alone item calls, has compiled code.\"\"\"
+    function compiled()::Bool
+        instance = Base.method_instance(helper, (Int,))
+        return !isnothing(instance) && isdefined(instance, :cache, :acquire) && (@atomic :acquire (@atomic :acquire instance.cache).invoke) != C_NULL
+    end
+    end
+    @testitem "waits for the compiled body" setup = [Ahead] begin
+        @test timedwait(Ahead.compiled, 30) === :ok
+    end
+    @testitem "runs by itself" setup = [Ahead] tags = [:alone] begin
+        @test Ahead.helper(1) == 2
+    end
+    """
+    outcome, printed = run_items(source)
+    @test outcome.passed
+end
+
+@testset "compiling bodies ahead skips items without a body and stops on request" begin
+    item(name::String, body) = (; item = W.Item(name, "", Symbol[], Symbol[], false, :(begin end)), testset = Test.DefaultTestSet(name), body, skipped = isnothing(body))
+    compiled(body::Function)::Bool = (found = Base.method_instance(body, ()); !isnothing(found) && isdefined(found, :cache) && (@atomic found.cache.invoke) != C_NULL)
+    first_body, second_body = @eval(() -> sum(abs2, (1, 2))), @eval(() -> sum(abs2, (3, 4)))
+    tasks = Base.invokelatest(W.compile_bodies, W.Prepared[item("skipped", nothing), item("compiled", first_body)], Threads.Atomic{Bool}(false))
+    @test length(tasks) == 1
+    foreach(wait, tasks)
+    @test compiled(first_body)
+    foreach(wait, Base.invokelatest(W.compile_bodies, W.Prepared[item("stopped", second_body)], Threads.Atomic{Bool}(true)))
+    @test !compiled(second_body)
+end
+
 const GPU_ITEM = "@testitem \"on the GPU NAME\" skip = !haskey(ENV, \"TOY_GPU\") begin\n    @test true\nend\n"
 
 @testset "a run whose items all skip fails and names each reason" begin
