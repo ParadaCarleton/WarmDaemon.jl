@@ -68,6 +68,7 @@ function report_kernels()::Nothing
             return cufunction_link(methodinstance(linker.ft, linker.tt); linker.kw...)
         end
     end)
+    WarmDaemon.note_own_method!(Tuple{CUDACore.KernelLinker})
     WarmDaemon.Kernels.COMPILER[] = () -> functional() ? compile_kernel : nothing
     return nothing
 end

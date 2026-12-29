@@ -110,15 +110,22 @@ end
 in_image(method::Method)::Bool = ccall(:jl_object_in_image, UInt8, (Any,), method) != 0
 
 """
-Whether an extension of warmd defined `method`.
-A run that is the first to load a package also loads warmd's extension for it, which may add methods to that package.
+The methods that warmd's extensions added to other packages.
+A run that is the first to load such a package also loads the extension.
 """
-from_extension(method::Method)::Bool = startswith(String(method.file), joinpath(dirname(@__DIR__), "ext", ""))
+const OWN_METHODS = Base.Lockable(Set{Method}())
+
+"""Record that an extension of warmd added the method for `signature`."""
+function note_own_method!(signature::Type)::Nothing
+    method = Base.invokelatest(which, signature)::Method
+    @lock OWN_METHODS push!(OWN_METHODS[], method)
+    return nothing
+end
 
 """
 Classify new methods on functions and types outside the run's modules.
 A lent method belongs to the script module or comes from one of the run's files.
-Package images, files included by other code during the run and warmd's extensions explain methods from outside the run.
+Package images, files included by other code during the run and `OWN_METHODS` explain methods from outside the run.
 A closure's first method can carry the macro's filename or no filename.
 An unexplained method is unknown, for example from `include_string` into a persistent module.
 Text evaluated under a filename included by a package in the same run can escape classification.
@@ -126,12 +133,12 @@ Text evaluated under a filename included by a package in the same run can escape
 function given_methods(script_run::ScriptRun)::@NamedTuple{lent::Vector{Method}, unknown::Vector{Method}}
     script_module, lent, unknown = script_run.script_module, Method[], Method[]
     files, others = @lock(script_run.files, copy(script_run.files[])), @lock(OTHER_FILES, copy(OTHER_FILES[]))
-    modules = @lock script_run.modules copy(script_run.modules[])
+    modules, own = @lock(script_run.modules, copy(script_run.modules[])), @lock(OWN_METHODS, copy(OWN_METHODS[]))
     Base.visit(Core.methodtable) do method
         method.primary_world > script_run.world && !callee_in_run(method.sig, modules) || return
         if in_run(method.module, script_module) || method.file in files
             push!(lent, method)
-        elseif !(get(others, method.file, UInt(0)) >= script_run.world || in_image(method) || from_extension(method) || starts_closure(method))
+        elseif !(get(others, method.file, UInt(0)) >= script_run.world || in_image(method) || method in own || starts_closure(method))
             push!(unknown, method)
         end
         return
