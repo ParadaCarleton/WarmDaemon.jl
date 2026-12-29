@@ -43,9 +43,16 @@ const PATH = Ref{Union{Nothing, String}}(nothing)
 """Set `PATH` to `path` and read the lists of the items that have none in memory."""
 function load!(path::AbstractString)::Nothing
     PATH[] = String(path)
-    for (item, kernels) in read_table(path)
-        valid = kernels isa Vector && all(each -> each isa Vector{String} && length(each) == 3, kernels)
-        valid && !haskey(LISTED, item) && (LISTED[item] = Kernel[Kernel(Tuple(each)) for each in kernels])
+    for (item, entries) in read_table(path)
+        entries isa AbstractVector && !haskey(LISTED, item) || continue
+        kernels = Kernel[]
+        for entry in entries
+            entry isa AbstractDict || continue
+            callee, arguments, options = get(entry, "callee", nothing), get(entry, "arguments", nothing), get(entry, "options", nothing)
+            all(part -> part isa AbstractString, (callee, arguments, options)) || continue
+            push!(kernels, (; callee, arguments, options))
+        end
+        LISTED[item] = kernels
     end
     return nothing
 end
@@ -129,7 +136,7 @@ Drop a kernel that no longer reads or compiles from every list. An item that sti
 """
 function compile_listed!(compile::Function, kernel::Kernel)::Bool
     try
-        lacked = compile(map(read_part, Tuple(kernel))...)::Bool
+        lacked = compile(read_part(kernel.callee), read_part(kernel.arguments), read_part(kernel.options))::Bool
         lacked && @lock LOCK push!(UNUSED, kernel)
         return lacked
     catch problem
@@ -185,7 +192,8 @@ function record!(passed::AbstractSet{<:AbstractString})::Nothing
             changed = true
         end
         changed && !isnothing(PATH[]) &&
-            replace_table(PATH[], Dict(item => [collect(kernel) for kernel in kernels] for (item, kernels) in LISTED if !isempty(kernels)))
+            replace_table(PATH[], Dict(item => [Dict(String(key) => part for (key, part) in pairs(kernel)) for kernel in kernels]
+                                      for (item, kernels) in LISTED if !isempty(kernels)))
     end
     return nothing
 end
