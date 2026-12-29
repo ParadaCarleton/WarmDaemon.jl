@@ -110,9 +110,15 @@ end
 in_image(method::Method)::Bool = ccall(:jl_object_in_image, UInt8, (Any,), method) != 0
 
 """
+Whether an extension of warmd defined `method`.
+A run that is the first to load a package also loads warmd's extension for it, which may add methods to that package.
+"""
+from_extension(method::Method)::Bool = startswith(String(method.file), joinpath(dirname(@__DIR__), "ext", ""))
+
+"""
 Classify new methods on functions and types outside the run's modules.
 A lent method belongs to the script module or comes from one of the run's files.
-Package images and files included by other code during the run explain methods from outside the run.
+Package images, files included by other code during the run and warmd's extensions explain methods from outside the run.
 A closure's first method can carry the macro's filename or no filename.
 An unexplained method is unknown, for example from `include_string` into a persistent module.
 Text evaluated under a filename included by a package in the same run can escape classification.
@@ -125,7 +131,7 @@ function given_methods(script_run::ScriptRun)::@NamedTuple{lent::Vector{Method},
         method.primary_world > script_run.world && !callee_in_run(method.sig, modules) || return
         if in_run(method.module, script_module) || method.file in files
             push!(lent, method)
-        elseif !(get(others, method.file, UInt(0)) >= script_run.world || in_image(method) || starts_closure(method))
+        elseif !(get(others, method.file, UInt(0)) >= script_run.world || in_image(method) || from_extension(method) || starts_closure(method))
             push!(unknown, method)
         end
         return

@@ -458,6 +458,19 @@ end
     end
 end
 
+@testset "a method from warmd's own extension is not the run's" begin
+    # A run that loads CUDA.jl first also loads warmd's extension, which adds a method to CUDACore.
+    package = Core.eval(Main, :(module Linking; struct Linker end; end))
+    script_run = W.ScriptRun(Module())
+    define(file::String) = Base.include_string(package, "(::Linker)() = :linked", file)
+    define(joinpath(pkgdir(W), "ext", "WarmDaemonCUDAExt.jl"))
+    @test all(isempty, W.given_methods(script_run))
+    @test Base.invokelatest(W.delete_lent_methods!, script_run) === nothing
+    @test Base.invokelatest(Base.invokelatest(package.Linker)) === :linked
+    define(joinpath(mktempdir(), "ext", "WarmDaemonCUDAExt.jl"))
+    @test length(W.given_methods(script_run).unknown) == 1
+end
+
 @testset "a run's method goes also when a newer method hides it" begin
     package = Core.eval(Main, :(module Hiding; hidden() = "package"; end))
     script_run = W.ScriptRun(Module())
