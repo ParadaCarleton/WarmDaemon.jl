@@ -17,8 +17,8 @@ function run_items(source::AbstractString; path::AbstractString = joinpath(mktem
     return captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages, selection = W.AllItems, chosen = nothing, start_profile = W.no_profile))
 end
 
-"""Marks that the items of the interrupt test set."""
-const ALONE_ITEM_STARTED, ALONE_ITEM_ENDED, LATER_ITEM_RAN = (Threads.Atomic{Bool}(false) for _ in 1:3)
+"""What the items of the interrupt test set did."""
+const INTERRUPTED_RUN = (; item_started = Threads.Atomic{Bool}(false), item_ended = Threads.Atomic{Bool}(false), later_item_ran = Threads.Atomic{Bool}(false))
 
 """A setup whose `meet(count)` waits up to 30 s until `count` items arrived; `tag` makes a fresh module with a zero count."""
 meeting(tag::String)::String = """
@@ -1055,26 +1055,26 @@ end
 @testset "an interrupt of the run reaches the alone item, and the run waits for the item's end" begin
     source = """
     @testitem "waits alone" tags = [:alone] begin
-        Main.ALONE_ITEM_STARTED[] = true
+        Main.INTERRUPTED_RUN.item_started[] = true
         try
             wait(Base.Event())
         finally
-            Main.ALONE_ITEM_ENDED[] = true
+            Main.INTERRUPTED_RUN.item_ended[] = true
         end
     end
     @testitem "comes after the interrupted item" tags = [:alone] begin
-        Main.LATER_ITEM_RAN[] = true
+        Main.INTERRUPTED_RUN.later_item_ran[] = true
     end
     """
-    foreach(flag -> flag[] = false, (ALONE_ITEM_STARTED, ALONE_ITEM_ENDED, LATER_ITEM_RAN))
+    foreach(flag -> flag[] = false, INTERRUPTED_RUN)
     W.TestOrder.record!("waits alone", 2.0)
     W.TestOrder.record!("comes after the interrupted item", 1.0)
     run = Threads.@spawn run_items(source)
-    @test timedwait(() -> ALONE_ITEM_STARTED[], 60) === :ok
+    @test timedwait(() -> INTERRUPTED_RUN.item_started[], 60) === :ok
     @test timedwait(() -> W.interrupt_job!(run), 10) === :ok
     @test timedwait(() -> istaskdone(run), 10) === :ok
     @test run.result isa InterruptException
-    @test ALONE_ITEM_ENDED[] && !LATER_ITEM_RAN[]
+    @test INTERRUPTED_RUN.item_ended[] && !INTERRUPTED_RUN.later_item_ran[]
 end
 
 @testset "interrupt on $lane stops admissions on both lanes" for lane in (:cpu, :gpu)
