@@ -686,7 +686,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
             TestOrder.save()
         end
     end
-    Kernels.record!(Set{String}(each.description for each in progress.results.results if all_passed(each)))
+    Kernels.record!(Set{String}(each.item.name for each in prepared if !isnothing(each.body) && all_passed(each.testset)))
     shared_compile_seconds = (window.ended.compile_ns - compile_start) / 1.0e9
     # The CPU-use gate ends with the last shared item; a lane that runs on keeps one thread busy while the device works.
     cpu_wall, cpu_seconds = window.ended.wall - wall_start, window.ended.cpu - cpu_start

@@ -1664,3 +1664,20 @@ end
         wait(releaser)
     end
 end
+
+@testset "skipping an item keeps its listed kernels" begin
+    with_kernels(Returns(true)) do
+        list_two()
+        W.Kernels.finish!(W.Kernels.compile_ahead(["sums"]))
+        result, _ = run_items("""
+            @testitem "sums" skip = true begin
+                @test false
+            end
+            @testitem "keeps the suite running" begin
+                @test true
+            end
+            """)
+        @test result.passed
+        @test length(W.Kernels.LISTED["sums"]) == 1
+    end
+end
