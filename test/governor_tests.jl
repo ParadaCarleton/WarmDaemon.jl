@@ -68,7 +68,10 @@ end
     start = G.fresh_memory()
     @test readings(start, sample(10gib, 0), sample(5gib, 1), sample(3gib - 1, 2), sample(3gib - 1, 3)) ==
           (outcome(4gib, :none), outcome(3gib ÷ 2, :none), outcome(0, :collect), outcome(0, :none))
-    @test readings(start, sample(3gib, 0), sample(3gib - 1, 1)) == (outcome(gib, :none), outcome(0, :none))
+    at_minimum = G.decide(3gib, 0, false, start, 0, defaults)
+    @test at_minimum.step == gib && at_minimum.wanted === :none
+    below_minimum = G.decide(3gib - 1, 0, false, at_minimum.memory, second, defaults)
+    @test below_minimum.step == 0 && below_minimum.wanted === :none && below_minimum.memory.largest == gib
     @test readings(start, sample(10gib, 0), sample(3gib, 1), sample(3gib, 2)) ==
           (outcome(4gib, :none), outcome(gib, :collect), outcome(gib, :none))
     # Release once per gap, also under a limit set below the usage; collect after a recovery inside the gap.
