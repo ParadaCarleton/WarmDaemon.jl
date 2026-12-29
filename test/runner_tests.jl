@@ -1634,3 +1634,33 @@ end
         @test occursin("WARMD-KERNELS compiled 1 GPU kernels ahead of their items", printed)
     end
 end
+
+@testset "a suite waits for its compilation task after profiling setup throws" begin
+    path = joinpath(mktempdir(), "join_compilation_tests.jl")
+    write(path, "@testitem \"sums\" begin\n    using Random\n    @test true\nend\n")
+    entered, release, completed = Base.Event(), Base.Event(), Base.Event()
+    finished = Threads.Atomic{Bool}(false)
+    releaser = @task notify(release)
+    """Release the in-flight compile and fail before starting any item."""
+    function start_profile()::Union{}
+        wait(entered)
+        schedule(releaser)
+        error("profiling setup failed")
+    end
+    """Wait for release before returning from the fake compile."""
+    function compile(::Type, ::Type, ::NamedTuple)::Bool
+        notify(entered)
+        wait(release)
+        finished[] = true
+        notify(completed)
+        return true
+    end
+    with_kernels(compile) do
+        list_two()
+        @test_throws "profiling setup failed" W.run_suite([path]; setup_files = [path], gpu_packages = ["Random"],
+            selection = W.AllItems, chosen = nothing, start_profile)
+        @test finished[]
+        wait(completed)
+        wait(releaser)
+    end
+end

@@ -673,13 +673,18 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
         # The `:alone` items read process-wide counters, so no compile may run beside them.
         isempty(gpu_alone) && Kernels.stop!(ahead)
         built = Kernels.finish!(ahead)
+        ahead = nothing
         built > 0 && println("WARMD-KERNELS compiled $built GPU kernels ahead of their items")
         for each in alone
             cd(() -> run_recorded!(progress, each), ".")
         end
     finally
-        Kernels.stop!(ahead)
-        TestOrder.save()
+        try
+            Kernels.stop!(ahead)
+            Kernels.finish!(ahead)
+        finally
+            TestOrder.save()
+        end
     end
     Kernels.record!(Set{String}(each.description for each in progress.results.results if all_passed(each)))
     shared_compile_seconds = (window.ended.compile_ns - compile_start) / 1.0e9
