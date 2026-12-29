@@ -9,7 +9,7 @@ using WarmDaemon: WarmDaemon as W
 functional() || error("CUDA is not functional here; run this file in a job granted a GPU")
 
 """Fill the device array `out` with `number`."""
-function fill_all!(out::CUDACore.CuDeviceVector{Float32}, number::Float32)::Nothing
+function fill_all!(out::AbstractVector{Scalar}, number::Scalar)::Nothing where {Scalar <: Real}
     out[CUDACore.threadIdx().x] = number
     return nothing
 end
@@ -20,24 +20,26 @@ end
 end
 
 @testset "an item's kernel is listed, then compiled ahead of the launch" begin
-    out = CuArray(zeros(Float32, 4))
-    launch(number::Float32)::Nothing = (@cuda threads = 4 fill_all!(out, number); nothing)
-    Base.ScopedValues.with(() -> launch(1.0f0), W.Kernels.ITEM => "fills")
+    number = 1.0f0
+    out = CuArray(fill(zero(number), 4))
+    """Launch the fill kernel on every element of `out`."""
+    launch(number::Real)::Nothing = (@cuda threads = length(out) fill_all!(out, number); nothing)
+    Base.ScopedValues.with(() -> launch(number), W.Kernels.ITEM => "fills")
     W.Kernels.record!(Set(["fills"]))
-    @test Array(out) == ones(Float32, 4)
+    @test Array(out) == fill(number, length(out))
     kernel = only(W.Kernels.LISTED["fills"])
     @test occursin("fill_all!", kernel.callee)
     # This process holds the kernel, so there is nothing to compile.
     @test W.Kernels.finish!(W.Kernels.compile_ahead(["fills"])) == 0
     # A changed method drops the compiled kernel. The launch then compiles nothing itself.
-    @eval function fill_all!(out::CUDACore.CuDeviceVector{Float32}, number::Float32)::Nothing
+    @eval function fill_all!(out::AbstractVector{Scalar}, number::Scalar)::Nothing where {Scalar <: Real}
         out[CUDACore.threadIdx().x] = 2 * number
         return nothing
     end
     @test W.Kernels.finish!(Base.invokelatest(W.Kernels.compile_ahead, ["fills"])) == 1
     compiled = CUDACore.compile_stats.compile_count[]
-    Base.invokelatest(launch, 1.0f0)
-    @test Array(out) == fill(2.0f0, 4)
+    Base.invokelatest(launch, number)
+    @test Array(out) == fill(2 * number, length(out))
     @test CUDACore.compile_stats.compile_count[] == compiled
 end
 
