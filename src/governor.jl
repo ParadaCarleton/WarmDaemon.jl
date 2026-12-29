@@ -49,13 +49,16 @@ const LIMITS = Ref{Limits}(Limits())
 disabled(limits::Limits)::Bool = iszero(limits.largest) && iszero(limits.pressure)
 
 """
-Limit the collector step to half the free memory above the reserve and to the largest step.
-Return zero during the compilation override or when the result is below the smallest step.
+Take half the free memory above the reserve as the collector step, within the smallest and the largest step.
+Return zero during the compilation override.
+Return zero if the free memory above the reserve is below the smallest step.
+Return zero if the largest step is below the smallest step.
 """
 function bounded_step(free::Integer, limits::Limits; compiling::Bool = false)::Integer
     (compiling || free <= limits.reserve) && return 0
-    step = min((free - limits.reserve) ÷ 2, limits.largest)
-    return step < limits.smallest ? 0 : Int(step)
+    spare = free - limits.reserve
+    min(spare, limits.largest) < limits.smallest && return 0
+    return Int(clamp(spare ÷ 2, limits.smallest, limits.largest))
 end
 
 """
