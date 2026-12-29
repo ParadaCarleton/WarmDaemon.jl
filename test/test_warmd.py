@@ -3992,6 +3992,7 @@ def test_a_live_daemon_restarts_before_the_next_request_when_it_exceeds_its_live
               'const BUFFER = fill(UInt8(1), 16 * 2^20)\n'
               'Core.eval(Main, :(const WARMD_RESTART_BUFFER = $BUFFER))\n'
               'WarmDaemon.Governor.set_collection_limit!(4 * sizeof(BUFFER))\n'
+              'WarmDaemon.Governor.FIRST_KEPT[] = 1\n'
               'println("RETAINED ", sizeof(BUFFER))\n')
     files = {**LIVE_FILES, "retain.jl": script}
     with own_daemon(repo, files, LIVE_CONFIG) as state:
