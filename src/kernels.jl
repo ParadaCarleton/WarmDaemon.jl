@@ -73,53 +73,20 @@ function discard_uses!()::Nothing
     return nothing
 end
 
-"""Resolve a bare name in the loaded packages or in Base."""
-function read_value(name::Symbol, packages::AbstractDict{Symbol, Module})::Any
-    return haskey(packages, name) ? packages[name] : getglobal(Base, name)
-end
-
-"""Read a literal value without evaluating code."""
-function read_value(literal::Any, ::AbstractDict{Symbol, Module})::Any
-    literal isa Union{Number, AbstractString, Char} && return literal
-    literal isa QuoteNode && literal.value isa Symbol && return literal.value
-    throw(ArgumentError("unsupported kernel literal: $(repr(literal))"))
-end
-
-"""Read the named fields of a kernel tuple."""
-function read_fields(fields::AbstractVector, separator::Symbol, packages::AbstractDict{Symbol, Module})::NamedTuple
-    all(field -> Meta.isexpr(field, separator, 2) && first(field.args) isa Symbol, fields) ||
-        throw(ArgumentError("invalid kernel tuple fields"))
-    names = Tuple(first(field.args) for field in fields)
-    return NamedTuple{names}(Tuple(read_value(last(field.args), packages) for field in fields))
-end
-
-"""Read a kernel type or option expression as data."""
-function read_value(node::Expr, packages::AbstractDict{Symbol, Module})::Any
-    if Meta.isexpr(node, :., 2) && last(node.args) isa QuoteNode && last(node.args).value isa Symbol
-        owner = read_value(first(node.args), packages)
-        owner isa Module || throw(ArgumentError("a qualified kernel name needs a module"))
-        return getglobal(owner, last(node.args).value)
-    elseif node.head === :curly && !isempty(node.args)
-        return Core.apply_type((read_value(part, packages) for part in node.args)...)
-    elseif node.head === :tuple
-        any(part -> Meta.isexpr(part, :(=)), node.args) && return read_fields(node.args, :(=), packages)
-        return Tuple(read_value(part, packages) for part in node.args)
-    elseif Meta.isexpr(node, :call, 2) && first(node.args) === :typeof
-        return typeof(read_value(last(node.args), packages))
-    elseif Meta.isexpr(node, :call, 1) && first(node.args) === :NamedTuple
-        return (;)
-    elseif Meta.isexpr(node, :macrocall, 3) && first(node.args) === Symbol("@NamedTuple") && Meta.isexpr(last(node.args), :braces)
-        fields = read_fields(last(node.args).args, :(::), packages)
-        return NamedTuple{keys(fields), Tuple{values(fields)...}}
+"""Put the loaded package in place of its name at the root of each qualified name in `node`."""
+rooted(node::Any, ::AbstractDict{Symbol, Module})::Any = node
+function rooted(node::Expr, packages::AbstractDict{Symbol, Module})::Expr
+    if node.head === :. && first(node.args) isa Symbol && haskey(packages, first(node.args))
+        return Expr(:., packages[first(node.args)], node.args[2:end]...)
     end
-    throw(ArgumentError("unsupported kernel expression: $(repr(node))"))
+    return Expr(node.head, (rooted(each, packages) for each in node.args)...)
 end
 
-"""Resolve kernel metadata without executing it."""
+"""The object that `text` names. It evaluates in `Base` and defines nothing, so the world age stands still."""
 function read_part(text::AbstractString)::Any
     packages = @lock Base.require_lock Dict{Symbol, Module}(Symbol(id.name) => package for (id, package) in Base.loaded_modules)
     packages[:Main] = Main
-    return read_value(Meta.parse(text), packages)
+    return Core.eval(Base, rooted(Meta.parse(text), packages))
 end
 
 """`part` as text, or `nothing` if the text does not read back, as for a type that a test item defines."""
@@ -128,7 +95,7 @@ function written(part::Any)::Union{Nothing, String}
     try
         return isequal(read_part(text), part) ? text : nothing
     catch problem
-        problem isa Union{ArgumentError, UndefVarError, TypeError, Meta.ParseError} || rethrow()
+        problem isa InterruptException && rethrow()
         return nothing
     end
 end
@@ -150,7 +117,7 @@ function compile_listed!(compile::Function, kernel::Kernel)::Bool
         return lacked
     catch problem
         problem isa InterruptException && rethrow()
-        @warn "could not compile a listed kernel" kernel exception = (problem, catch_backtrace())
+        println("WARMD-KERNELS dropped $(kernel.callee): $(first(split(sprint(showerror, problem), '\n')))")
         @lock LOCK begin
             foreach(kernels -> filter!(!=(kernel), kernels), values(LISTED))
             DIRTY[] = true

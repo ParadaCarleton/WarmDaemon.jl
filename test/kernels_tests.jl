@@ -35,8 +35,6 @@ end
     # A test item's module is reachable by no name.
     hidden = Core.eval(Module(:Hidden), :(struct Local end; Local))
     @test W.Kernels.written(hidden) === nothing
-    @test_throws ArgumentError W.Kernels.read_part("identity(1)")
-    @test_throws ArgumentError W.Kernels.read_part("(threads = identity(32),)")
 end
 
 @testset "a new daemon compiles the kernels that its items launched before" begin
@@ -87,7 +85,9 @@ end
         W.Kernels.load!(path)
         list_two()
         kernel = only(W.Kernels.LISTED["sums"])
-        @test (@test_logs (:warn, r"could not compile a listed kernel") W.Kernels.compile_listed!(broken, kernel)) === false
+        compiled, printed = captured(() -> W.Kernels.compile_listed!(broken, kernel))
+        @test !compiled
+        @test printed == "WARMD-KERNELS dropped typeof(Base.sum): no such method\n"
         @test isempty(W.Kernels.LISTED["sums"])
         @test length(W.Kernels.LISTED["sines"]) == 1
         W.Kernels.record!(Set{String}())
@@ -121,5 +121,88 @@ end
         W.Kernels.stop!(ahead)
         notify(release)
         @test W.Kernels.finish!(ahead) == 1
+    end
+end
+
+@testset "a run compiles its GPU items' kernels beside its shared items and before an `:alone` item" begin
+    """Make a GPU-marked item with the requested tags and body."""
+    item(name::AbstractString, tags::AbstractString, body::AbstractString)::String =
+        "@testitem \"$name\" tags = $tags begin\n    using Random\n    $body\nend\n"
+    source = item("launches", "[]", "Kernels = Base.loaded_modules[Base.PkgId(Base.UUID(\"$(Base.PkgId(W).uuid)\"), \"WarmDaemon\")].Kernels\n    Kernels.note_use!(typeof(sum), Tuple{Vector{Float32}}, (;))\n    @test true") *
+             item("launches alone", "[:alone]", "@test Main.KERNELS_BUILT[] == Main.KERNELS_WANTED[]")
+    built, wanted = Ref(0), Ref(0)
+    Core.eval(Main, :(const KERNELS_BUILT = $built; const KERNELS_WANTED = $wanted))
+    with_kernels((_, _, _) -> (sleep(0.2); built[] += 1; true)) do
+        first_run, printed = run_items(source; gpu_packages = ["Random"])
+        @test first_run.passed
+        @test !occursin("WARMD-KERNELS", printed)
+        wanted[] = 1
+        second_run, printed = run_items(source; gpu_packages = ["Random"])
+        @test second_run.passed
+        @test occursin("WARMD-KERNELS compiled 1 GPU kernels ahead of their items", printed)
+    end
+end
+
+@testset "a suite waits for its compilation task after profiling setup throws" begin
+    path = joinpath(mktempdir(), "join_compilation_tests.jl")
+    write(path, "@testitem \"sums\" begin\n    using Random\n    @test true\nend\n")
+    entered, release, completed = Base.Event(), Base.Event(), Base.Event()
+    finished = Threads.Atomic{Bool}(false)
+    releaser = @task notify(release)
+    """Release the in-flight compile and fail before starting any item."""
+    function start_profile()::Union{}
+        wait(entered)
+        schedule(releaser)
+        error("profiling setup failed")
+    end
+    """Wait for release before returning from the fake compile."""
+    function compile(::Type, ::Type, ::NamedTuple)::Bool
+        notify(entered)
+        wait(release)
+        finished[] = true
+        notify(completed)
+        return true
+    end
+    with_kernels(compile) do
+        list_two()
+        @test_throws "profiling setup failed" W.run_suite([path]; setup_files = [path], gpu_packages = ["Random"],
+            selection = W.AllItems, chosen = nothing, start_profile)
+        @test finished[]
+        wait(completed)
+        wait(releaser)
+    end
+end
+
+@testset "skipping an item keeps its listed kernels" begin
+    with_kernels(Returns(true)) do
+        list_two()
+        W.Kernels.finish!(W.Kernels.compile_ahead(["sums"]))
+        result, _ = run_items("""
+            @testitem "sums" skip = true begin
+                @test false
+            end
+            @testitem "keeps the suite running" begin
+                @test true
+            end
+            """)
+        @test result.passed
+        @test length(W.Kernels.LISTED["sums"]) == 1
+    end
+end
+
+@testset "an interrupted suite leaves no launch records for the next job" begin
+    with_kernels() do
+        path = joinpath(mktempdir(), "interrupted_launch_tests.jl")
+        write(path, """
+            @testitem "interrupts after launch" begin
+                runner = Base.loaded_modules[Base.PkgId(Base.UUID("$(Base.PkgId(W).uuid)"), "WarmDaemon")]
+                runner.Kernels.note_use!(typeof(sum), Tuple{Int}, (;))
+                throw(InterruptException())
+            end
+            """)
+        @test_throws TaskFailedException W.run_suite([path]; setup_files = [path], gpu_packages = String[],
+            selection = W.AllItems, chosen = nothing, start_profile = W.no_profile)
+        @test isempty(W.Kernels.USES)
+        @test isempty(W.Kernels.LISTED)
     end
 end

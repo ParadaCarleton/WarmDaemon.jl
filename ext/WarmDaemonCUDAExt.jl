@@ -58,6 +58,7 @@ end
 """
 Report each kernel to `WarmDaemon.Kernels` where CUDA.jl links it for its first launch.
 GPUCompiler's compile hook would report it too, but turns off the launch cache while it is set.
+A CUDA.jl without `KernelLinker` reports nothing, so no kernel is compiled ahead.
 """
 function report_kernels()::Nothing
     isdefined(CUDACore, :KernelLinker) || return nothing
