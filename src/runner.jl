@@ -320,7 +320,7 @@ function needs_gpu(item::Item, setups::AbstractDict{Symbol, <:Expr}, gpu_package
 end
 
 """Symbols whose items run alone: they read process-wide allocation or time counters, or change process-wide state."""
-const ALONE_SYMBOLS = Set(Symbol.(["@allocated", "@allocations", "@elapsed", "@timed", "@time", "@timev", "set_num_threads", "redirect_stdout", "redirect_stderr", "ENV", "withenv", "Profile", "@profile"]))
+const ALONE_SYMBOLS = Set(Symbol.(["@allocated", "@allocations", "@elapsed", "@timed", "@time", "@timev", "set_num_threads", "redirect_stdout", "redirect_stderr", "cd", "ENV", "withenv", "Profile", "@profile"]))
 
 """Recognize plain or Base-qualified lookups of a literal environment key."""
 function environment_lookup(node::Expr)::Bool

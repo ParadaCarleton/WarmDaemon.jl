@@ -109,7 +109,7 @@ end
 
 @testset "the runner runs items alone that read or change process state" begin
     bodies = ["@test (@allocated sum(1:3)) == 0", "using LinearAlgebra\n    BLAS.set_num_threads(1)", "ENV[\"X\"] = \"1\"", "@test sum(1:3) == 6",
-              "Profile.init(; n = 1000)", "@profile sum(1:3)"]
+              "Profile.init(; n = 1000)", "@profile sum(1:3)", "cd(() -> 1, tempdir())", "cd(tempdir()) do\n        1\n    end"]
     source = join("@testitem \"item $index\" begin\n    $body\nend\n" for (index, body) in enumerate(bodies)) *
              "@testitem \"tagged\" tags = [:alone] begin\n    @test true\nend\n" *
              "@testsetup module Environ\nset_flag() = (ENV[\"Y\"] = \"1\")\nend\n" *
@@ -117,7 +117,7 @@ end
     path = joinpath(mktempdir(), "alone_tests.jl")
     write(path, source)
     items, setups = W.discover([path])
-    @test W.runs_alone.(items, Ref(setups)) == [true, true, true, false, true, true, true, true]
+    @test W.runs_alone.(items, Ref(setups)) == [true, true, true, false, true, true, true, true, true, true]
 end
 
 @testset "an item that only reads ENV runs beside the others" begin
