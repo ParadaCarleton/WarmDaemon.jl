@@ -584,6 +584,29 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
 end
 
 """
+Run an `:alone` item in its own task, and wait for that task.
+`@async` pins the task that calls it to its thread. A pinned task never resumes while an item keeps that thread busy.
+Send an interrupt of the caller on to the item, and let the item end first.
+"""
+function run_alone_item!(progress::Progress, each::Prepared)::ItemTiming
+    item = Threads.@spawn run_recorded!(progress, each)
+    try
+        return fetch(item)
+    catch problem
+        problem isa InterruptException || rethrow()
+        try
+            # The scheduler takes an exception for a waiting task only.
+            while !interrupt_job!(item)
+                sleep(0.01)
+            end
+        finally
+            wait(item; throw = false)
+        end
+        rethrow()
+    end
+end
+
+"""
 Start one task per body of `items` that compiles it on a default thread.
 A waiting task of normal priority usually goes first; a compile that has started keeps its thread.
 A task that starts after `stopping` is set compiles nothing.
@@ -697,9 +720,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
         # An item whose body does not compile reports the error itself when it runs.
         foreach(body -> wait(body; throw = false), bodies)
         built > 0 && println("WARMD-KERNELS compiled $built GPU kernels ahead of their items")
-        for each in alone
-            cd(() -> run_recorded!(progress, each), ".")
-        end
+        foreach(each -> cd(() -> run_alone_item!(progress, each), "."), alone)
         passed = Set{String}(each.item.name for each in prepared if !isnothing(each.body) && all_passed(each.testset))
         Base.invokelatest(Kernels.record!, passed)
     finally
