@@ -94,6 +94,42 @@ end
     @test all(W.TestOrder.DURATIONS[name] != 9.0 for name in names)
 end
 
+@testset "a file's first item runs without the file's other items while other files wait" begin
+    """An item of `file` that is ready to run."""
+    function prepared(name::AbstractString, file::AbstractString; skipped::Bool = false)::W.Prepared
+        item = W.Item(name, file, Symbol[], Symbol[], skipped, :(begin end))
+        return convert(W.Prepared, (; item, testset = Test.DefaultTestSet(name), body = skipped ? nothing : Returns(nothing), skipped))
+    end
+    """The name of the item that a free worker takes next, or `nothing`."""
+    next_name(queue::W.ItemQueue)::Union{Nothing, String} = (each = W.take_item!(queue); isnothing(each) ? nothing : each.item.name)
+    heavy, light, skipping = tempname(), tempname(), tempname()
+    items = [prepared("heavy $rank", heavy) for rank in 1:5]
+    insert!(items, 4, prepared("light 1", light))
+    push!(items, prepared("light 2", light))
+    try
+        queue = W.ItemQueue(items)
+        @test next_name(queue) == "heavy 1"
+        @test next_name(queue) == "light 1"  # past two longer items of the file that still compiles
+        @test next_name(queue) == "heavy 2"  # each file compiles, so no thread stays free
+        W.release_file!(queue, prepared("light 1", light))
+        @test next_name(queue) == "light 2"
+        W.release_file!(queue, prepared("heavy 2", heavy))
+        @test [next_name(queue) for _ in 1:4] == ["heavy 3", "heavy 4", "heavy 5", nothing]
+        @test length(items) == 7
+        # The code is compiled now, so the next run keeps the order of the items.
+        warm = W.ItemQueue(items)
+        @test [next_name(warm) for _ in items] == [each.item.name for each in items]
+        # A skipped item compiles nothing: it neither holds its file back nor counts as its first item.
+        skipped_item = prepared("skipped", skipping; skipped = true)
+        partly_skipped = W.ItemQueue([skipped_item, prepared("first", skipping), prepared("second", skipping), prepared("warm", heavy)])
+        @test next_name(partly_skipped) == "skipped"
+        W.release_file!(partly_skipped, skipped_item)
+        @test [next_name(partly_skipped) for _ in 1:3] == ["first", "warm", "second"]
+    finally
+        foreach(file -> delete!(W.COMPILED_FILES, file), (heavy, light, skipping))
+    end
+end
+
 @testset "the runner prints a stall bound from recorded durations only" begin
     _, unknown = run_items("@testitem \"stall never ran\" begin\n    @test true\nend\n")
     @test !occursin("WARMD-STALL-BOUND", unknown)
