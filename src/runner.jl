@@ -583,6 +583,21 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
     return (; ended = ended[], item_seconds)
 end
 
+"""
+Start one task per body of `items` that compiles it, on default threads that no other task wants.
+A task that starts after `stopping` is set compiles nothing.
+"""
+function compile_bodies(items::AbstractVector{Prepared}, stopping::Threads.Atomic{Bool})::Vector{Task}
+    return map(filter(each -> !isnothing(each.body), items)) do each
+        task = Task(() -> (stopping[] || precompile(each.body, ()); nothing))
+        task.sticky = false
+        # A plain `Task` takes its caller's pool, and an interactive caller's pool has one thread.
+        Threads._spawn_set_thrpool(task, :default)
+        task.priority = 1  # the scheduler takes the lowest number first
+        return schedule(task)
+    end
+end
+
 """A suite's `start_profile` that profiles nothing."""
 no_profile()::Returns = Returns(())
 
@@ -608,7 +623,8 @@ Return `nothing` for CPU use when no shared CPU item ran.
 Call `start_profile` before the shared items start.
 Call its returned function after the shared items end to stop profiling and get the report lines.
 Compile the listed kernels of the GPU items on one task from the start of the shared items.
-Run the `:alone` items after profiling and that task stop.
+Compile the bodies of the `:alone` items on the threads that the shared items leave free.
+Run the `:alone` items after profiling and those tasks stop.
 Mark a measured run cold when compile time exceeds both `COLD_COMPILE_SECONDS` and `COLD_COMPILE_SHARE` of measured item time.
 """
 function run_suite(files::AbstractVector{<:AbstractString}; setup_files::AbstractVector{<:AbstractString},
@@ -660,6 +676,8 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     gpu_shared, gpu_alone = kind(true, false), kind(true, true)
     alone = [kind(false, true); gpu_alone]
     ahead = Kernels.compile_ahead(String[each.item.name for each in [gpu_shared; gpu_alone] if !isnothing(each.body)])
+    stop_bodies = Threads.Atomic{Bool}(false)
+    bodies = compile_bodies(alone, stop_bodies)
     local window, world_held
     profile_lines = String[]
     try
@@ -674,6 +692,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
         isempty(gpu_alone) && Kernels.stop!(ahead)
         built = Kernels.finish!(ahead)
         ahead = nothing
+        foreach(wait, bodies)
         built > 0 && println("WARMD-KERNELS compiled $built GPU kernels ahead of their items")
         for each in alone
             cd(() -> run_recorded!(progress, each), ".")
@@ -682,6 +701,8 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
         Base.invokelatest(Kernels.record!, passed)
     finally
         try
+            stop_bodies[] = true
+            foreach(body -> wait(body; throw = false), bodies)
             Kernels.stop!(ahead)
             Kernels.finish!(ahead)
         finally
