@@ -8,7 +8,7 @@ module Kernels
 using Base.ScopedValues: ScopedValue
 using ..TestOrder: read_table, replace_table
 
-public ITEM, COMPILER, compile_ahead, finish!, load!, note_use!, record!, stop!
+public ITEM, COMPILER, compile_ahead, discard_uses!, finish!, load!, note_use!, record!, stop!
 
 """A kernel as Julia text: the type of its function, the type of its arguments and its compiler options."""
 const Kernel = @NamedTuple{callee::String, arguments::String, options::String}
@@ -64,6 +64,12 @@ end
 function note_use!(callee::Type, arguments::Type, options::NamedTuple)::Nothing
     item = ITEM[]
     isnothing(item) || @lock LOCK push!(USES, (; item, callee, arguments, options))
+    return nothing
+end
+
+"""Clear launches when the suite cannot record them."""
+function discard_uses!()::Nothing
+    @lock LOCK empty!(USES)
     return nothing
 end
 

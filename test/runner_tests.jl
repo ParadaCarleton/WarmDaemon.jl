@@ -1683,3 +1683,20 @@ end
         @test length(W.Kernels.LISTED["sums"]) == 1
     end
 end
+
+@testset "an interrupted suite leaves no launch records for the next job" begin
+    with_kernels() do
+        path = joinpath(mktempdir(), "interrupted_launch_tests.jl")
+        write(path, """
+            @testitem "interrupts after launch" begin
+                runner = Base.loaded_modules[Base.PkgId(Base.UUID("$(Base.PkgId(W).uuid)"), "WarmDaemon")]
+                runner.Kernels.note_use!(typeof(sum), Tuple{Int}, (;))
+                throw(InterruptException())
+            end
+            """)
+        @test_throws TaskFailedException W.run_suite([path]; setup_files = [path], gpu_packages = String[],
+            selection = W.AllItems, chosen = nothing, start_profile = W.no_profile)
+        @test isempty(W.Kernels.USES)
+        @test isempty(W.Kernels.LISTED)
+    end
+end
