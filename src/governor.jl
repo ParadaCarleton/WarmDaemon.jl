@@ -12,7 +12,7 @@ Each job appends its decisions to `governor.log` beside the daemon's status file
 """
 module Governor
 
-using ..WarmDaemon: trim_heap
+using ..WarmDaemon: clock_text, trim_heap
 
 const GIB = 2^30
 const INTERVAL = 0.25  # seconds between readings
@@ -586,9 +586,6 @@ end
 
 """`bytes` in GiB with two decimals."""
 gib_text(bytes::Integer)::String = string(round(bytes / GIB; digits = 2), "GiB")
-
-"""The wall-clock `time` (Unix seconds) as `HH:MM:SS`."""
-clock_text(time::Real)::String = Libc.strftime("%H:%M:%S", time)
 
 """What the action `name` gave back and how long it took, or `""` when it did not run."""
 action_text(name::AbstractString, result::NamedTuple)::String =

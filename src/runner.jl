@@ -444,9 +444,13 @@ end
 
 const ItemTiming = @NamedTuple{started::Float64, stopped::Float64}
 
-"""Write the DONE record and its newline together so other items cannot split the record."""
-function write_done(output::IO, finished::Integer, total::Integer, seconds::Real, name::AbstractString)::Nothing
-    write(output, "DONE ($finished/$total) $(round(seconds; digits = 1)) secs $name\n")
+"""
+Write the DONE record and its newline together so other items cannot split the record.
+Use `clock` for the item's completion time in `HH:MM:SS` format.
+"""
+function write_done(output::IO, finished::Integer, total::Integer, name::AbstractString;
+                    clock::AbstractString, seconds::Real)::Nothing
+    write(output, "$clock DONE ($finished/$total) $(round(seconds; digits = 1)) secs $name\n")
     return nothing
 end
 
@@ -456,6 +460,7 @@ function run_recorded!(progress::Progress, prepared::Prepared)::ItemTiming
     testset = run_item(prepared)
     stopped = time()
     seconds = stopped - started
+    clock = clock_text(stopped)
     Base.@lock progress.lock begin
         if !isnothing(prepared.body)
             TestOrder.record!(prepared.item.name, seconds)
@@ -466,7 +471,7 @@ function run_recorded!(progress::Progress, prepared::Prepared)::ItemTiming
         end
         Test.record(progress.results, testset)
         progress.finished[] += 1
-        write_done(stdout, progress.finished[], progress.total, seconds, prepared.item.name)
+        write_done(stdout, progress.finished[], progress.total, prepared.item.name; clock, seconds)
     end
     return (; started, stopped)
 end
