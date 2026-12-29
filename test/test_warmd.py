@@ -806,7 +806,7 @@ def fake_julia(tmp_path: Path, body: str) -> str:
 def test_the_daemon_runs_and_precompiles_on_every_core_unless_told(state: Path, tmp_path: Path, override: dict[str, str], want: str) -> None:
     """The daemon takes every core of its box; its precompile and garbage collector use the same count."""
     make_repo(state / "toy" / "tree")
-    path = fake_julia(tmp_path, f'echo "$JULIA_NUM_PRECOMPILE_TASKS $ARGV" >> {tmp_path / "calls"}\n[[ $* == *serve* ]] && touch "$WARMD_STATUS"\nexit 0')
+    path = fake_julia(tmp_path, f'[[ $* == *serve* ]] && echo "$JULIA_NUM_PRECOMPILE_TASKS $ARGV" >> {tmp_path / "calls"} && touch "$WARMD_STATUS"\nexit 0')
     done = start(state, PATH=path, **override)
     assert done.returncode == 0, done.stderr
     server = (tmp_path / "calls").read_text().split()
@@ -819,10 +819,17 @@ def test_the_daemon_runs_and_precompiles_on_every_core_unless_told(state: Path, 
 def test_the_daemon_keeps_its_machine_code_in_a_cache_of_its_own(state: Path, tmp_path: Path) -> None:
     """Another Julia process with a smaller limit would shrink a shared cache."""
     make_repo(state / "toy" / "tree")
-    path = fake_julia(tmp_path, f'[[ $* == *serve* ]] && echo "$JULIA_OBJCACHE_PATH $JULIA_OBJCACHE_CAPACITY" > {tmp_path / "cache"} && touch "$WARMD_STATUS"\nexit 0')
+    path = fake_julia(tmp_path, f'[[ $* == *serve* ]] && echo "$JULIA_OBJCACHE_PATH $JULIA_OBJCACHE_CAPACITY" > {tmp_path / "cache"} && touch "$WARMD_STATUS" || printf 1.14.0-rc1.unknown+1dcfb39\nexit 0')
     done = start(state, PATH=path, JULIA_OBJCACHE_CAPACITY="1")
     assert done.returncode == 0, done.stderr
-    assert (tmp_path / "cache").read_text().split() == [str(state / "objcache"), str(2 * 2**30)]
+    assert (tmp_path / "cache").read_text().split() == [str(state / "objcache" / "1.14"), str(2 * 2**30)]
+
+
+def test_a_request_leaves_the_clients_cache_settings_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The daemon's children read them, and a smaller limit would shrink the daemon's cache."""
+    monkeypatch.setenv("JULIA_OBJCACHE_PATH", "/client/cache")
+    monkeypatch.setenv("JULIA_OBJCACHE_CAPACITY", "1")
+    assert b"JULIA_OBJCACHE" not in warmd.request_bytes(tmp_path, "run", "script.jl", [], "lease")
 
 
 @pytest.mark.parametrize("platform", ["linux", "darwin"])
@@ -838,7 +845,7 @@ def test_the_daemon_runs_the_configured_julia_channel(state: Path, tmp_path: Pat
     monkeypatch.setenv("PATH", path)
 
     assert warmd.daemon("toy") == 0
-    assert (tmp_path / "calls").read_text().split() == ["+fork"]
+    assert set((tmp_path / "calls").read_text().split()) == {"+fork"}
 
 
 def test_the_daemon_stacks_the_preload_environments_and_warmd(state: Path, tmp_path: Path) -> None:
@@ -1145,7 +1152,7 @@ def test_the_daemon_starts_without_an_image_of_another_julia_and_says_so_once(st
 
 def test_the_daemon_starts_without_an_image_when_none_is_installed_and_says_so_once(state: Path, tmp_path: Path) -> None:
     make_repo(state / "toy" / "tree")
-    path = fake_julia(tmp_path, f'echo "$WARMD_IMAGE $ARGV" >> {tmp_path / "calls"}\n[[ $* == *serve* ]] && touch "$WARMD_STATUS"\nexit 0')
+    path = fake_julia(tmp_path, f'[[ $* == *serve* ]] && echo "$WARMD_IMAGE $ARGV" >> {tmp_path / "calls"} && touch "$WARMD_STATUS"\nexit 0')
     done = start(state, WARMD_THREADS="2", PATH=path)
     assert done.returncode == 0 and "--sysimage" not in (tmp_path / "calls").read_text() and (tmp_path / "calls").read_text().startswith("none ")
     assert done.stderr.count("starting without a system image: no system image installed") == 1

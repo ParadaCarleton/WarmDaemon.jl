@@ -54,7 +54,7 @@ WAIT_SECONDS = int(os.environ.get("WARMD_WAIT_SECONDS", 7200))
 OBJECT_CACHE_BYTES = 2 * 2**30
 STOP_REPLY_SECONDS = 720  # past `KILL_SECONDS` of `src/request.jl`, also of a daemon that an older version started
 DAEMON_ABSENCE_SECONDS = 90
-SKIPPED_ENV = {"JULIA_LOAD_PATH", "JULIA_PROJECT", "JULIA_DEPOT_PATH", "PWD", "OLDPWD", "_", "SHLVL",
+SKIPPED_ENV = {"JULIA_LOAD_PATH", "JULIA_PROJECT", "JULIA_DEPOT_PATH", "JULIA_OBJCACHE_PATH", "JULIA_OBJCACHE_CAPACITY", "PWD", "OLDPWD", "_", "SHLVL",
                "WARMD_CLIENT_PID", "WARMD_CLIENT_LEASE"}
 # Reply marks; src/request.jl defines the same.
 ACK_MARK, REVISE_MARK = b"\x1eWARMD-ACK\n", b"\x1eWARMD-REVISE\n"
@@ -1148,9 +1148,7 @@ def daemon(name: str) -> int:
                    "WARMD_PROJECT": str(project), "WARMD_TREE": str(home.tree), "WARMD_SOCKET": str(home.sock),
                    "WARMD_STATUS": str(home.status), "WARMD_JOB": str(home.job),
                    "WARMD_SKIPS": str(home.skips), "WARMD_LISTING": str(home.listing), "WARMD_SYNC_LOCK": str(home.sync_lock), "JULIA_LOAD_PATH": ":".join(load_path),
-                   "JULIA_NUM_PRECOMPILE_TASKS": threads,
-                   # Any Julia process that shares a cache folder shrinks it to its own limit, so the daemons use their own.
-                   "JULIA_OBJCACHE_PATH": str(STATE / "objcache"), "JULIA_OBJCACHE_CAPACITY": str(OBJECT_CACHE_BYTES)}
+                   "JULIA_NUM_PRECOMPILE_TASKS": threads}
     julia = ["julia", f"+{config.julia}"] if config.julia else ["julia"]
     # Julia marks on half of `-t` by default, which idles cores in allocation-heavy jobs; mark on all of them.
     try:
@@ -1165,7 +1163,11 @@ def daemon(name: str) -> int:
     environment["WARMD_SYNC_LOCK_FD"] = str(sync.fileno())
     with pin_image(home) as pinned:
         image = pinned.image
-        problem = image.problem or ("" if (built := julia_build(julia)) == image.julia else f"the image was built by Julia {image.julia}, and the daemon runs {built}")
+        built = julia_build(julia)
+        # Any Julia process that shares a cache folder shrinks it to its own limit, so the daemons use their own.
+        # A Julia with another version of the cache's database cannot open the file, so each minor version has a folder.
+        environment |= {"JULIA_OBJCACHE_PATH": str(STATE / "objcache" / ".".join(built.split(".")[:2])), "JULIA_OBJCACHE_CAPACITY": str(OBJECT_CACHE_BYTES)}
+        problem = image.problem or ("" if built == image.julia else f"the image was built by Julia {image.julia}, and the daemon runs {built}")
         environment["WARMD_IMAGE"] = f"rejected:{image.identity}" if problem and not image.problem else image.identity
         if problem:
             print(f"warmd daemon {name}: starting without a system image: {problem}", file=sys.stderr, flush=True)
