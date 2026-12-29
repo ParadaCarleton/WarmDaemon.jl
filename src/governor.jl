@@ -738,6 +738,35 @@ function governed(job::Job, governor::Governing = govern_host)::Int where {Job, 
     return failed && iszero(code) ? 1 : code
 end
 
+"""
+Share of the daemon's memory budget it may keep live between runs.
+Repeated edits can accumulate compiler state and increase collection time.
+"""
+const KEPT_SHARE = 0.2
+
+"""Read the collector's live-byte count before adding allocations since the last collection."""
+last_live_heap_bytes()::Integer = ccall(:jl_gc_live_bytes, Int64, ())
+
+"""Live bytes that this daemon's first run left, or `nothing` before the second run. A new process would keep as much again."""
+const FIRST_KEPT = Ref{Union{Nothing, Int}}(nothing)
+
+"""
+Return a restart reason if a full collection leaves the live heap over the threshold.
+The threshold is `KEPT_SHARE` of `budget`, or twice what the first run left if that is more, up to half of `budget`.
+Read the last collection's live-byte count first.
+Run a full collection when that count exceeds the threshold.
+"""
+function kept_memory_problem(budget::Integer = collection_limit(); live::Live = last_live_heap_bytes,
+                             collect_all::Collect = () -> GC.gc(true))::Union{Nothing, String} where {Live, Collect}
+    first_kept = @something FIRST_KEPT[] (FIRST_KEPT[] = live())
+    allowed = clamp(2 * first_kept, KEPT_SHARE * budget, budget / 2)
+    live() <= allowed && return nothing
+    collect_all()
+    kept = live()
+    kept <= allowed && return nothing
+    return "earlier runs left $(gib_text(kept)) of live memory, over the $(gib_text(round(Int, allowed))) allowed under a memory budget of $(gib_text(budget))"
+end
+
 """Wait for `task`; return whether it ended without an exception."""
 function succeeded(task::Task)::Bool
     try

@@ -912,3 +912,41 @@ end
         @test after.allocated_bytes - before.allocated_bytes >= bytes
     end
 end
+
+@testset "the restart reading uses bytes kept by the collection" begin
+    allocated = 256 * 1024
+    enabled = GC.enable(false)
+    try
+        before = G.last_live_heap_bytes()
+        Base.donotdelete(zeros(UInt8, allocated))
+        @test Base.gc_live_bytes() >= before + allocated
+        @test G.last_live_heap_bytes() == before
+    finally
+        GC.enable(enabled)
+    end
+end
+
+@testset "a daemon restarts only when a full collection leaves over a fifth of its memory budget live" begin
+    collections = Ref(0)
+    """Check a 25 GiB memory budget with the supplied live heap readings in GiB."""
+    function verdict(before::Real, after::Real; first_kept::Real = 1)::Union{Nothing, String}
+        collections[] = 0
+        G.FIRST_KEPT[] = first_kept * G.GIB
+        live = () -> round(Int, G.GIB * (iszero(collections[]) ? before : after))
+        return G.kept_memory_problem(25G.GIB; live, collect_all = () -> collections[] += 1)
+    end
+    @test verdict(4.9, 0) === nothing && iszero(collections[])
+    @test verdict(5, 0) === nothing && iszero(collections[])
+    @test verdict(9.0, 2.7) === nothing && isone(collections[])
+    @test verdict(9, 5) === nothing && isone(collections[])
+    @test verdict(9.0, 6.5) == "earlier runs left 6.5GiB of live memory, over the 5.0GiB allowed under a memory budget of 25.0GiB"
+    @test isone(collections[])
+    # A restart cannot help when one run alone leaves this much.
+    @test verdict(9, 6.5; first_kept = 6) === nothing && iszero(collections[])
+    @test verdict(13, 12.5; first_kept = 6) isa String
+    @test verdict(14, 13; first_kept = 11) isa String  # half of the budget is the most
+    G.FIRST_KEPT[] = nothing
+    @test G.kept_memory_problem(25G.GIB; live = () -> 6G.GIB, collect_all = error) === nothing
+    @test G.FIRST_KEPT[] == 6G.GIB
+    G.FIRST_KEPT[] = nothing
+end
