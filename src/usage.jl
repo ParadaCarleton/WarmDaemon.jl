@@ -171,6 +171,22 @@ function sources(tree::AbstractString, project::Union{Nothing, AbstractString}, 
     return found
 end
 
+"""
+`sources` with the names that a report gives to the files and functions of its frames, each worked out once.
+A long run has a few thousand of them in millions of frames. One task reads and fills the names.
+"""
+struct NamedSources{Own <: Sources} <: AbstractVector{Source}
+    sources::Own
+    files::Dict{Symbol, Union{Nothing, String}}
+    functions::Dict{Symbol, String}
+end
+NamedSources(own::Sources) = NamedSources(own, Dict{Symbol, Union{Nothing, String}}(), Dict{Symbol, String}())
+Base.size(own::NamedSources) = size(own.sources)
+Base.getindex(own::NamedSources, index::Int) = own.sources[index]
+
+own_file(frame::StackFrame, own::NamedSources)::Union{Nothing, String} =
+    frame.from_c ? nothing : get!(() -> own_file(frame, own.sources), own.files, frame.file)
+
 """The name in the report of the file of `frame` when it is Julia code of `own`, else `nothing`."""
 function own_file(frame::StackFrame, own::Sources)::Union{Nothing, String}
     frame.from_c && return nothing
@@ -270,7 +286,7 @@ Collect weighted sweeps from `data` and `lookup` returned by `Profile.retrieve`.
 Keep the samples from default threads.
 """
 function thread_ticks(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, own::Sources)::Vector{<:ThreadTick}
-    pool = Threads.threadpooltids(:default)
+    pool, own = Threads.threadpooltids(:default), NamedSources(own)
     clocks, samples = eltype(data)[], Vector{ThreadSample}[]
     each_profile_sample(data, lookup) do thread, asleep, frames, clock, sweep
         if sweep > length(clocks)

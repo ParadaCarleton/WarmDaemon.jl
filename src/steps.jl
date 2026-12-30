@@ -40,6 +40,10 @@ function function_name(func::Symbol)::String
     return String(holder[1])
 end
 
+"""The name of the function `func` in a report on `own`."""
+function_name(func::Symbol, ::Sources)::String = function_name(func)
+function_name(func::Symbol, own::NamedSources)::String = get!(() -> function_name(func), own.functions, func)
+
 """
 The functions of `own` on the stack `frames`, innermost first, each once.
 An anonymous function has no name to search for, so its time goes to the named function outside it. It stays where the stack has no named one but the script's top level.
@@ -51,7 +55,7 @@ function own_functions(frames::Frames, own::Sources)::Stack where {Frames}
         frame.func === Symbol("macro expansion") && continue
         file = own_file(frame, own)
         isnothing(file) && continue
-        key = FunctionKey(frame.func === Symbol("top-level scope") ? "top-level" : function_name(frame.func), file)
+        key = FunctionKey(frame.func === Symbol("top-level scope") ? "top-level" : function_name(frame.func, own), file)
         key in found || push!(found, key)
     end
     named = filter(key -> key.name != "anonymous function", found)
@@ -79,6 +83,22 @@ function incidence(samples::Samples, weights::AbstractVector{Weight})::Tuple{Dic
         end
     end
     return sets, calls
+end
+
+"""The distinct stacks of `stacks` in order, the summed weight of each, and the numbers of its samples."""
+function distinct(stacks::AbstractVector{Stack}, weights::AbstractVector{Weight})::@NamedTuple{stacks::Vector{Stack}, weights::Vector{Weight}, numbers::Vector{Vector{Int}}} where {Weight <: Real}
+    places, found = Dict{Stack, Int}(), (; stacks = Stack[], weights = Weight[], numbers = Vector{Int}[])
+    for (number, stack) in enumerate(stacks)
+        place = get!(places, stack) do
+            push!(found.stacks, stack)
+            push!(found.weights, zero(Weight))
+            push!(found.numbers, Int[])
+            length(found.stacks)
+        end
+        found.weights[place] += weights[number]
+        push!(found.numbers[place], number)
+    end
+    return found
 end
 
 """The summed weight of the samples numbered `numbers`."""
@@ -131,12 +151,13 @@ function function_lines(ticks::AbstractVector{<:ThreadTick})::Vector{String}
     samples = [(; tick.weight, stack = sample.stack::Stack) for tick in ticks for sample in tick.samples
                if !iszero(tick.weight) && is_busy(sample) && !isempty(sample.stack)]
     isempty(samples) && return String[]
-    weights, duration = [sample.weight for sample in samples], sum(tick -> tick.weight, ticks)
+    (; stacks, weights) = distinct([sample.stack for sample in samples], [sample.weight for sample in samples])
+    duration = sum(tick -> tick.weight, ticks)
     mean(weight::Real)::String = tenths(weight / duration)
     inside(group::Group)::eltype(weights) = weight_of(group.samples, weights)
-    groups = sort!(grouped(incidence(enumerate(sample.stack for sample in samples), weights)..., weights); by = inside, rev = true)
+    groups = sort!(grouped(incidence(enumerate(stacks), weights)..., weights); by = inside, rev = true)
     own = Dict{FunctionKey, eltype(weights)}()
-    foreach(sample -> own[first(sample.stack)] = get(own, first(sample.stack), zero(sample.weight)) + sample.weight, samples)
+    foreach((stack, weight) -> own[first(stack)] = get(own, first(stack), zero(weight)) + weight, stacks, weights)
     order = sort!(collect(keys(own)); by = key -> (-own[key], key.name, key.file))
     shown = ["$(label(group)) $(mean(inside(group)))" for group in Iterators.take(groups, TOP_FUNCTIONS)]
     alone = ["$(key.name) ($(key.file)) $(mean(own[key]))" for key in Iterators.take(order, TOP_FUNCTIONS)]
@@ -158,14 +179,15 @@ function serial_lines(ticks::AbstractVector{<:ThreadTick}, threads::Integer)::Ve
     stacks = [(; moment, stack = sample.stack::Stack) for (moment, tick) in enumerate(ticks)
               if length(tick.samples) == threads && active[moment] <= threads ÷ 2 for sample in tick.samples
               if is_busy(sample) && !isempty(sample.stack)]
-    stack_weights = [weights[occurrence.moment] for occurrence in stacks]
-    sets, calls = incidence(enumerate(occurrence.stack for occurrence in stacks), stack_weights)
+    unique_stacks = distinct([occurrence.stack for occurrence in stacks], [weights[occurrence.moment] for occurrence in stacks])
+    stack_weights = unique_stacks.weights
+    sets, calls = incidence(enumerate(unique_stacks.stacks), stack_weights)
     held(moments::BitSet)::eltype(weights) = weight_of(moments, weights)
     busy(moments::BitSet)::Real =
         sum(moment -> weights[moment] * active[moment], moments; init = zero(duration)) / held(moments)
     claimed, steps = BitSet(), Group[]
     for group in sort!(grouped(sets, calls, stack_weights); by = group -> weight_of(group.samples, stack_weights))
-        rest = BitSet(stacks[number].moment for number in group.samples if number ∉ claimed)
+        rest = BitSet(stacks[number].moment for place in group.samples if place ∉ claimed for number in unique_stacks.numbers[place])
         held(rest) >= SERIAL_SHARE * duration || continue
         push!(steps, Group(group.functions, rest))
         union!(claimed, group.samples)
