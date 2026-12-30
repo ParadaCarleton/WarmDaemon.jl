@@ -87,6 +87,27 @@ end
     @test sample.stack == [U.FunctionKey("solve", "src/solve.jl")]
 end
 
+@testset "a report names each file and function once, as it does without the saved names" begin
+    named = U.NamedSources(OWN)
+    solve, package = frame(:var"#solve##0", "$TREE/src/solve.jl"), frame(:mul!, "/depot/LinearAlgebra/src/matmul.jl")
+    native = frame(:solve, "$TREE/src/solve.jl"; from_c = true)
+    for stack in ((solve,), (package, solve), (native, package), (native, solve)), _ in 1:2
+        @test U.own_functions(stack, named) == U.own_functions(stack, OWN)
+        @test U.own_file.(stack, Ref(named)) == U.own_file.(stack, Ref(OWN))
+    end
+    @test named.files == Dict(solve.file => "src/solve.jl", package.file => nothing)
+    @test named.functions == Dict(solve.func => "solve")
+end
+
+@testset "equal stacks merge into one with their summed weight" begin
+    left, right = [U.FunctionKey("left", "a.jl")], [U.FunctionKey("right", "a.jl")]
+    merged = U.distinct(U.Stack[left, right, copy(left)], [1.0, 2.0, 4.0])
+    @test merged.stacks == [left, right]
+    @test merged.weights ≈ [5.0, 2.0]
+    @test merged.numbers == [[1, 3], [2]]
+    @test isempty(U.distinct(U.Stack[], Float64[]).stacks)
+end
+
 """A tick of `weight` with a thread in `file` for each of the `stacks`, and `idle` idle threads."""
 tick(stacks::AbstractVector{U.Stack}; weight::Real = 1.0, idle::Integer = 0, file::AbstractString = "a.jl")::U.ThreadTick =
     U.ThreadTick(weight, [[U.ThreadSample(:work, file, stack) for stack in stacks]; fill(U.ThreadSample(:idle, nothing, nothing), idle)])
