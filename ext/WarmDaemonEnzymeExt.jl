@@ -43,8 +43,9 @@ function outlived_derivatives(searched::UInt)::Vector{Code}
     derivatives = open_derivatives()
     callers = callers_below(derivatives)
     ended = Code[code for code in keys(callers) if code.max_world != OPEN_WORLD]
-    dispatch_worlds = IdDict{Type, UInt}()
-    append!(ended, filter(code -> any(edge -> has_changed(edge, max(searched, code.min_world), dispatch_worlds), code.edges), derivatives))
+    since(derivative::Code)::UInt = max(searched, derivative.min_world)
+    changes = MethodChanges(minimum(since, derivatives; init = OPEN_WORLD))
+    append!(ended, filter(derivative -> any(edge -> has_changed(edge, since(derivative), changes), derivative.edges), derivatives))
     reached = Base.IdSet{Code}()
     while !isempty(ended)
         code = pop!(ended)
@@ -55,17 +56,43 @@ function outlived_derivatives(searched::UInt)::Vector{Code}
     return filter(in(reached), derivatives)
 end
 
+"""The methods that one search found to be new, and its answers so far: by function type, and by signature."""
+struct MethodChanges
+    added::Vector{Method}
+    added_to::IdDict{Type, Vector{Method}}
+    dispatch_worlds::IdDict{Type, UInt}
+end
+
+"""Collect the methods that are newer than `world`."""
+function MethodChanges(world::UInt)
+    added = Method[]
+    Base.visit(method -> (method isa Method && method.primary_world > world && push!(added, method); nothing), Core.methodtable)
+    return MethodChanges(added, IdDict{Type, Vector{Method}}(), IdDict{Type, UInt}())
+end
+
 """
 Check whether the code of `edge` has ended, or whether a call of it has met another method since `world`.
 The replacement of a method ends the callers of its code and leaves that code open.
-`dispatch_worlds` keeps the answers of `dispatch_world`.
 """
-has_changed(edge::Code, world::UInt, dispatch_worlds::IdDict{Type, UInt})::Bool =
-    edge.max_world != OPEN_WORLD || has_changed(Base.get_ci_mi(edge), world, dispatch_worlds)
-has_changed(edge::Core.MethodInstance, world::UInt, dispatch_worlds::IdDict{Type, UInt})::Bool =
-    edge.def isa Method && has_changed(edge.specTypes, world, dispatch_worlds)
-has_changed(edge::Type, world::UInt, dispatch_worlds::IdDict{Type, UInt})::Bool = get!(() -> dispatch_world(edge), dispatch_worlds, edge) > world
-has_changed(@nospecialize(_), ::UInt, ::IdDict{Type, UInt})::Bool = false
+has_changed(edge::Code, world::UInt, changes::MethodChanges)::Bool = edge.max_world != OPEN_WORLD || has_changed(Base.get_ci_mi(edge), world, changes)
+has_changed(edge::Core.MethodInstance, world::UInt, changes::MethodChanges)::Bool =
+    edge.def isa Method && may_have_changed(edge.def, edge.specTypes, changes) && has_changed(edge.specTypes, world, changes)
+has_changed(edge::Type, world::UInt, changes::MethodChanges)::Bool = get!(() -> dispatch_world(edge), changes.dispatch_worlds, edge) > world
+has_changed(@nospecialize(_), ::UInt, ::MethodChanges)::Bool = false
+
+"""
+Check whether `method` lost its place in the method table, or a new method takes some calls of `signature`.
+If neither holds, the calls meet `method` still. The first lookup of each signature takes milliseconds, and this check avoids it.
+"""
+function may_have_changed(method::Method, @nospecialize(signature::Type), changes::MethodChanges)::Bool
+    iszero(method.dispatch_status & Core.Compiler.ReinferUtils.METHOD_SIG_LATEST_WHICH) && return true
+    called = function_type(signature)
+    added = get!(() -> filter(new -> typeintersect(function_type(new.sig), called) !== Union{}, changes.added), changes.added_to, called)
+    return any(new -> typeintersect(new.sig, signature) !== Union{}, added)
+end
+
+"""Return the type of the function that a call of `signature` calls."""
+function_type(@nospecialize(signature::Type))::Type = Base.rewrap_unionall(Base.unwrap_unionall(signature).parameters[1], signature)
 
 """Return the first world from which a call of `signature` meets the methods that it meets now."""
 function dispatch_world(@nospecialize(signature::Type))::UInt

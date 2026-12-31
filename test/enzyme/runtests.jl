@@ -15,6 +15,7 @@ outer(x::Float64)::Float64 = around(x, 2) * x
 unrelated(x::Float64)::Float64 = 3x
 
 double(x::Float64)::Float64 = 2x
+widened(x::Number)::Float64 = 2x
 narrowed(x::Number)::Float64 = 7x
 narrowed(x::Float64)::Float64 = 2x
 @noinline square(x::Float64)::Float64 = x^2
@@ -128,16 +129,18 @@ end
 slope_at(f::F, x::Float64) where {F} = level_and_slope(f, x)[2]
 
 @testset "a derivative is compiled again after a change of its own function or of code below a rule" begin
-    @test (slope_at(double, 2.0), slope_at(narrowed, 2.0), slope_at(tripled, 1.0), slope_at(fourthed, 1.0)) == (2, 2, 4, 5)
+    @test (slope_at(double, 2.0), slope_at(narrowed, 2.0), slope_at(widened, 2.0), slope_at(tripled, 1.0), slope_at(fourthed, 1.0)) == (2, 2, 2, 4, 5)
     @test isempty(journaled(W.announce_code_change!))
     hide_all!(Ext.open_derivatives())
     @eval double(x::Float64)::Float64 = 5x
     Base.delete_method(which(narrowed, (Float64,)))
+    @eval widened(x::Float64)::Float64 = 9x
     @eval @noinline weight()::Float64 = 10.0
     report = journaled(W.announce_code_change!)
-    @test occursin("double", report) && occursin("narrowed", report) && occursin("tripled", report) && !occursin("fourthed", report)
+    @test all(name -> occursin(name, report), ("double", "narrowed", "widened", "tripled")) && !occursin("fourthed", report)
     @test (@invokelatest slope_at(double, 2.0)) == 5
     @test (@invokelatest slope_at(narrowed, 2.0)) == 7
+    @test (@invokelatest slope_at(widened, 2.0)) == 9
     @test (@invokelatest slope_at(tripled, 1.0)) == 31
     @test (@invokelatest slope_at(fourthed, 1.0)) == 5
     @test isempty(journaled(W.announce_code_change!))
