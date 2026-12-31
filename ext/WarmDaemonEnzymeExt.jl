@@ -10,8 +10,12 @@ using WarmDaemon: WarmDaemon, journal
 const Code = Core.CodeInstance
 const OPEN_WORLD = typemax(UInt)
 
+"""The world of the last search. An open derivative was right in it, or was compiled after it."""
+const SEARCHED_WORLD = Ref{UInt}(0)
+
 """Register the search for outlived derivatives as a code change hook."""
 function __init__()::Nothing
+    SEARCHED_WORLD[] = Base.get_world_counter()
     push!(WarmDaemon.CODE_CHANGE_HOOKS, end_outlived_derivatives!)
     return nothing
 end
@@ -22,20 +26,25 @@ Report them in the journal: Julia or Enzyme missed the change of the code below 
 Call this function in the newest world, while no other task compiles.
 """
 function end_outlived_derivatives!()::Nothing
-    outlived = outlived_derivatives()
+    outlived = outlived_derivatives(SEARCHED_WORLD[])
     last_world = Base.get_world_counter() - 1
     foreach(derivative -> ccall(:jl_invalidate_code_instance, Cvoid, (Any, UInt), derivative, last_world), outlived)
     isempty(outlived) || journal("warmd: ended $(length(outlived)) derivatives that outlived their code, of ",
         join(sort!(unique!(map(differentiated, outlived))), ", "))
+    SEARCHED_WORLD[] = Base.get_world_counter()
     return nothing
 end
 
-"""Return the derivatives that hold in the newest world although code below them has ended or a call in it now meets another method."""
-function outlived_derivatives()::Vector{Code}
+"""
+Return the derivatives that hold in the newest world although code below them has ended, or a call has changed since the world `searched`.
+Julia ends the code below a derivative after each change, so the search checks the calls of the derivatives alone.
+"""
+function outlived_derivatives(searched::UInt)::Vector{Code}
     derivatives = open_derivatives()
     callers = callers_below(derivatives)
+    ended = Code[code for code in keys(callers) if code.max_world != OPEN_WORLD]
     dispatch_worlds = IdDict{Type, UInt}()
-    ended = Code[code for code in keys(callers) if is_outdated(code, dispatch_worlds)]
+    append!(ended, filter(code -> any(edge -> has_changed(edge, max(searched, code.min_world), dispatch_worlds), code.edges), derivatives))
     reached = Base.IdSet{Code}()
     while !isempty(ended)
         code = pop!(ended)
@@ -47,13 +56,10 @@ function outlived_derivatives()::Vector{Code}
 end
 
 """
-Check whether `code` has ended, calls code that has ended, or has a call that now meets another method.
+Check whether the code of `edge` has ended, or whether a call of it has met another method since `world`.
 The replacement of a method ends the callers of its code and leaves that code open.
+`dispatch_worlds` keeps the answers of `dispatch_world`.
 """
-is_outdated(code::Code, dispatch_worlds::IdDict{Type, UInt})::Bool =
-    code.max_world != OPEN_WORLD || any(edge -> has_changed(edge, code.min_world, dispatch_worlds), code.edges)
-
-"""Check whether `edge` of code from `world` has changed since. `dispatch_worlds` keeps the answers of `dispatch_world`."""
 has_changed(edge::Code, world::UInt, dispatch_worlds::IdDict{Type, UInt})::Bool =
     edge.max_world != OPEN_WORLD || has_changed(Base.get_ci_mi(edge), world, dispatch_worlds)
 has_changed(edge::Core.MethodInstance, world::UInt, dispatch_worlds::IdDict{Type, UInt})::Bool =
