@@ -19,6 +19,7 @@ Test = "8dfed614-e22c-5e08-85e1-65c5234f0b40"
 
 [weakdeps]
 CUDACore = "bd0ed864-bdfe-4181-a5ed-ce625a5fdea2"
+Enzyme = "7da242da-08ed-463a-9acd-ee780be4f1d9"
 Mooncake = "da2b9cff-9c12-43a0-ae48-6db2b0edb7d6"
 
 [sources]
@@ -28,11 +29,13 @@ Revise = {rev = "3ae384fcada93faec1c5e8b3a1bdb600ec2ce5b5", url = "https://githu
 
 [extensions]
 WarmDaemonCUDAExt = "CUDACore"
+WarmDaemonEnzymeExt = "Enzyme"
 WarmDaemonMooncakeExt = "Mooncake"
 
 [compat]
 CUDACore = "6"
 DaemonMode = "0.1.10"
+Enzyme = "0.13"
 Fallout = "0.5"
 Logging = "1"
 Mooncake = "0.5.27"
