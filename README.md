@@ -388,6 +388,8 @@ The daemon keeps timing history in `durations.toml` beside its status file.
 At the start of a run, one task compiles the GPU kernels that the run's GPU items launched before.
 The daemon keeps the list of each item's kernels in `kernels.toml` beside its status file.
 A kernel leaves the list when its item passes without it.
+`warmd run` does the same for a script, by its path. It loads the `gpu_packages` first if the script has listed kernels.
+A script that fails or is stopped keeps its list and adds the kernels that it launched.
 The runner compiles the bodies of the `:alone` items beside the shared items.
 
 After shared items finish, run `:alone` items one at a time.

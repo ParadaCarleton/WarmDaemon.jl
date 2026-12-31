@@ -1,5 +1,5 @@
 """
-Compile the GPU kernels of a run's items at its start, on one task beside the CPU items.
+Compile the GPU kernels of a run's items at its start, on one task beside the CPU items. A script counts as one item.
 The extension of a device library reports each kernel at its first launch and compiles a kernel without launching it.
 The list of each item's kernels stands beside the item durations, so a fresh daemon knows them.
 """
@@ -8,7 +8,7 @@ module Kernels
 using Base.ScopedValues: ScopedValue
 using ..WarmDaemon: read_runner_table, replace_runner_table
 
-public ITEM, COMPILER, compile_ahead, discard_uses!, finish!, load!, note_use!, record!, stop!
+public ITEM, COMPILER, compile_ahead, discard_uses!, finish!, has_kernels, load!, note_use!, record!, stop!
 
 """A kernel as Julia text: the type of its function, the type of its arguments and its compiler options."""
 const Kernel = @NamedTuple{callee::String, arguments::String, options::String}
@@ -140,6 +140,9 @@ function compile_listed!(compile::Function, kernel::Kernel)::Bool
         return false
     end
 end
+
+"""Whether an earlier run of `item` launched a kernel."""
+has_kernels(item::AbstractString)::Bool = @lock LOCK !isempty(get(LISTED, item, Kernel[]))
 
 """Start to compile the listed kernels of `items`, in their order. Return `nothing` without a device or a kernel."""
 function compile_ahead(items::AbstractVector{<:AbstractString})::Union{Nothing, Ahead}
