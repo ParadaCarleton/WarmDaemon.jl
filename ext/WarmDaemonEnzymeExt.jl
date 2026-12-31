@@ -30,11 +30,12 @@ function end_outlived_derivatives!()::Nothing
     return nothing
 end
 
-"""Return the derivatives that hold in the newest world although Enzyme's code of a function below them has ended."""
+"""Return the derivatives that hold in the newest world although code below them has ended or a call in it now meets another method."""
 function outlived_derivatives()::Vector{Code}
     derivatives = open_derivatives()
     callers = callers_below(derivatives)
-    ended = Code[code for code in keys(callers) if code.max_world != OPEN_WORLD]
+    dispatch_worlds = IdDict{Type, UInt}()
+    ended = Code[code for code in keys(callers) if is_outdated(code, dispatch_worlds)]
     reached = Base.IdSet{Code}()
     while !isempty(ended)
         code = pop!(ended)
@@ -43,6 +44,28 @@ function outlived_derivatives()::Vector{Code}
         append!(ended, callers[code])
     end
     return filter(in(reached), derivatives)
+end
+
+"""
+Check whether `code` has ended, calls code that has ended, or has a call that now meets another method.
+The replacement of a method ends the callers of its code and leaves that code open.
+"""
+is_outdated(code::Code, dispatch_worlds::IdDict{Type, UInt})::Bool =
+    code.max_world != OPEN_WORLD || any(edge -> has_changed(edge, code.min_world, dispatch_worlds), code.edges)
+
+"""Check whether `edge` of code from `world` has changed since. `dispatch_worlds` keeps the answers of `dispatch_world`."""
+has_changed(edge::Code, world::UInt, dispatch_worlds::IdDict{Type, UInt})::Bool =
+    edge.max_world != OPEN_WORLD || has_changed(Base.get_ci_mi(edge), world, dispatch_worlds)
+has_changed(edge::Core.MethodInstance, world::UInt, dispatch_worlds::IdDict{Type, UInt})::Bool =
+    edge.def isa Method && has_changed(edge.specTypes, world, dispatch_worlds)
+has_changed(edge::Type, world::UInt, dispatch_worlds::IdDict{Type, UInt})::Bool = get!(() -> dispatch_world(edge), dispatch_worlds, edge) > world
+has_changed(@nospecialize(_), ::UInt, ::IdDict{Type, UInt})::Bool = false
+
+"""Return the first world from which a call of `signature` meets the methods that it meets now."""
+function dispatch_world(@nospecialize(signature::Type))::UInt
+    first_world, last_world = Ref(typemin(UInt)), Ref(OPEN_WORLD)
+    Base._methods_by_ftype(signature, nothing, -1, Base.get_world_counter(), true, first_world, last_world, Ref{Int32}(0))
+    return first_world[]
 end
 
 """Return the code that Enzyme's generated entry points hold for the newest world."""

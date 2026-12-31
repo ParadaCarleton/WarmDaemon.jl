@@ -39,3 +39,19 @@ jobs:
         run: uv run --no-project --with pytest --with hypothesis python -m pytest -q -p no:cacheprovider test/test_warmd.py
         env:
           WARMD_JULIA_TESTS: "1"
+  enzyme:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      JULIA_LOAD_PATH: "@:${{ github.workspace }}:@stdlib"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: julia-actions/setup-julia@v2
+        with:
+          version: pre
+      - uses: julia-actions/cache@v2
+      - name: Search for outlived derivatives
+        run: |
+          julia --project=. -e 'using Pkg; Pkg.instantiate()'
+          julia --project=test/enzyme -e 'using Pkg; Pkg.instantiate()'
+          julia --project=test/enzyme -t2 test/enzyme/runtests.jl

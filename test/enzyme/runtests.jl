@@ -3,7 +3,7 @@
 # JULIA_LOAD_PATH="@:$PWD:@stdlib" julia --project=test/enzyme -e 'using Pkg; Pkg.instantiate()'
 # JULIA_LOAD_PATH="@:$PWD:@stdlib" julia --project=test/enzyme -t2 test/enzyme/runtests.jl
 using Test
-using Enzyme: Enzyme, Active, Const, Forward, ForwardWithPrimal, Reverse, ReverseWithPrimal, autodiff, autodiff_deferred, Duplicated
+using Enzyme: Enzyme, Active, Annotation, Const, EnzymeRules, Forward, ForwardWithPrimal, Reverse, ReverseWithPrimal, autodiff, autodiff_deferred, Duplicated
 using WarmDaemon: WarmDaemon as W
 
 const Ext = Base.get_extension(W, :WarmDaemonEnzymeExt)
@@ -13,6 +13,23 @@ const Ext = Base.get_extension(W, :WarmDaemonEnzymeExt)
 @noinline around(x::Float64, depth::Int)::Float64 = middle(x, depth) + 1
 outer(x::Float64)::Float64 = around(x, 2) * x
 unrelated(x::Float64)::Float64 = 3x
+
+double(x::Float64)::Float64 = 2x
+@noinline square(x::Float64)::Float64 = x^2
+squared(x::Float64)::Float64 = square(x) + x
+EnzymeRules.augmented_primal(config::EnzymeRules.RevConfigWidth{1}, ::Const{typeof(square)}, ::Type{<:Annotation}, x::Active{Float64}) =
+    EnzymeRules.AugmentedReturn(EnzymeRules.needs_primal(config) ? square(x.val) : nothing, nothing, x.val)
+EnzymeRules.reverse(::EnzymeRules.RevConfigWidth{1}, ::Const{typeof(square)}, dret::Active, tape, x::Active{Float64}) = (2tape * dret.val,)
+@noinline cube(x::Float64)::Float64 = x^3
+cubed(x::Float64)::Float64 = cube(x) + x
+@noinline weight()::Float64 = 1.0
+@noinline triple(x::Float64)::Float64 = 3x
+tripled(x::Float64)::Float64 = triple(x) + x
+EnzymeRules.augmented_primal(config::EnzymeRules.RevConfigWidth{1}, ::Const{typeof(triple)}, ::Type{<:Annotation}, x::Active{Float64}) =
+    EnzymeRules.AugmentedReturn(EnzymeRules.needs_primal(config) ? triple(x.val) : nothing, nothing, nothing)
+EnzymeRules.reverse(::EnzymeRules.RevConfigWidth{1}, ::Const{typeof(triple)}, dret::Active, tape, x::Active{Float64}) = (3weight() * dret.val,)
+@noinline fourth(x::Float64)::Float64 = x^4
+fourthed(x::Float64)::Float64 = fourth(x) + x
 
 level_and_slope(f::F, x::Float64) where {F} = (((slope,), level) = autodiff(ReverseWithPrimal, Const(f), Active, Active(x)); (level, slope))
 forward_level(f::F, x::Float64) where {F} = last(autodiff(ForwardWithPrimal, Const(f), Duplicated(x, 1.0)))
@@ -71,4 +88,66 @@ end
     @eval @noinline inner(x::Float64)::Float64 = 7x
     @test isempty(journaled(W.announce_code_change!))
     @test (@invokelatest level_and_slope(outer, 1.5)) == ((@invokelatest outer(1.5)), 14 * 1.5 + 3)
+end
+
+"""Make all code and the method table forget `derivatives`, so no change of any code reaches them."""
+function hide_all!(derivatives::Vector{Core.CodeInstance})::Nothing
+    hidden, seen, waiting = Base.IdSet{Any}(derivatives), Base.IdSet{Any}(), copy(derivatives)
+    while !isempty(waiting)
+        code = pop!(waiting)
+        code in seen && continue
+        push!(seen, code)
+        for edge in code.edges
+            edge isa Core.CodeInstance && push!(waiting, edge)
+            instance = edge isa Core.CodeInstance ? Base.get_ci_mi(edge) : edge
+            instance isa Core.MethodInstance && isdefined(instance, :backedges) && filter!(caller -> caller ∉ hidden, instance.backedges)
+        end
+    end
+    forget!(Core.methodtable.backedges, hidden)
+    return nothing
+end
+
+"""Remove `hidden` from the method table's nested list of callers."""
+function forget!(entries::AbstractVector, hidden::Base.IdSet{Any})::Nothing
+    for index in eachindex(entries)
+        isassigned(entries, index) || continue
+        entry = entries[index]
+        if entry isa Memory{Any}
+            forget!(entry, hidden)
+        elseif entry isa Vector{Any}
+            filter!(caller -> caller ∉ hidden, entry)
+        elseif entry isa Core.CodeInstance && entry in hidden
+            entries[index] = nothing
+        end
+    end
+    return nothing
+end
+
+slope_at(f::F, x::Float64) where {F} = level_and_slope(f, x)[2]
+
+@testset "a derivative is compiled again after a change of its own function or of code below a rule" begin
+    @test (slope_at(double, 2.0), slope_at(tripled, 1.0), slope_at(fourthed, 1.0)) == (2, 4, 5)
+    @test isempty(journaled(W.announce_code_change!))
+    hide_all!(Ext.open_derivatives())
+    @eval double(x::Float64)::Float64 = 5x
+    @eval @noinline weight()::Float64 = 10.0
+    report = journaled(W.announce_code_change!)
+    @test occursin("double", report) && occursin("tripled", report) && !occursin("fourthed", report)
+    @test (@invokelatest slope_at(double, 2.0)) == 5
+    @test (@invokelatest slope_at(tripled, 1.0)) == 31
+    @test (@invokelatest slope_at(fourthed, 1.0)) == 5
+    @test isempty(journaled(W.announce_code_change!))
+end
+
+# Enzyme makes each derivative depend on all rules, so a new rule ends the derivatives of functions without one too.
+@testset "a derivative is compiled again after a rule is $change" for (change, f, x, before, after, rule) in (
+        ("replaced", squared, 3.0, 7, 301, :(EnzymeRules.reverse(::EnzymeRules.RevConfigWidth{1}, ::Const{typeof(square)}, dret::Active, tape, x::Active{Float64}) = (100tape * dret.val,))),
+        ("added", cubed, 2.0, 13, 1, :(EnzymeRules.inactive(::typeof(cube), ::Vararg)::Nothing = nothing)))
+    @test (@invokelatest slope_at(f, x)) == before
+    @test isempty(journaled(W.announce_code_change!))
+    hide_all!(Ext.open_derivatives())
+    Core.eval(@__MODULE__, rule)
+    @test occursin(string(nameof(f)), journaled(W.announce_code_change!))
+    @test (@invokelatest slope_at(f, x)) == after
+    @test isempty(journaled(W.announce_code_change!))
 end
