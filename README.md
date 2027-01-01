@@ -384,6 +384,8 @@ julia --project=/path/to/tree/package/test -t auto --trace-compile=trace.jl \
 ## Item order
 
 Within each lane, workers prefer items without a recorded duration, then the longest eligible items.
+In a new daemon, the first shared item of a file runs without the file's other items while items of other files wait.
+It compiles the functions that the file's items share. The others would hold their threads and wait for them.
 The daemon keeps timing history in `durations.toml` beside its status file.
 `install.sh` seeds the file from the installing machine when the destination box has no copy.
 

@@ -525,15 +525,54 @@ function start_shared_item!(progress::Progress, each::Prepared, stopping::Thread
     return Threads.@spawn run_shared_item!(progress, each, stopping, left, ended)
 end
 
+"""The files with an item that ended in this process. The code that their items share is compiled."""
+const COMPILED_FILES = Set{String}()
+
 """
-Start one worker per available thread and take shared items in priority order.
+The shared items that wait for a worker, in priority order.
+`compiling` holds each file whose first item in this process runs now. Protect all fields and `COMPILED_FILES` with `lock`.
+"""
+struct ItemQueue
+    waiting::Vector{Prepared}
+    compiling::Set{String}
+    lock::ReentrantLock
+end
+ItemQueue(items::AbstractVector{Prepared})::ItemQueue = ItemQueue(copy(items), Set{String}(), ReentrantLock())
+
+"""
+Take the first waiting item whose file is not in `compiling`, or the first waiting item if each file is.
+Items of one file need the same functions. While one item compiles them, the others would hold their threads and wait.
+Return `nothing` if no item waits.
+"""
+function take_item!(queue::ItemQueue)::Union{Nothing, Prepared}
+    return @lock queue.lock begin
+        isempty(queue.waiting) && return nothing
+        place = findfirst(each -> each.item.file ∉ queue.compiling, queue.waiting)
+        each = popat!(queue.waiting, something(place, firstindex(queue.waiting)))
+        # An item without a body runs nothing, so it compiles nothing for the others.
+        isnothing(each.body) || each.item.file in COMPILED_FILES || push!(queue.compiling, each.item.file)
+        each
+    end
+end
+
+"""Note that `each` ended, so that the other items of its file can run side by side."""
+function release_file!(queue::ItemQueue, each::Prepared)::Nothing
+    isnothing(each.body) && return nothing
+    @lock queue.lock begin
+        push!(COMPILED_FILES, each.item.file)
+        delete!(queue.compiling, each.item.file)
+    end
+    return nothing
+end
+
+"""
+Start one worker per available thread and take shared items in the order of `take_item!`.
 Use one worker for a nonempty GPU lane, then let it take shared CPU items.
 Stop assigning work after an interrupt or worker failure.
 Return counters and item seconds through the end of the shared CPU items.
 """
 function run_together!(progress::Progress, lane::AbstractVector{Prepared}, shared::AbstractVector{Prepared})::@NamedTuple{ended::SharedEnd, item_seconds::Float64}
-    next_shared = Threads.Atomic{Int}(firstindex(shared))
-    last_shared = lastindex(shared)
+    queue = ItemQueue(shared)
     stopping = Threads.Atomic{Bool}(false)
     left, ended = Threads.Atomic{Int}(length(shared)), Ref(shared_end_counters())
     lane_timings = ItemTiming[]
@@ -553,10 +592,11 @@ function run_together!(progress::Progress, lane::AbstractVector{Prepared}, share
     function take_shared()::Float64
         seconds = 0.0
         while !stopping[]
-            index = Threads.atomic_add!(next_shared, 1)
-            (index > last_shared || stopping[]) && break
-            started = start_shared_item!(progress, shared[index], stopping, left, ended)
+            each = take_item!(queue)
+            (isnothing(each) || stopping[]) && break
+            started = start_shared_item!(progress, each, stopping, left, ended)
             timing = started isa Task ? fetch(started)::Union{Nothing, ItemTiming} : started
+            release_file!(queue, each)
             isnothing(timing) && break
             seconds += timing.stopped - timing.started
         end
