@@ -191,19 +191,19 @@ The report assigns each sampled allocation to the innermost project function on 
 It ranks those functions by estimated bytes and gives each estimate's standard error.
 
 - The profile covers the items that run together. It stops before the `:alone` items, because those may measure time or allocations.
-- The samplers read each thread's stack once a second and keep 1 allocation in a million.
+- The samplers read each thread's stack once a second and keep about one allocation for each 256 MiB.
 - `ITEMS-time.folded` weights each stack in millionths of a mean profiler sweep.
-- `ITEMS-allocations.folded` weights each stack by the sampled bytes.
+- `ITEMS-allocations.folded` weights each stack by its estimated bytes.
 - `ITEMS` is `AllItems`, `CpuItems` or `GpuItems`. The warm rerun of a cold suite writes `CpuItems`.
 - The files go to `out/profile` in a boxrun job. Elsewhere they go to `~/.local/state/warmd/NAME/profile`.
 - Open a file in a flamegraph viewer that reads folded stacks, such as <https://speedscope.app>.
 - The runner isolates items and setups that name `Profile` or `@profile`.
 - Tag an item `:alone` if it calls a profiler through an indirect reference.
 - `WARMD_SAMPLE=no` turns the profile off. It is off by default on macOS, where samples cost more.
-- Allocation sampling requires a Julia build that waits for in-flight recorders to stop. Julia 1.13 runs the time sampler only.
+- Allocation sampling requires a Julia build whose `Profile.Allocs.start` takes `bytes_per_sample`. Other builds run the time sampler only.
 
-The allocation sampler keeps 1 in a million allocations, whatever their size.
-A few large arrays can therefore decide a function's bytes. Read the standard error before you rank two functions.
+The allocation sampler keeps an allocation of `size` bytes with probability `min(1, size / 256 MiB)`.
+Each smaller allocation that it keeps stands for 256 MiB, so one sample never decides a large function's bytes.
 
 ## Collector
 
