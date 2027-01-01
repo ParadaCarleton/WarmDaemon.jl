@@ -56,7 +56,7 @@ function compile_kernel(callee::Type, arguments::Type, options::NamedTuple)::Boo
 end
 
 """
-Report each kernel to `WarmDaemon.Kernels` where CUDA.jl links it for its first launch.
+Report each kernel to `WarmDaemon.Kernels` where CUDA.jl links it for its first launch, with the seconds that this took.
 GPUCompiler's compile hook would report it too, but turns off the launch cache while it is set.
 A CUDA.jl without `KernelLinker` reports nothing, so no kernel is compiled ahead.
 """
@@ -64,8 +64,12 @@ function report_kernels()::Nothing
     isdefined(CUDACore, :KernelLinker) || return nothing
     Core.eval(CUDACore, quote
         function (linker::KernelLinker)()
-            $(WarmDaemon.Kernels.note_use!)(linker.ft, linker.tt, linker.kw)
-            return cufunction_link(methodinstance(linker.ft, linker.tt); linker.kw...)
+            start = time_ns()
+            try
+                return cufunction_link(methodinstance(linker.ft, linker.tt); linker.kw...)
+            finally
+                $(WarmDaemon.Kernels.note_use!)(linker.ft, linker.tt, linker.kw, (time_ns() - start) / 1e9)
+            end
         end
     end)
     WarmDaemon.note_own_method!(Tuple{CUDACore.KernelLinker})

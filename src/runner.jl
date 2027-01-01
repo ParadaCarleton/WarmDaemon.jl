@@ -723,6 +723,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
         built > 0 && println("WARMD-KERNELS compiled $built GPU kernels ahead of their items")
         foreach(each -> cd(() -> run_alone_item!(progress, each), "."), alone)
         passed = Set{String}(each.item.name for each in prepared if !isnothing(each.body) && all_passed(each.testset))
+        foreach(println, Kernels.slow_launches())
         Base.invokelatest(Kernels.record!, passed)
     finally
         try

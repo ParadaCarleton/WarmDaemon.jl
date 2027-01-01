@@ -25,6 +25,7 @@ end
     """Launch the fill kernel on every element of `out`."""
     launch(number::Real)::Nothing = (@cuda threads = length(out) fill_all!(out, number); nothing)
     Base.ScopedValues.with(() -> launch(number), W.Kernels.ITEM => "fills")
+    @test only(W.Kernels.USES).seconds > 0
     W.Kernels.record!(Set(["fills"]))
     @test Array(out) == fill(number, length(out))
     kernel = only(W.Kernels.LISTED["fills"])

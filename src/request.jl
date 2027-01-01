@@ -107,7 +107,10 @@ function with_kernels_ahead(work::F, script::String, gpu_packages::AbstractVecto
         Kernels.stop!(ahead)
         built = Kernels.finish!(ahead)
         # The stream of a client that left is closed.
-        built > 0 && !CLIENT_LEFT[] && println("WARMD-KERNELS compiled $built GPU kernels ahead of the script")
+        if !CLIENT_LEFT[]
+            built > 0 && println("WARMD-KERNELS compiled $built GPU kernels ahead of the script")
+            foreach(println, Kernels.slow_launches())
+        end
         Base.invokelatest(Kernels.record!, passed)
     end
 end
