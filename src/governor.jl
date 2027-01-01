@@ -5,7 +5,7 @@ Releases use the headroom the kernel reports.
 A nonzero increment sets the next collection target relative to the heap left after a collection.
 During detected swap bursts, the step counts only the headroom the kernel reports.
 An automatic collection restores Julia's adaptive sizing after the increment changes to zero.
-Sustained compilation holds the step at the smallest one: a large step can spread compiler objects over pages that the process keeps.
+Sustained compilation limits the step to a third of the live heap: a large step can spread compiler objects over pages that the process keeps.
 The governor runs while a job runs: between jobs another program holds the box's CPUs.
 Each job appends its decisions to `governor.log` beside the daemon's status file.
 """
@@ -28,7 +28,7 @@ const SWAP_RATE = 16 * 2^20  # bytes swapped out per second that count as swappi
 """The byte limits of a governor."""
 @kwdef struct Limits{Share <: Real}
     reserve::Int = 2GIB  # free memory left alone
-    smallest::Int = GIB  # a smaller step collects more often than Julia's default; also the step while a job compiles
+    smallest::Int = GIB  # a smaller step collects more often than Julia's default
     largest::Int = 4GIB
     pressure::Int = GIB  # with less free memory, release memory
     guard_share::Share = 0.1  # share of RAM that does not count as free: a system memory guard acts below it
@@ -48,16 +48,23 @@ const LIMITS = Ref{Limits}(Limits())
 disabled(limits::Limits)::Bool = iszero(limits.largest) && iszero(limits.pressure)
 
 """
-Take half the free memory above the reserve as the collector step, within the smallest and the largest step.
-The smallest step is also the largest while the job compiles.
+The largest step that the job may have now: `limits.largest`, or a third of the `live` heap while it compiles, and at least the smallest step.
+Julia's own step is 1.0 to 1.6 GiB at 4 to 5 GiB live in a cold test run.
+It leaves the sweep out of a collection's cost, so it can fall under 300 MiB when the sweep dominates.
+"""
+step_ceiling(limits::Limits, live::Integer, compiling::Bool)::Int =
+    compiling ? clamp(Int(live) ÷ 3, limits.smallest, max(limits.smallest, limits.largest)) : limits.largest
+
+"""
+Take half the free memory above the reserve as the collector step, from the smallest step to the `ceiling`.
 Return zero if the free memory above the reserve is below the smallest step.
 Return zero if the largest step is below the smallest step.
 """
-function bounded_step(free::Integer, limits::Limits; compiling::Bool = false)::Integer
+function bounded_step(free::Integer, limits::Limits; ceiling::Integer = limits.largest)::Integer
     free <= limits.reserve && return 0
     spare = free - limits.reserve
     min(spare, limits.largest) < limits.smallest && return 0
-    return Int(clamp(spare ÷ 2, limits.smallest, compiling ? limits.smallest : limits.largest))
+    return Int(clamp(spare ÷ 2, limits.smallest, ceiling))
 end
 
 """
@@ -448,20 +455,21 @@ end
 """
 Choose a step and an action.
 Keep the largest increment that may still be in the collector's target.
-Collect if that increment exceeds the free memory, or if the job starts to compile under a larger step than it may now have.
+Collect if that increment exceeds the free memory, or is over twice the step while the job compiles.
+The live heap moves the step of a job that compiles, so a small drop of the step collects nothing.
 Use kernel headroom to decide releases.
 Count reusable memory toward the increment outside a swap burst.
 Return the decision and state for the next reading.
 """
 function decide(headroom::Integer, reusable::Integer, swapping::Bool, memory::NamedTuple, now::Integer, limits::Limits;
-                compiling::Bool = false)::NamedTuple
+                compiling::Bool = false, live::Integer = 0)::NamedTuple
     free = collector_headroom(headroom, reusable, swapping)
-    step = bounded_step(free, limits; compiling)
+    step = bounded_step(free, limits; ceiling = step_ceiling(limits, live, compiling))
     largest = max(memory.largest, step)
     fruitless = headroom < limits.pressure ? memory.fruitless : 0
     release_due(headroom, memory, now, limits) &&
         return (; step, wanted = :release, memory = (; memory.released, largest = step, fruitless))
-    !iszero(largest) && largest > (compiling ? step : free) && return (; step, wanted = :collect, memory = (; memory.released, largest = step, fruitless))
+    !iszero(largest) && largest > (compiling && !iszero(step) ? min(free, 2step) : free) && return (; step, wanted = :collect, memory = (; memory.released, largest = step, fruitless))
     return (; step, wanted = :none, memory = (; memory.released, largest, fruitless))
 end
 
@@ -511,7 +519,7 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
     releasing = release_due(headroom, memory, now, limits)
     gap = releasing ? TRIM_GAP : release_gap(fruitless_trims)
     if trim_due(held, swap.swapping || releasing, trimmed, now, limits; gap)
-        trim_step = bounded_step(collector_headroom(headroom, held, swap.swapping), limits; compile.compiling)
+        trim_step = bounded_step(collector_headroom(headroom, held, swap.swapping), limits; ceiling = step_ceiling(limits, live, compile.compiling))
         set_increment(trim_step)
         # A collection during the trim can use this increment.
         memory = (; memory..., largest = max(memory.largest, trim_step))
@@ -529,7 +537,7 @@ function turn!(mount::AbstractString, group::AbstractString, set_increment::Sett
         headroom = kernel_headroom(mount, group, host.available, limits)
     end
     previous_largest = memory.largest
-    (; step, wanted, memory) = decide(headroom, held, swap.swapping, memory, now, limits; compile.compiling)
+    (; step, wanted, memory) = decide(headroom, held, swap.swapping, memory, now, limits; compile.compiling, live)
     set_increment(step)
     if wanted === :collect || (wanted === :release && previous_largest > step)
         collect_for_target()

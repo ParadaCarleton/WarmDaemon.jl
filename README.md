@@ -210,10 +210,10 @@ A few large arrays can therefore decide a function's bytes. Read the standard er
 The daemon adjusts Julia's heap target increment based on available memory on Linux and macOS.
 It does this while a `warmd run` or `warmd test` job runs.
 This lets the heap grow further between collections when memory is available.
-Two consecutive readings with compiling tasks hold the step at its smallest size, 1 GiB by default.
+Two consecutive readings with compiling tasks limit the step to a third of the live heap, but to no less than 1 GiB by default.
 A large step can spread the compiler's objects over pages that the process keeps.
-Julia's own step is often under 400 MiB, and the other threads of the job would then stop for a collection many times a second.
-The governor collects when it enters this mode with a larger increment still possible.
+Julia's own step can fall under 300 MiB, and the other threads of the job then stop for a collection many times a second.
+The governor collects when it enters this mode with an increment of over twice the step still possible.
 The mode ends two seconds after the last reading with compiling tasks.
 This rule applies on Julia builds with `Base.compiling_task_count`.
 During a detected swap burst, the governor counts only the free memory that the kernel reports.
@@ -250,7 +250,7 @@ During a governed job, read `governor.log` in the daemon's state directory, for 
 The governor logs changes between zero and positive increments, collections, releases, and trims.
 It also logs a reading after 30 seconds without a log entry.
 Each reading includes the increment, free memory, reusable memory, live heap, swap state, and action.
-`compile_override=yes` means the governor holds the increment at its smallest size because of current or recent compilation.
+`compile_override=yes` means the governor limits the increment to a third of the live heap because of current or recent compilation.
 It also gives the bytes and seconds of a trim and of a release.
 The collector's counters run from the start of the daemon.
 They count collections, nanoseconds by phase, and bytes allocated by Julia.
