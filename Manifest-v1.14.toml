@@ -4,7 +4,7 @@ environment_id = "0f3b9e47-3bab-4ec9-95cc-38b67b2e5215"
 environment_name = "WarmDaemon"
 julia_version = "1.14.0-rc1"
 manifest_format = "2.2"
-project_hash = "00c7ff03a92cc289ef31f39228ced9a1fbb8b7b4"
+project_hash = "68bd7d00321c4d0fa9b4be91cb2f5ea602c1ac74"
 
 [[deps.ArgTools]]
 uuid = "0dad84c5-d112-42e6-8d28-ef12dabb789f"
@@ -600,6 +600,7 @@ version = "0.1.0"
 
     [deps.WarmDaemon.extensions]
     WarmDaemonCUDAExt = "CUDACore"
+    WarmDaemonEnzymeExt = "Enzyme"
     WarmDaemonMooncakeExt = "Mooncake"
 
     [deps.WarmDaemon.julia]
@@ -607,6 +608,7 @@ version = "0.1.0"
 
     [deps.WarmDaemon.weakdeps]
     CUDACore = "bd0ed864-bdfe-4181-a5ed-ce625a5fdea2"
+    Enzyme = "7da242da-08ed-463a-9acd-ee780be4f1d9"
     Mooncake = "da2b9cff-9c12-43a0-ae48-6db2b0edb7d6"
 
 [[deps.Zlib_jll]]

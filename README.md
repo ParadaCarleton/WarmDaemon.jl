@@ -299,6 +299,8 @@ WarmDaemon.Governor.LIMITS[] = WarmDaemon.Governor.Limits(; largest = 0, pressur
 - After the first edit, the daemon loads waiting extensions that depend on the tree's packages from source. A compile worker would build them against the code from before the edits.
 - The daemon calls `WarmDaemon.CODE_CHANGE_HOOKS` after it applies an edit or deletes methods a script lent to other modules.
 - The Mooncake hook clears its shared interpreter caches. Rebuild prepared caches kept in package globals after an edit.
+- The Enzyme hook ends each derivative that outlived the code it was compiled from. The next call compiles it again. The journal names the function of each one.
+- Such a derivative rests on code that has ended, or itself has a call that has met another method since the last search. A new or replaced Enzyme rule ends all derivatives, since Enzyme makes each one depend on every rule.
 - A revision that fails after it began applying edits leaves definitions half-applied. The next request restarts the daemon cold.
 - Before applying edits, warmd parses changed tracked sources and follows top-level includes with literal paths.
 - The check also lowers each statement whose macros only rewrite code, such as `@inbounds`. It leaves package macros, `@enum`, `@static` and new modules to Revise.
