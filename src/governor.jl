@@ -5,8 +5,7 @@ Releases use the headroom the kernel reports.
 A nonzero increment sets the next collection target relative to the heap left after a collection.
 During detected swap bursts, the step counts only the headroom the kernel reports.
 An automatic collection restores Julia's adaptive sizing after the increment changes to zero.
-Sustained compilation leaves the step to Julia.
-A large step can spread compiler objects over pages that the process keeps.
+Sustained compilation holds the step at the smallest one: a large step can spread compiler objects over pages that the process keeps.
 The governor runs while a job runs: between jobs another program holds the box's CPUs.
 Each job appends its decisions to `governor.log` beside the daemon's status file.
 """
@@ -29,7 +28,7 @@ const SWAP_RATE = 16 * 2^20  # bytes swapped out per second that count as swappi
 """The byte limits of a governor."""
 @kwdef struct Limits{Share <: Real}
     reserve::Int = 2GIB  # free memory left alone
-    smallest::Int = GIB  # a smaller step collects more often than Julia's default
+    smallest::Int = GIB  # a smaller step collects more often than Julia's default; also the step while a job compiles
     largest::Int = 4GIB
     pressure::Int = GIB  # with less free memory, release memory
     guard_share::Share = 0.1  # share of RAM that does not count as free: a system memory guard acts below it
@@ -50,15 +49,15 @@ disabled(limits::Limits)::Bool = iszero(limits.largest) && iszero(limits.pressur
 
 """
 Take half the free memory above the reserve as the collector step, within the smallest and the largest step.
-Return zero during the compilation override.
+The smallest step is also the largest while the job compiles.
 Return zero if the free memory above the reserve is below the smallest step.
 Return zero if the largest step is below the smallest step.
 """
 function bounded_step(free::Integer, limits::Limits; compiling::Bool = false)::Integer
-    (compiling || free <= limits.reserve) && return 0
+    free <= limits.reserve && return 0
     spare = free - limits.reserve
     min(spare, limits.largest) < limits.smallest && return 0
-    return Int(clamp(spare ÷ 2, limits.smallest, limits.largest))
+    return Int(clamp(spare ÷ 2, limits.smallest, compiling ? limits.smallest : limits.largest))
 end
 
 """
@@ -448,9 +447,8 @@ end
 
 """
 Choose a step and an action.
-While the job is `compiling`, the step is zero, which leaves the target to Julia.
 Keep the largest increment that may still be in the collector's target.
-Collect if that increment exceeds the free memory, or if the job starts to compile under it.
+Collect if that increment exceeds the free memory, or if the job starts to compile under a larger step than it may now have.
 Use kernel headroom to decide releases.
 Count reusable memory toward the increment outside a swap burst.
 Return the decision and state for the next reading.
@@ -463,7 +461,7 @@ function decide(headroom::Integer, reusable::Integer, swapping::Bool, memory::Na
     fruitless = headroom < limits.pressure ? memory.fruitless : 0
     release_due(headroom, memory, now, limits) &&
         return (; step, wanted = :release, memory = (; memory.released, largest = step, fruitless))
-    !iszero(largest) && (compiling || largest > free) && return (; step, wanted = :collect, memory = (; memory.released, largest = step, fruitless))
+    !iszero(largest) && largest > (compiling ? step : free) && return (; step, wanted = :collect, memory = (; memory.released, largest = step, fruitless))
     return (; step, wanted = :none, memory = (; memory.released, largest, fruitless))
 end
 

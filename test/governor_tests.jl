@@ -88,7 +88,7 @@ end
     @test G.decide(4gib - 1, 0, false, past_free.memory, second, defaults).wanted === :none
 end
 
-@testset "Julia sizes the collector's step while a job compiles" begin
+@testset "The collector's step is the smallest one while a job compiles" begin
     """Take turns `seconds` apart with `counts` compiling tasks. Return each turn's step and action."""
     function turns(counts::Integer...; seconds::Real = G.INTERVAL)::AbstractVector{<:NamedTuple}
         readings, tick = NamedTuple[], Ref(UInt64(0))
@@ -103,12 +103,15 @@ end
         return [(; reading.step, reading.wanted) for reading in readings]
     end
     governed = (; step = 4gib, wanted = :none)
-    dropped = (; step = 0, wanted = :collect)
-    own = (; step = 0, wanted = :none)
+    dropped = (; step = gib, wanted = :collect)
+    own = (; step = gib, wanted = :none)
     @test turns(0, 3, 0, 1, 0) == fill(governed, 5)  # one reading alone is a short compile
     @test turns(0, 3, 1, 2) == [governed, governed, dropped, own]
     @test turns(1, 1, 0, 1; seconds = G.COMPILE_HOLD / 2) == [governed, dropped, own, own]
     @test turns(1, 1, 0, 0; seconds = G.COMPILE_HOLD / 2) == [governed, dropped, own, governed]
+    # Little free memory leaves the step to Julia, whether or not the job compiles.
+    @test G.bounded_step(3gib - 1, G.Limits(); compiling = true) == 0 && G.bounded_step(3gib, G.Limits(); compiling = true) == gib
+    @test G.bounded_step(20gib, G.Limits(; largest = 0); compiling = true) == 0
 end
 
 @testset "Julia's count of compiling tasks" begin
@@ -650,12 +653,12 @@ end
         trim_increment[] = 2gib
         run_turn(G.fresh_memory(), 6gib)
         @test last(readings).step == 2gib && last(readings).returned.bytes == gib
-        trim_increment[] = 0
+        trim_increment[] = gib
         run_turn((; G.fresh_memory()..., compile_seen = true), 6gib; count_compiling = Returns(1))
-        @test last(readings).compiling && last(readings).step == 0 && last(readings).returned.bytes == gib
+        @test last(readings).compiling && last(readings).step == gib && last(readings).returned.bytes == gib
         trim_increment[] = 2gib
         run_turn((; G.fresh_memory()..., compile_seen = true), 6gib; count_compiling = Base.Fix1(popfirst!, [0, 1]))
-        @test last(readings).compiling && last(readings).step == 0 && last(readings).wanted === :collect
+        @test last(readings).compiling && last(readings).step == gib && last(readings).wanted === :collect
         run_turn(G.fresh_memory(), 6gib; count_compiling = Returns(1))
         @test !last(readings).compiling && last(readings).step == 2gib
     end
