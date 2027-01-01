@@ -103,21 +103,23 @@ end
         return [(; reading.step, reading.wanted) for reading in readings]
     end
     governed = (; step = 4gib, wanted = :none)
-    dropped = (; step = gib, wanted = :collect)
-    own = (; step = gib, wanted = :none)
+    # A live heap of 1 GiB is small, so the step is Julia's own.
+    dropped = (; step = 0, wanted = :collect)
+    own = (; step = 0, wanted = :none)
     @test turns(0, 3, 0, 1, 0) == fill(governed, 5)  # one reading alone is a short compile
     @test turns(0, 3, 1, 2) == [governed, governed, dropped, own]
     @test turns(1, 1, 0, 1; seconds = G.COMPILE_HOLD / 2) == [governed, dropped, own, own]
     @test turns(1, 1, 0, 0; seconds = G.COMPILE_HOLD / 2) == [governed, dropped, own, governed]
     """The decision for a job that compiles with `free` bytes, a `live` heap and an earlier increment of `largest`."""
     compiled(free, live, largest = 0; limits = defaults) = G.decide(free, 0, false, (; released = nothing, largest, fruitless = 0), 0, limits; compiling = true, live)
-    @test [compiled(20gib, live).step for live in (0, 3gib, 6gib, 12gib, 30gib)] == [gib, gib, 2gib, 4gib, 4gib]
+    @test [compiled(20gib, live).step for live in (0, 3gib ÷ 2 - 3, 3gib ÷ 2, 3gib, 6gib, 12gib, 30gib)] == [0, 0, gib ÷ 2, gib, 2gib, 4gib, 4gib]
     @test compiled(5gib, 30gib).step == 3gib ÷ 2  # half the free memory above the reserve
     # Little free memory leaves the step to Julia, whether or not the job compiles.
     @test compiled(3gib - 1, 6gib).step == 0 && compiled(3gib, 6gib).step == gib
     @test compiled(20gib, 6gib; limits = G.Limits(; largest = 0)).step == 0
     # A live heap that shrinks lowers the step, and that alone collects nothing.
     @test compiled(20gib, 3gib, 2gib).wanted === :none && compiled(20gib, 3gib, 2gib + 1).wanted === :collect
+    @test compiled(20gib, gib, gib).wanted === :none && compiled(20gib, gib, gib + 1).wanted === :collect
     @test compiled(3gib - 1, 6gib, gib).wanted === :none && compiled(3gib - 1, 6gib, 3gib).wanted === :collect
 end
 
@@ -660,12 +662,12 @@ end
         trim_increment[] = 2gib
         run_turn(G.fresh_memory(), 6gib)
         @test last(readings).step == 2gib && last(readings).returned.bytes == gib
-        trim_increment[] = gib
+        trim_increment[] = 0
         run_turn((; G.fresh_memory()..., compile_seen = true), 6gib; count_compiling = Returns(1))
-        @test last(readings).compiling && last(readings).step == gib && last(readings).returned.bytes == gib
+        @test last(readings).compiling && last(readings).step == 0 && last(readings).returned.bytes == gib
         trim_increment[] = 4gib
         run_turn((; G.fresh_memory()..., compile_seen = true), 10gib; count_compiling = Base.Fix1(popfirst!, [0, 1]))
-        @test last(readings).compiling && last(readings).step == gib && last(readings).wanted === :collect
+        @test last(readings).compiling && last(readings).step == 0 && last(readings).wanted === :collect
         trim_increment[] = 2gib
         run_turn(G.fresh_memory(), 6gib; count_compiling = Returns(1))
         @test !last(readings).compiling && last(readings).step == 2gib

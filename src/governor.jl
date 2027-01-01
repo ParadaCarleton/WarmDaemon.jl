@@ -48,15 +48,20 @@ const LIMITS = Ref{Limits}(Limits())
 disabled(limits::Limits)::Bool = iszero(limits.largest) && iszero(limits.pressure)
 
 """
-The largest step that the job may have now: `limits.largest`, or a third of the `live` heap while it compiles, and at least the smallest step.
+The largest step that the job may have now: `limits.largest`, or a third of the `live` heap while it compiles.
+Return zero, which leaves the step to Julia, when that third is under half the smallest step.
 Julia's own step is 1.0 to 1.6 GiB at 4 to 5 GiB live in a cold test run.
-It leaves the sweep out of a collection's cost, so it can fall under 300 MiB when the sweep dominates.
+It leaves the sweep out of a collection's cost, so it can fall under 300 MiB at 2.3 GiB live.
+At 0.5 GiB live, a step of 1 GiB raised a compile's peak memory from 5 to 8 GiB and saved no time.
 """
-step_ceiling(limits::Limits, live::Integer, compiling::Bool)::Int =
-    compiling ? clamp(Int(live) ÷ 3, limits.smallest, max(limits.smallest, limits.largest)) : limits.largest
+function step_ceiling(limits::Limits, live::Integer, compiling::Bool)::Int
+    compiling || return limits.largest
+    third = Int(live) ÷ 3
+    return third < limits.smallest ÷ 2 ? 0 : min(third, limits.largest)
+end
 
 """
-Take half the free memory above the reserve as the collector step, from the smallest step to the `ceiling`.
+Take half the free memory above the reserve as the collector step. Raise it to the smallest step, then cut it to the `ceiling`.
 Return zero if the free memory above the reserve is below the smallest step.
 Return zero if the largest step is below the smallest step.
 """
@@ -64,7 +69,7 @@ function bounded_step(free::Integer, limits::Limits; ceiling::Integer = limits.l
     free <= limits.reserve && return 0
     spare = free - limits.reserve
     min(spare, limits.largest) < limits.smallest && return 0
-    return Int(clamp(spare ÷ 2, limits.smallest, ceiling))
+    return Int(min(max(spare ÷ 2, limits.smallest), ceiling))
 end
 
 """
@@ -455,7 +460,8 @@ end
 """
 Choose a step and an action.
 Keep the largest increment that may still be in the collector's target.
-Collect if that increment exceeds the free memory, or is over twice the step while the job compiles.
+Collect if that increment exceeds the free memory.
+While the job compiles, collect also if it exceeds both twice the step and the smallest step.
 The live heap moves the step of a job that compiles, so a small drop of the step collects nothing.
 Use kernel headroom to decide releases.
 Count reusable memory toward the increment outside a swap burst.
@@ -469,7 +475,8 @@ function decide(headroom::Integer, reusable::Integer, swapping::Bool, memory::Na
     fruitless = headroom < limits.pressure ? memory.fruitless : 0
     release_due(headroom, memory, now, limits) &&
         return (; step, wanted = :release, memory = (; memory.released, largest = step, fruitless))
-    !iszero(largest) && largest > (compiling && !iszero(step) ? min(free, 2step) : free) && return (; step, wanted = :collect, memory = (; memory.released, largest = step, fruitless))
+    tolerated = compiling ? min(free, max(2step, limits.smallest)) : free
+    !iszero(largest) && largest > tolerated && return (; step, wanted = :collect, memory = (; memory.released, largest = step, fruitless))
     return (; step, wanted = :none, memory = (; memory.released, largest, fruitless))
 end
 
