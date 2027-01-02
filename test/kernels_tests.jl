@@ -137,6 +137,25 @@ end
         @test W.Kernels.slow_launches() == ["WARMD-KERNELS \"sums\" waited 90.0 s for 4 kernels at first launch: load!(sincosd, Val{32}) 84.0 s, sin() 3.0 s, sin() 2.0 s, and 1 more"]
         W.Kernels.record!(Set{String}())
         @test isempty(W.Kernels.slow_launches())
+        launch("sums", Base.Fix1(+, 1), Tuple{Float32}; seconds = 2)
+        @test endswith(only(W.Kernels.slow_launches()), " at first launch: Fix1() 2.0 s")
+    end
+end
+
+@testset "the report names a kernel of a module that loaded during the run" begin
+    source = """
+        @testsetup module LoadedLate
+        fill_late!() = nothing
+        end
+        @testitem "launches" setup = [LoadedLate] begin
+            Kernels = Base.loaded_modules[Base.PkgId(Base.UUID("$(Base.PkgId(W).uuid)"), "WarmDaemon")].Kernels
+            Kernels.note_use!(typeof(LoadedLate.fill_late!), Tuple{typeof(LoadedLate.fill_late!)}, (;), 2.0)
+            @test true
+        end
+        """
+    with_kernels(Returns(true)) do
+        _, printed = run_items(source)
+        @test occursin("waited 2.0 s for 1 kernel at first launch: fill_late!(fill_late!) 2.0 s", printed)
     end
 end
 

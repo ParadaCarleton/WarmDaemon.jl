@@ -88,8 +88,11 @@ function note_use!(callee::Type, arguments::Type, options::NamedTuple, seconds::
     return nothing
 end
 
-"""The name of a function without its module, from the text of its type."""
-bare(text::AbstractString)::String = last(split(chopsuffix(chopprefix(text, "typeof("), ")"), '.'))
+"""The name of a function or a callable type without its module and parameters, from the text of its type."""
+function bare(text::AbstractString)::String
+    name = startswith(text, "typeof(") ? chopsuffix(chopprefix(text, "typeof("), ")") : first(split(text, '{'))
+    return last(split(name, '.'))
+end
 
 """The kernel of `use` for a reader: its function, then the functions and `Val` sizes among its arguments."""
 function label(use::Use)::String
