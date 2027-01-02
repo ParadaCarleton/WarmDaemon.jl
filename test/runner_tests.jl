@@ -1553,11 +1553,11 @@ end
 
 @testset "a run notes its GPU items when its job holds no GPU" begin
     path = joinpath(mktempdir(), "gpu_tests.jl")
-    write(path, "@testitem \"on the GPU\" begin\n    using TOML\n    @test true\nend\n@testitem \"on the CPU\" begin\n    @test true\nend\n")
+    write(path, "@testitem \"on the GPU\" begin\n    using LinearAlgebra\n    @test true\nend\n@testitem \"on the CPU\" begin\n    @test true\nend\n")
     """Run the file in a job with the reservation `gpus`, and tell which items lacked a GPU."""
     function lacking(gpus::Union{Nothing, String})::Dict{String, Bool}
         outcome, _ = withenv("HQ_JOB_ID" => "1", "HQ_RESOURCE_REQUEST_gpus" => gpus) do
-            captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages = ["TOML"], selection = W.AllItems, chosen = nothing,
+            captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages = ["LinearAlgebra"], selection = W.AllItems, chosen = nothing,
                                        start_profile = W.no_profile, collect_outcomes = true, gpu_lane = !isnothing(gpus)))
         end
         return Dict(each.name => each.lacked_gpu for each in outcome.outcomes)
