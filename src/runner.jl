@@ -825,13 +825,13 @@ function chosen_items(names::AbstractSet{<:AbstractString})::Union{Nothing, Skip
         println("WARMD-SKIPS none: this box has no record for this Julia build on its platform with this runner")
         return nothing
     end
-    print_selection_rules(chosen)
+    print_selection_rules(chosen, length(setdiff(names, chosen.covered)))
     println("WARMD-SKIPS compared this tree with the box's records in $(round(seconds; digits = 1)) s")
     return chosen
 end
 
-"""Print the most frequent reasons for keeping items."""
-function print_selection_rules(chosen::Skips.Selection)::Nothing
+"""Print the most frequent reasons for keeping items. `uncovered` counts the items whose newest record holds no pass, or that no record names."""
+function print_selection_rules(chosen::Skips.Selection, uncovered::Int)::Nothing
     counts = Dict{String, Int}()
     for (_, rule) in chosen.reasons
         counts[rule] = get(counts, rule, 0) + 1
@@ -841,6 +841,7 @@ function print_selection_rules(chosen::Skips.Selection)::Nothing
         println("WARMD-SKIPS keeps $(counts[rule]): $rule")
     end
     length(rules) > 8 && println("WARMD-SKIPS keeps more by $(length(rules) - 8) other rules")
+    uncovered > 0 && println("WARMD-SKIPS keeps $uncovered: no recorded pass, or a failure since")
     return nothing
 end
 
