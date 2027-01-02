@@ -35,8 +35,8 @@ struct Paths
     project::String
 end
 
-"""An item that ran or failed to prepare. A preparation failure has no body."""
-const Outcome = @NamedTuple{name::String, body::Union{Nothing, Function}, seconds::Float64, passed::Bool}
+"""An item that ran or failed to prepare. A preparation failure has no body. `lacked_gpu` marks a GPU item whose job held no GPU."""
+const Outcome = @NamedTuple{name::String, body::Union{Nothing, Function}, seconds::Float64, passed::Bool, lacked_gpu::Bool}
 
 """The selector's reasons and the names with coverage that permits skipping."""
 struct Selection
@@ -47,20 +47,24 @@ end
 """A record's files: its summary, Fallout's map of its passed items, and a Git bundle of its tree for the boxes and lanes that lack it."""
 const FILES = (; summary = "record.toml", map = "map.toml", tree = "tree.bundle")
 
-"""A record's summary. `written` is its Unix time, and `producer` names the platform and the runner (`map_producer`)."""
+"""
+A record's summary. `written` is its Unix time, and `producer` names the platform and the runner (`map_producer`).
+`passed_without_gpu` holds the GPU items that passed in a job without a GPU, and `passed` holds the other passes.
+"""
 struct Record
     folder::String
     commit::String
     producer::String
     written::Float64
     passed::Set{String}
+    passed_without_gpu::Set{String}
     failed::Set{String}
 end
 
 """The folder in `folder` that holds the records of the running Julia: another build can compile other code."""
 records_folder(folder::AbstractString)::String = joinpath(folder, Base.GIT_VERSION_INFO.commit_short)
 
-"""The record in `folder`; `nothing` if the other lane deletes it meanwhile."""
+"""The record in `folder`; `nothing` if the other lane deletes it meanwhile. A list that another runner's record lacks is empty."""
 function read_record(folder::AbstractString)::Union{Nothing, Record}
     summary = try
         TOML.parse(read(joinpath(folder, FILES.summary), String))
@@ -68,8 +72,12 @@ function read_record(folder::AbstractString)::Union{Nothing, Record}
         problem isa SystemError || rethrow()
         return nothing
     end
-    return Record(folder, summary["commit"], summary["producer"], summary["written"], Set{String}(summary["passed"]), Set{String}(summary["failed"]))
+    names(list::String)::Set{String} = Set{String}(get(summary, list, String[]))
+    return Record(folder, summary["commit"], summary["producer"], summary["written"], names("passed"), names("passed_without_gpu"), names("failed"))
 end
+
+"""The passes of `record` that count for a run that holds a GPU, or for one that holds none."""
+passes(record::Record, gpu::Bool)::Set{String} = gpu ? record.passed : union(record.passed, record.passed_without_gpu)
 
 """The records of `store`, the newest first. A folder without a summary is none."""
 function records(store::Store)::Vector{Record}
@@ -219,7 +227,7 @@ function reached(store::Store, record::Record)::Vector{Pair{String, String}}
     map = Fallout.read_map(joinpath(record.folder, FILES.map))
     mapped = TOML.parse(git(store, "show", "-s", "--format=%b", record.commit))
     packages = unique!(append!(changed_packages(mapped, listed_packages()), edited_packages(store, map.layout.tests, record.commit, mapped)))
-    isempty(packages) || return [name => "packages changed: $(join(packages, ", "))" for name in record.passed]
+    isempty(packages) || return [name => "packages changed: $(join(packages, ", "))" for name in passes(record, false)]
     return withenv(() -> Fallout.select_testsets(store.tree, map, record.commit, ""; dependency_files = false), git_variables(store)...).reasons
 end
 
@@ -230,8 +238,9 @@ const COMPARED = 8
 Select the items of `wanted` that a change since their last pass can reach; `nothing` without a usable record.
 Compare the tree with the closest records first. One record that no change reaches from suffices to skip an item.
 An item that failed in the newest record that names it always runs: an older pass says nothing about a flaky test.
+`gpu` tells whether the run holds a GPU: a GPU item's pass without one counts only for runs without one.
 """
-function select(store::Store, wanted::AbstractSet{<:AbstractString})::Union{Nothing, Selection}
+function select(store::Store, wanted::AbstractSet{<:AbstractString}; gpu::Bool)::Union{Nothing, Selection}
     usable = filter!(record -> record.producer == map_producer(store), records(store))
     isempty(usable) && return nothing
     external = index_tree!(store)
@@ -242,15 +251,15 @@ function select(store::Store, wanted::AbstractSet{<:AbstractString})::Union{Noth
     newest = Dict{String, Bool}()
     for record in usable
         foreach(name -> get!(newest, name, false), record.failed)
-        foreach(name -> get!(newest, name, true), record.passed)
+        foreach(name -> get!(newest, name, true), passes(record, gpu))
     end
     covered = Set{String}(name for name in wanted if get(newest, name, false))
-    filter!(record -> !isdisjoint(record.passed, covered), usable)
+    filter!(record -> !isdisjoint(passes(record, gpu), covered), usable)
     foreach(record -> import_tree!(store, record), usable)
     sort!(usable; by = record -> changed_files(store, record))
     left, compared, reasons = copy(covered), 0, Dict{String, Vector{String}}()
     for record in usable
-        here = intersect(left, record.passed)
+        here = intersect(left, passes(record, gpu))
         (isempty(here) || compared == COMPARED) && continue
         compared += 1
         found = Dict{String, Vector{String}}()
@@ -296,7 +305,8 @@ function record!(store::Store, paths::Paths, package::Module, setups::AbstractVe
             )
         end
         summary = Dict("commit" => commit, "producer" => map_producer(store), "written" => time(),
-                       "passed" => [outcome.name for outcome in passed], "failed" => [outcome.name for outcome in outcomes if !outcome.passed])
+                       "passed" => [outcome.name for outcome in passed if !outcome.lacked_gpu],
+                       "passed_without_gpu" => [outcome.name for outcome in passed if outcome.lacked_gpu], "failed" => [outcome.name for outcome in outcomes if !outcome.passed])
         open(io -> TOML.print(io, summary; sorted = true), joinpath(staging, FILES.summary), "w")
     end
     return nothing
@@ -307,18 +317,20 @@ const KEPT_PASSES = 8
 
 """
 Delete each record that is the newest to name no item, and that holds no pass among its items' last `KEPT_PASSES`.
+Count a GPU item's passes without a GPU apart.
 Delete each record of another runner after 3 days, and each partial one after a day.
 """
 function prune!(store::Store)::Nothing
-    passes, named = Dict{String, Int}(), Set{String}()
+    counts, named = Dict{Tuple{String, Bool}, Int}(), Set{String}()
     for record in records(store)
         if record.producer != map_producer(store)
             time() - record.written > 3 * 86400 && rm(record.folder; recursive = true, force = true)
             continue
         end
-        needed = any(name -> get(passes, name, 0) < KEPT_PASSES, record.passed) || !issubset(record.failed, named)
-        foreach(name -> passes[name] = get(passes, name, 0) + 1, record.passed)
-        union!(named, record.passed, record.failed)
+        held = [(name, lacked_gpu) for (names, lacked_gpu) in ((record.passed, false), (record.passed_without_gpu, true)) for name in names]
+        needed = any(pass -> get(counts, pass, 0) < KEPT_PASSES, held) || !issubset(record.failed, named)
+        foreach(pass -> counts[pass] = get(counts, pass, 0) + 1, held)
+        union!(named, first.(held), record.failed)
         needed || rm(record.folder; recursive = true, force = true)
     end
     for path in readdir(records_folder(store.folder); join = true)

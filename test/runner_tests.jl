@@ -1145,7 +1145,7 @@ end
     ran = Ref(false)
     item = W.Item("queued item", "queued_tests.jl", Symbol[], Symbol[], false, :(begin nothing end))
     prepared = convert(W.Prepared, (; item, testset = Test.DefaultTestSet(item.name), body = () -> (ran[] = true), skipped = false))
-    progress = W.Progress(Test.DefaultTestSet("suite"), nothing, Ref(0), 1, Ref(0.0), ReentrantLock())
+    progress = W.Progress(Test.DefaultTestSet("suite"), nothing, Set{String}(), Ref(0), 1, Ref(0.0), ReentrantLock())
     stopping = Threads.Atomic{Bool}(false)
     start = Channel{Nothing}(1)
     task = Threads.@spawn begin
@@ -1161,7 +1161,7 @@ end
 @testset "the last shared item closes the CPU-use window before its worker can resume" begin
     item = W.Item("last item", "last_tests.jl", Symbol[], Symbol[], false, :(begin nothing end))
     prepared = convert(W.Prepared, (; item, testset = Test.DefaultTestSet(item.name), body = Returns(nothing), skipped = false))
-    progress = W.Progress(Test.DefaultTestSet("suite"), nothing, Ref(0), 1, Ref(0.0), ReentrantLock())
+    progress = W.Progress(Test.DefaultTestSet("suite"), nothing, Set{String}(), Ref(0), 1, Ref(0.0), ReentrantLock())
     ended = Ref((; wall = 0.0, cpu = 0.0, compile_ns = UInt64(0)))
     left = Threads.Atomic{Int}(1)
     recorded, finish = Channel{Nothing}(1), Channel{Nothing}(1)
@@ -1183,7 +1183,7 @@ end
 @testset "items without a body are recorded without starting a task" begin
     item = W.Item("no body", "skipped_tests.jl", Symbol[], Symbol[], true, :(begin nothing end))
     prepared = convert(W.Prepared, (; item, testset = Test.DefaultTestSet(item.name), body = nothing, skipped = true))
-    progress = W.Progress(Test.DefaultTestSet("suite"), nothing, Ref(0), 1, Ref(0.0), ReentrantLock())
+    progress = W.Progress(Test.DefaultTestSet("suite"), nothing, Set{String}(), Ref(0), 1, Ref(0.0), ReentrantLock())
     ended = Ref((; wall = 0.0, cpu = 0.0, compile_ns = UInt64(0)))
     left = Threads.Atomic{Int}(1)
     timing, printed = captured(() -> W.start_shared_item!(progress, prepared, Threads.Atomic{Bool}(false), left, ended))
@@ -1353,12 +1353,13 @@ function record_store(code_hash::AbstractString)::W.Skips.Store
 end
 
 """Publish a record of the tree `commit`, written `age` seconds ago, whose items reach no source. Return its folder."""
-function hold_record(store::W.Skips.Store, commit::AbstractString; passed::Vector{String} = String[], failed::Vector{String} = String[], age::Real = 0)::String
+function hold_record(store::W.Skips.Store, commit::AbstractString; passed::Vector{String} = String[], passed_without_gpu::Vector{String} = String[],
+                     failed::Vector{String} = String[], age::Real = 0)::String
     sleep(0.002)  # a record's folder carries its millisecond
     return W.Skips.publish(W.Skips.records_folder(store.folder)) do staging
-        entries = join("[testsets.$name]\nstatus = \"ok\"\nms = 1\n[testsets.$name.functions]\n" for name in passed)
+        entries = join("[testsets.$name]\nstatus = \"ok\"\nms = 1\n[testsets.$name.functions]\n" for name in [passed; passed_without_gpu])
         write(joinpath(staging, "map.toml"), "[meta]\ncommit = \"$commit\"\nlayout = \"entry\"\ntests = \"tests.jl\"\nrunner = \"tests.jl\"\nsources = []\n[definitions]\n[testsets]\n$entries")
-        summary = Dict("commit" => commit, "producer" => W.Skips.map_producer(store), "written" => time() - age, "passed" => passed, "failed" => failed)
+        summary = Dict("commit" => commit, "producer" => W.Skips.map_producer(store), "written" => time() - age, "passed" => passed, "passed_without_gpu" => passed_without_gpu, "failed" => failed)
         open(io -> W.TOML.print(io, summary), joinpath(staging, "record.toml"), "w")
     end
 end
@@ -1388,7 +1389,7 @@ end
 @testset "a box with no record needs no Git index for selection" begin
     state = mktempdir()
     store = W.Skips.Store(joinpath(state, "maps"), state, joinpath(state, "missing.files"), joinpath(state, "digests.index"), "runner")
-    @test isnothing(W.Skips.select(store, Set(["any"])))
+    @test isnothing(W.Skips.select(store, Set(["any"]); gpu = true))
     @test !isdir(W.Skips.git_folder(store))
 end
 
@@ -1418,7 +1419,7 @@ end
     @test W.Skips.git(store, "show", "$commit:fixture.txt") == "../fixture.txt"
     hold_record(store, commit; passed = ["known"])
     write(joinpath(state, "fixture.txt"), "now visible outside the tree")
-    chosen, printed = captured(() -> W.Skips.select(store, Set(["known"])))
+    chosen, printed = captured(() -> W.Skips.select(store, Set(["known"]); gpu = true))
     @test isnothing(chosen) && occursin("fixture.txt points outside the tree", printed)
     @test isnothing(W.Skips.snapshot!(store))
 end
@@ -1510,15 +1511,15 @@ end
     other_runner = W.Skips.Store(store.folder, store.tree, store.listing, store.index, "consumer")
     @test startswith(W.Skips.map_producer(store), "$(Sys.MACHINE) ")
     hold_record(store, W.Skips.snapshot!(store); passed = ["known"])
-    @test W.skippable_items(W.Skips.select(store, Set(["known", "absent"]))) == Set(["known"])
-    @test isnothing(W.Skips.select(other_runner, Set(["known"])))
+    @test W.skippable_items(W.Skips.select(store, Set(["known", "absent"]); gpu = true)) == Set(["known"])
+    @test isnothing(W.Skips.select(other_runner, Set(["known"]); gpu = true))
 end
 
 @testset "an item skips by any record that no change reaches it from" begin
     store = record_store("runner")
     source = joinpath(store.tree, "tests.jl")
     original = read(source, String)
-    skipped() = W.skippable_items(W.Skips.select(store, Set(["known", "other"])))
+    skipped() = W.skippable_items(W.Skips.select(store, Set(["known", "other"]); gpu = true))
     hold_record(store, W.Skips.snapshot!(store); passed = ["known", "other"])
     # Another branch's run is the newest and the closest to nothing here.
     write(source, replace(original, "@test true # known" => "@test 1 == 1"))
@@ -1534,17 +1535,49 @@ end
     @test skipped() == Set(["known", "other"])
 end
 
+@testset "a GPU item's pass without a GPU counts only for runs without one" begin
+    store = record_store("runner")
+    source = joinpath(store.tree, "tests.jl")
+    skipped(gpu::Bool) = W.skippable_items(W.Skips.select(store, Set(["known", "other"]); gpu))
+    hold_record(store, W.Skips.snapshot!(store); passed = ["other"], passed_without_gpu = ["known"])
+    @test (skipped(true), skipped(false)) == (Set(["other"]), Set(["known", "other"]))
+    hold_record(store, W.Skips.snapshot!(store); passed = ["known"])
+    @test skipped(true) == skipped(false) == Set(["known", "other"])
+    # After a failure on a GPU, a pass without one leaves the item to the runs with a GPU.
+    hold_record(store, W.Skips.snapshot!(store); failed = ["known"])
+    hold_record(store, W.Skips.snapshot!(store); passed_without_gpu = ["known"])
+    @test (skipped(true), skipped(false)) == (Set(["other"]), Set(["known", "other"]))
+    write(source, replace(read(source, String), "@test true # known" => "@test 1 == 1"))
+    @test skipped(false) == Set(["other"])
+end
+
+@testset "a run notes its GPU items when its job holds no GPU" begin
+    path = joinpath(mktempdir(), "gpu_tests.jl")
+    write(path, "@testitem \"on the GPU\" begin\n    using TOML\n    @test true\nend\n@testitem \"on the CPU\" begin\n    @test true\nend\n")
+    """Run the file in a job with the reservation `gpus`, and tell which items lacked a GPU."""
+    function lacking(gpus::Union{Nothing, String})::Dict{String, Bool}
+        outcome, _ = withenv("HQ_JOB_ID" => "1", "HQ_RESOURCE_REQUEST_gpus" => gpus) do
+            captured(() -> W.run_suite([path]; setup_files = [path], gpu_packages = ["TOML"], selection = W.AllItems, chosen = nothing,
+                                       start_profile = W.no_profile, collect_outcomes = true, gpu_lane = !isnothing(gpus)))
+        end
+        return Dict(each.name => each.lacked_gpu for each in outcome.outcomes)
+    end
+    @test lacking(nothing) == Dict("on the GPU" => true, "on the CPU" => false)
+    @test lacking("1") == Dict("on the GPU" => false, "on the CPU" => false)
+end
+
 @testset "old records go once newer ones hold their items" begin
     store = record_store("runner")
     commit = W.Skips.snapshot!(store)
     alone = hold_record(store, commit; passed = ["other"])
     failure = hold_record(store, commit; failed = ["flaky"])
-    passes = [hold_record(store, commit; passed = ["known"]) for _ in 1:(W.Skips.KEPT_PASSES + 2)]
+    gpu_pass = hold_record(store, commit; passed = ["device"])
+    passes = [hold_record(store, commit; passed = ["known"], passed_without_gpu = ["device"]) for _ in 1:(W.Skips.KEPT_PASSES + 2)]
     foreign = W.Skips.Store(store.folder, store.tree, store.listing, store.index, "other runner")
     recent = hold_record(foreign, commit; passed = ["known"])
     old = hold_record(foreign, commit; passed = ["known"], age = 4 * 86400)
     W.Skips.prune!(store)
-    @test issetequal(filter(isdir, [alone; failure; passes; recent; old]), [alone; failure; passes[3:end]; recent])
+    @test issetequal(filter(isdir, [alone; failure; gpu_pass; passes; recent; old]), [alone; failure; gpu_pass; passes[3:end]; recent])
 end
 
 """The packages that the load path `environments` lists."""

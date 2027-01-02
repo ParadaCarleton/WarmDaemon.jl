@@ -436,6 +436,7 @@ end
 struct Progress
     results::DefaultTestSet
     outcomes::Union{Nothing, Vector{Skips.Outcome}}
+    without_gpu::Set{String}
     finished::Base.RefValue{Int}
     total::Int
     seconds::Base.RefValue{Float64}
@@ -467,7 +468,7 @@ function run_recorded!(progress::Progress, prepared::Prepared)::ItemTiming
             progress.seconds[] += seconds
         end
         if !isnothing(progress.outcomes) && !prepared.skipped
-            push!(progress.outcomes, (; prepared.item.name, prepared.body, seconds, passed = all_passed(testset)))
+            push!(progress.outcomes, (; prepared.item.name, prepared.body, seconds, passed = all_passed(testset), lacked_gpu = prepared.item.name in progress.without_gpu))
         end
         Test.record(progress.results, testset)
         progress.finished[] += 1
@@ -485,15 +486,13 @@ shared_end_counters()::SharedEnd = (; wall = time(), cpu = process_cpu_seconds()
 seconds_before(timing::ItemTiming, cutoff::Real)::Float64 = max(0, min(timing.stopped, cutoff) - timing.started)
 
 """
-Return `outcomes` without the body of each item whose pass a later run cannot lean on, so that no record names it.
-The map reads an item's setups from its list, so an item that reaches another setup always runs.
-An item of `without_gpu` needs a GPU and ran without one.
+Return `outcomes` without the body of each item that reaches a setup outside its list, so that no record names its pass.
+The map reads an item's setups from its list, so such an item always runs.
 """
-function mappable(outcomes::Union{Nothing, AbstractVector{Skips.Outcome}}, items::AbstractVector{Item}, setups::AbstractDict{Symbol, <:Expr},
-                  without_gpu::AbstractSet{<:AbstractString})::Union{Nothing, Vector{Skips.Outcome}}
+function mappable(outcomes::Union{Nothing, AbstractVector{Skips.Outcome}}, items::AbstractVector{Item}, setups::AbstractDict{Symbol, <:Expr})::Union{Nothing, Vector{Skips.Outcome}}
     isnothing(outcomes) && return nothing
     unlisted = Set(item.name for item in items if !issubset(reachable_setups(item, setups), item.setups))
-    return [outcome.name in unlisted || outcome.name in without_gpu ? merge(outcome, (; body = nothing)) : outcome for outcome in outcomes]
+    return [outcome.name in unlisted ? merge(outcome, (; body = nothing)) : outcome for outcome in outcomes]
 end
 
 """
@@ -692,13 +691,13 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     end
     foreach(reason -> println("WARMD-SKIP $(count(==(reason), reasons)) of $(length(items)) items: $reason"), unique(reasons))
     isolated = Set{String}(each.item.name for each in prepared if runs_alone(each.item, setups))
-    without_gpu = gpu_lane ? Set{String}() : Set{String}(item.name for item in items if needs_gpu(item, setups, Set(Symbol.(gpu_packages))))
+    without_gpu = Set{String}(item.name for item in items if job_without_gpu() && needs_gpu(item, setups, Set(Symbol.(gpu_packages))))
     """Use the GPU lane only for scheduling. Item selection has already finished."""
     on_gpu(item::Item)::Bool = gpu_lane && item.name in gpu_required
     """Find the items for one lane with the requested isolation."""
     kind(gpu::Bool, alone::Bool)::Vector{Prepared} =
         filter(each -> on_gpu(each.item) == gpu && (each.item.name in isolated) == alone, prepared)
-    progress = Progress(DefaultTestSet(SETTINGS[].package_name), outcomes, Ref(0), length(items), Ref(0.0), ReentrantLock())
+    progress = Progress(DefaultTestSet(SETTINGS[].package_name), outcomes, without_gpu, Ref(0), length(items), Ref(0.0), ReentrantLock())
     world = Base.get_world_counter()
     shared = kind(false, false)
     gpu_shared, gpu_alone = kind(true, false), kind(true, true)
@@ -773,7 +772,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     end
     foreach(line -> println("WARMD-USE ", line), profile_lines)
     println("WARMD-MEM daemon peak RSS $(round(Sys.maxrss() / 2^30; digits = 1)) GiB")
-    return (; passed, cpu_use, warm, outcomes = world_held ? mappable(progress.outcomes, items, setups, without_gpu) : nothing, skipped_by_map)
+    return (; passed, cpu_use, warm, outcomes = world_held ? mappable(progress.outcomes, items, setups) : nothing, skipped_by_map)
 end
 
 """Return sorted, absolute test and setup candidate paths under `suite.dir`."""
@@ -821,7 +820,7 @@ const SKIP_STORE = Ref{Union{Nothing, Skips.Store}}(nothing)
 
 """Select among the items `names` against the box's records and print the rules."""
 function chosen_items(names::AbstractSet{<:AbstractString})::Union{Nothing, Skips.Selection}
-    seconds = @elapsed chosen = Skips.select(SKIP_STORE[], names)
+    seconds = @elapsed chosen = Skips.select(SKIP_STORE[], names; gpu = !job_without_gpu())
     if isnothing(chosen)
         println("WARMD-SKIPS none: this box has no record for this Julia build on its platform with this runner")
         return nothing

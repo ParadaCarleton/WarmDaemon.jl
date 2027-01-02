@@ -107,6 +107,7 @@ A record holds the items that passed and failed, the files of the job, and the f
 A later run compares its files with those of up to 8 records, the closest first.
 One record that no change reaches the item from is enough to skip it.
 An item runs if it failed in the newest record that names it, or if no record holds a pass of it.
+A GPU item's pass in a job without a GPU counts only for jobs without a GPU.
 Install Git before using the skips.
 
 A record holds for one Julia build, platform and installed runner.
