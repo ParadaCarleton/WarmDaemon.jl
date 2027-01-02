@@ -11,9 +11,9 @@ function with_kernels(f::Function, compile::Union{Nothing, Function} = nothing):
     end
 end
 
-"""Note one launch of `callee` with `arguments` by `item`."""
-launch(item::AbstractString, callee::Function, arguments::Type; options...)::Nothing =
-    Base.ScopedValues.with(() -> W.Kernels.note_use!(typeof(callee), arguments, values(options)), W.Kernels.ITEM => String(item))
+"""Note one launch of `callee` with `arguments` by `item`, which waited `seconds` for its kernel."""
+launch(item::AbstractString, callee::Function, arguments::Type; seconds::Real = 0.0, options...)::Nothing =
+    Base.ScopedValues.with(() -> W.Kernels.note_use!(typeof(callee), arguments, values(options), seconds), W.Kernels.ITEM => String(item))
 
 """List one kernel of the item `sums` and one of the item `sines`."""
 function list_two()::Nothing
@@ -127,6 +127,38 @@ end
     end
 end
 
+@testset "a run names the kernels that its items had to wait for" begin
+    with_kernels() do
+        launch("quick", sin, Tuple{Float32}; seconds = 0.9)
+        @test isempty(W.Kernels.slow_launches())
+        launch("sums", W.TestOrder.load!, Tuple{NamedTuple{(:by, :cap), Tuple{typeof(Base.Math.sincosd), Val{32}}}}; seconds = 83.96)
+        @test W.Kernels.slow_launches() == ["WARMD-KERNELS \"sums\" waited 84.0 s for 1 kernel at first launch: load!(sincosd, Val{32}) 84.0 s"]
+        foreach(seconds -> launch("sums", sin, Tuple{Float32}; seconds), 1:3)
+        @test W.Kernels.slow_launches() == ["WARMD-KERNELS \"sums\" waited 90.0 s for 4 kernels at first launch: load!(sincosd, Val{32}) 84.0 s, sin() 3.0 s, sin() 2.0 s, and 1 more"]
+        W.Kernels.record!(Set{String}())
+        @test isempty(W.Kernels.slow_launches())
+        launch("sums", Base.Fix1(+, 1), Tuple{Float32}; seconds = 2)
+        @test endswith(only(W.Kernels.slow_launches()), " at first launch: Fix1() 2.0 s")
+    end
+end
+
+@testset "the report names a kernel of a module that loaded during the run" begin
+    source = """
+        @testsetup module LoadedLate
+        fill_late!() = nothing
+        end
+        @testitem "launches" setup = [LoadedLate] begin
+            Kernels = Base.loaded_modules[Base.PkgId(Base.UUID("$(Base.PkgId(W).uuid)"), "WarmDaemon")].Kernels
+            Kernels.note_use!(typeof(LoadedLate.fill_late!), Tuple{typeof(LoadedLate.fill_late!)}, (;), 2.0)
+            @test true
+        end
+        """
+    with_kernels(Returns(true)) do
+        _, printed = run_items(source)
+        @test occursin("waited 2.0 s for 1 kernel at first launch: fill_late!(fill_late!) 2.0 s", printed)
+    end
+end
+
 @testset "a stop ends the compiles after the one in progress" begin
     entered, release = Base.Event(), Base.Event()
     """Hold one compile in progress until it receives the release event."""
@@ -145,14 +177,15 @@ end
     """Make a GPU-marked item with the requested tags and body."""
     item(name::AbstractString, tags::AbstractString, body::AbstractString)::String =
         "@testitem \"$name\" tags = $tags begin\n    using Random\n    $body\nend\n"
-    source = item("launches", "[]", "Kernels = Base.loaded_modules[Base.PkgId(Base.UUID(\"$(Base.PkgId(W).uuid)\"), \"WarmDaemon\")].Kernels\n    Kernels.note_use!(typeof(sum), Tuple{Vector{Float32}}, (;))\n    @test true") *
+    source = item("launches", "[]", "Kernels = Base.loaded_modules[Base.PkgId(Base.UUID(\"$(Base.PkgId(W).uuid)\"), \"WarmDaemon\")].Kernels\n    Kernels.note_use!(typeof(sum), Tuple{Vector{Float32}}, (;), 2.0)\n    @test true") *
              item("launches alone", "[:alone]", "@test Main.KERNELS_BUILT[] == Main.KERNELS_WANTED[]")
     built, wanted = Ref(0), Ref(0)
     Core.eval(Main, :(const KERNELS_BUILT = $built; const KERNELS_WANTED = $wanted))
     with_kernels((_, _, _) -> (sleep(0.2); built[] += 1; true)) do
         first_run, printed = run_items(source; gpu_packages = ["Random"])
         @test first_run.passed
-        @test !occursin("WARMD-KERNELS", printed)
+        @test !occursin("WARMD-KERNELS compiled", printed)
+        @test occursin("WARMD-KERNELS \"launches\" waited 2.0 s for 1 kernel at first launch: sum() 2.0 s", printed)
         wanted[] = 1
         second_run, printed = run_items(source; gpu_packages = ["Random"])
         @test second_run.passed
@@ -213,7 +246,7 @@ end
         write(path, """
             @testitem "interrupts after launch" begin
                 runner = Base.loaded_modules[Base.PkgId(Base.UUID("$(Base.PkgId(W).uuid)"), "WarmDaemon")]
-                runner.Kernels.note_use!(typeof(sum), Tuple{Int}, (;))
+                runner.Kernels.note_use!(typeof(sum), Tuple{Int}, (;), 0.0)
                 throw(InterruptException())
             end
             """)
@@ -230,7 +263,7 @@ end
     """Launch a kernel once the earlier one is compiled."""
     function work()::Int
         @test timedwait(() -> built[] == length(get(W.Kernels.LISTED, script, [])), 10) === :ok
-        W.Kernels.note_use!(typeof(sum), Tuple{Vector{Float32}}, (;))
+        W.Kernels.note_use!(typeof(sum), Tuple{Vector{Float32}}, (;), 0.0)
         return 7
     end
     with_kernels((_, _, _) -> (built[] += 1; true)) do
@@ -245,7 +278,7 @@ end
         @test length(W.Kernels.LISTED[script]) == 1
         @test_throws InterruptException captured() do
             W.with_kernels_ahead(script, String[]) do
-                W.Kernels.note_use!(typeof(sin), Tuple{Float32}, (;))
+                W.Kernels.note_use!(typeof(sin), Tuple{Float32}, (;), 0.0)
                 throw(InterruptException())
             end
         end

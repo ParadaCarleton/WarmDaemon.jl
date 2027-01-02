@@ -8,13 +8,19 @@ module Kernels
 using Base.ScopedValues: ScopedValue
 using ..WarmDaemon: read_runner_table, replace_runner_table
 
-public ITEM, COMPILER, compile_ahead, discard_uses!, finish!, has_kernels, load!, note_use!, record!, stop!
+public ITEM, COMPILER, compile_ahead, discard_uses!, finish!, has_kernels, load!, note_use!, record!, slow_launches, stop!
 
 """A kernel as Julia text: the type of its function, the type of its arguments and its compiler options."""
 const Kernel = @NamedTuple{callee::String, arguments::String, options::String}
 
-"""The first launch of a kernel by `item`, before it becomes text."""
-const Use = @NamedTuple{item::String, callee::Type, arguments::Type, options::NamedTuple}
+"""The first launch of a kernel by `item`, before it becomes text, and the seconds that the launch waited for the kernel."""
+const Use = @NamedTuple{item::String, callee::Type, arguments::Type, options::NamedTuple, seconds::Float64}
+
+"""A first launch that waited this long is reported. Linking a kernel that was compiled ahead takes milliseconds."""
+const SLOW_LAUNCH_SECONDS = 1.0
+
+"""The slowest launches that the report names for each item."""
+const NAMED_LAUNCHES = 3
 
 """The item that the current task runs, or `nothing`."""
 const ITEM = ScopedValue{Union{Nothing, String}}(nothing)
@@ -72,11 +78,38 @@ function load!(path::AbstractString)::Nothing
     return nothing
 end
 
-"""Note that the current item launches a kernel for the first time. A launch outside an item has no list to join."""
-function note_use!(callee::Type, arguments::Type, options::NamedTuple)::Nothing
+"""
+Note that the current item launches a kernel for the first time, after `seconds` of waiting for it.
+A launch outside an item has no list to join.
+"""
+function note_use!(callee::Type, arguments::Type, options::NamedTuple, seconds::Real)::Nothing
     item = ITEM[]
-    isnothing(item) || @lock LOCK push!(USES, (; item, callee, arguments, options))
+    isnothing(item) || @lock LOCK push!(USES, (; item, callee, arguments, options, seconds = Float64(seconds)))
     return nothing
+end
+
+"""The name of a function or a callable type without its module and parameters, from the text of its type."""
+function bare(text::AbstractString)::String
+    name = startswith(text, "typeof(") ? chopsuffix(chopprefix(text, "typeof("), ")") : first(split(text, '{'))
+    return last(split(name, '.'))
+end
+
+"""The kernel of `use` for a reader: its function, then the functions and `Val` sizes among its arguments."""
+function label(use::Use)::String
+    parts = (match.match for match in eachmatch(r"typeof\([^()]*\)|\bVal\{[^{}]*\}", repr(use.arguments)))
+    return "$(bare(repr(use.callee)))($(join((startswith(part, "typeof") ? bare(part) : part for part in parts), ", ")))"
+end
+
+"""A line for each item whose first launches waited for kernels that were not compiled ahead. Read it before `record!`."""
+function slow_launches()::Vector{String}
+    slow = @lock LOCK filter(use -> use.seconds >= SLOW_LAUNCH_SECONDS, USES)
+    return map(unique(use.item for use in slow)) do item
+        launches = sort!(filter(use -> use.item == item, slow); by = use -> use.seconds, rev = true)
+        named = join(("$(label(use)) $(round(use.seconds; digits = 1)) s" for use in first(launches, NAMED_LAUNCHES)), ", ")
+        rest = length(launches) > NAMED_LAUNCHES ? ", and $(length(launches) - NAMED_LAUNCHES) more" : ""
+        count = length(launches) == 1 ? "1 kernel" : "$(length(launches)) kernels"
+        "WARMD-KERNELS \"$item\" waited $(round(sum(use -> use.seconds, launches); digits = 1)) s for $count at first launch: $named$rest"
+    end
 end
 
 """Clear launches when the suite cannot record them."""
