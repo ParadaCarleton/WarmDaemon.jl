@@ -1302,8 +1302,9 @@ end
 
 @testset "selection tallies repeated reasons" begin
     chosen = W.Skips.Selection(["first" => "changed", "second" => "edited", "third" => "changed"], Set{String}())
-    _, printed = captured(() -> W.print_selection_rules(chosen))
+    _, printed = captured(() -> W.print_selection_rules(chosen, 0))
     @test split(chomp(printed), '\n') == ["WARMD-SKIPS keeps 2: changed", "WARMD-SKIPS keeps 1: edited"]
+    @test endswith(last(captured(() -> W.print_selection_rules(chosen, 3))), "WARMD-SKIPS keeps 3: no recorded pass, or a failure since\n")
 end
 
 @testset "an item that reaches a setup that it does not list stays out of the map" begin
