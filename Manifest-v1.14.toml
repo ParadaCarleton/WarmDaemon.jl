@@ -4,7 +4,7 @@ environment_id = "0f3b9e47-3bab-4ec9-95cc-38b67b2e5215"
 environment_name = "WarmDaemon"
 julia_version = "1.14.0-rc1"
 manifest_format = "2.2"
-project_hash = "68bd7d00321c4d0fa9b4be91cb2f5ea602c1ac74"
+project_hash = "92dec230e210044989d9b9dc2e1558166effb570"
 
 [[deps.ArgTools]]
 uuid = "0dad84c5-d112-42e6-8d28-ef12dabb789f"
@@ -431,8 +431,8 @@ version = "0.1.7"
 
 [[deps.Revise]]
 deps = ["CRC32c", "CodeTracking", "FileWatching", "JuliaInterpreter", "LibGit2", "LoweredCodeUtils", "OrderedCollections", "Preferences", "REPL", "Serialization", "UUIDs"]
-git-tree-sha1 = "67b55905076a27b132eac372ed21839d4366eaa6"
-repo-rev = "3ae384fcada93faec1c5e8b3a1bdb600ec2ce5b5"
+git-tree-sha1 = "12bdaee7704b2a543f8beae70dff7b53180a7025"
+repo-rev = "2835356ad81d6f7405e1cf0bbb5ff68f12f2552d"
 repo-url = "https://github.com/ParadaCarleton/Revise.jl"
 uuid = "295af30f-e4ad-537b-8983-00126c2a3abe"
 version = "3.18.0"
