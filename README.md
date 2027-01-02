@@ -95,29 +95,28 @@ Pass `--gpus 1` to Boxrun for GPU jobs.
 
 ## Skipped test items
 
-With `test.skip_sources`, `warmd test` uses [Fallout](https://github.com/ParadaCarleton/Fallout.jl) to select items affected by a change.
-Items without passing coverage in the map also run.
-The change is the difference between the job's files and the files of the box's map.
+With `test.skip_sources`, `warmd test` skips the items that no change since their last pass reaches.
+[Fallout](https://github.com/ParadaCarleton/Fallout.jl) finds what a change reaches.
 The run prints the number of skipped items and the selection rules.
-Use `warmd test --all` to bypass selection by change.
+Use `warmd test --all` to run every item.
 Use it also after a change that no file shows, such as an environment variable that a test reads.
+That run names each failed item that would have been skipped (`WARMD-SKIPS MISSED`).
 
-A map holds the functions that each item's compiled code reaches.
-Install Git before using a map or generating one.
-`warmd test --write-map DIR` runs the whole suite and writes its map into a folder in `DIR` that carries the Julia build's short commit.
-Copy the contents of `DIR` to `STATE/NAME/skips` on each matching box.
-The bundle holds the contents of regular `.jl` and `.toml` files.
-It holds a digest for other regular files.
-For a symbolic link, it holds the link's target path.
-Copy the `.bundle` file first. Then copy `map.toml` under another name and rename it, so that no run reads half a map. `rsync` renames each file that way.
-A box runs every item if its Julia build, platform or installed runner differs from the map's.
-It also runs every item if a package of the map is gone, comes from another source or has other preferences,
+Each run leaves a record in `STATE/NAME/skips`, so ordinary work keeps the skips current.
+A record holds the items that passed and failed, the files of the job, and the functions that each passed item's compiled code reaches.
+A later run compares its files with those of up to 8 records, the closest first.
+One record that no change reaches the item from is enough to skip it.
+An item runs if it failed in the newest record that names it, or if no record holds a pass of it.
+Install Git before using the skips.
+
+A record holds for one Julia build, platform and installed runner.
+It skips nothing if a package of it is gone, comes from another source or has other preferences,
 if a package in the tree no longer declares one of its extensions, and if a file changed in a path package beside the tested one.
 An added package keeps the skips: code that starts to use it is itself a change.
+A change beside the tests in a file other than a `.jl` file reaches the items whose code names the file or a folder of it.
 
-Write a map at regular times, for instance each night.
-That run also names each failed item that the previous map would have skipped (`WARMD-SKIPS MISSED`).
-Use `warmd test --all --write-map DIR` to replace an unreadable map without auditing it.
+To share records between boxes, copy the folders in `STATE/NAME/skips/JULIA_COMMIT`. Copy each folder's `record.toml` last: a folder without it counts for nothing.
+warmd deletes a record once 8 newer ones hold a pass of each of its items.
 
 ## Script globals
 

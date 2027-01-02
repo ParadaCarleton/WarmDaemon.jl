@@ -4,9 +4,8 @@
   warmd run SCRIPT [ARGS...]     run SCRIPT in the daemon, from its tree copy; the job directory stays the working directory
   warmd test                     Run the suite or named test files.
                                  Use `--gpu-only` to run GPU items in a testitems suite.
-                                 Set `test.skip_sources` to use the box's map to find tests affected by changes.
-                                 Use `--all` to bypass the map.
-                                 Use `--write-map DIR` to map the whole suite.
+                                 Set `test.skip_sources` to skip the items that no change since their last pass on the box reaches.
+                                 Use `--all` to run every item.
   warmd stop                     end the daemon unless a client runs a job (exit 76); its supervisor restarts it
   warmd daemon NAME              start daemon NAME unloaded; its systemd unit or shell loop calls this after every exit
                                  with WARMD_SUPERVISED=1; a start without it, or beside a running daemon NAME, fails
@@ -1197,7 +1196,6 @@ def daemon(name: str) -> int:
 
 USAGE = """usage: warmd run SCRIPT [ARGS...]
        warmd test [--gpu-only] [--all] [FILES...]
-       warmd test [--all] --write-map DIR
        warmd stop
        warmd daemon NAME"""
 

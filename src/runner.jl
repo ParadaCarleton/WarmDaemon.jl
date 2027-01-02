@@ -485,13 +485,15 @@ shared_end_counters()::SharedEnd = (; wall = time(), cpu = process_cpu_seconds()
 seconds_before(timing::ItemTiming, cutoff::Real)::Float64 = max(0, min(timing.stopped, cutoff) - timing.started)
 
 """
-Return `outcomes` without the body of each item that reaches a setup that it does not list.
-The map reads an item's setups from its list, so such an item stays out of the map and always runs.
+Return `outcomes` without the body of each item whose pass a later run cannot lean on, so that no record names it.
+The map reads an item's setups from its list, so an item that reaches another setup always runs.
+An item of `without_gpu` needs a GPU and ran without one.
 """
-function mappable(outcomes::Union{Nothing, AbstractVector{Skips.Outcome}}, items::AbstractVector{Item}, setups::AbstractDict{Symbol, <:Expr})::Union{Nothing, Vector{Skips.Outcome}}
+function mappable(outcomes::Union{Nothing, AbstractVector{Skips.Outcome}}, items::AbstractVector{Item}, setups::AbstractDict{Symbol, <:Expr},
+                  without_gpu::AbstractSet{<:AbstractString})::Union{Nothing, Vector{Skips.Outcome}}
     isnothing(outcomes) && return nothing
     unlisted = Set(item.name for item in items if !issubset(reachable_setups(item, setups), item.setups))
-    return [outcome.name in unlisted ? merge(outcome, (; body = nothing)) : outcome for outcome in outcomes]
+    return [outcome.name in unlisted || outcome.name in without_gpu ? merge(outcome, (; body = nothing)) : outcome for outcome in outcomes]
 end
 
 """
@@ -677,7 +679,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
         skipped = skippable_items(chosen)
         items = filter(item -> item.name ∉ skipped, items)
         skipped_by_map = length(items) < total
-        println("WARMD-SKIPS $(total - length(items)) of $total items skipped: no change since the box's map reaches them; `warmd test --all` runs them")
+        println("WARMD-SKIPS $(total - length(items)) of $total items skipped: no change since their last pass reaches them; `warmd test --all` runs them")
         isempty(items) && return (; passed = true, cpu_use = nothing, warm = false, outcomes, skipped_by_map)
     end
     TestOrder.longest_first!(items, item -> item.name)
@@ -690,6 +692,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     end
     foreach(reason -> println("WARMD-SKIP $(count(==(reason), reasons)) of $(length(items)) items: $reason"), unique(reasons))
     isolated = Set{String}(each.item.name for each in prepared if runs_alone(each.item, setups))
+    without_gpu = gpu_lane ? Set{String}() : Set{String}(item.name for item in items if needs_gpu(item, setups, Set(Symbol.(gpu_packages))))
     """Use the GPU lane only for scheduling. Item selection has already finished."""
     on_gpu(item::Item)::Bool = gpu_lane && item.name in gpu_required
     """Find the items for one lane with the requested isolation."""
@@ -770,7 +773,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     end
     foreach(line -> println("WARMD-USE ", line), profile_lines)
     println("WARMD-MEM daemon peak RSS $(round(Sys.maxrss() / 2^30; digits = 1)) GiB")
-    return (; passed, cpu_use, warm, outcomes = world_held ? mappable(progress.outcomes, items, setups) : nothing, skipped_by_map)
+    return (; passed, cpu_use, warm, outcomes = world_held ? mappable(progress.outcomes, items, setups, without_gpu) : nothing, skipped_by_map)
 end
 
 """Return sorted, absolute test and setup candidate paths under `suite.dir`."""
@@ -790,52 +793,41 @@ const GPU_ONLY = "--gpu-only"
 """The `warmd test` option that skips no item."""
 const EVERY_ITEM = "--all"
 
-"""The `warmd test` option that runs the whole suite and writes its map into the folder that follows."""
-const WRITE_MAP = "--write-map"
-
-"""The arguments of `warmd test`. `map_folder` is the folder that gets the map, or `nothing`."""
+"""The arguments of `warmd test`."""
 struct TestRequest
     names::Vector{String}
     gpu_only::Bool
     every_item::Bool
-    map_folder::Union{Nothing, String}
 end
 
 """Read the arguments of `warmd test`; return the usage problem as text."""
 function test_request(args::AbstractVector{<:AbstractString})::Union{TestRequest, String}
-    names, gpu_only, every_item, map_folder = String[], false, false, nothing
-    remaining = Iterators.Stateful(args)
-    for argument in remaining
+    names, gpu_only, every_item = String[], false, false
+    for argument in args
         if argument == GPU_ONLY
             gpu_only = true
         elseif argument == EVERY_ITEM
             every_item = true
-        elseif argument == WRITE_MAP
-            isnothing(map_folder) || return "$WRITE_MAP takes one folder"
-            isempty(remaining) && return "$WRITE_MAP needs a folder"
-            folder = popfirst!(remaining)
-            (isempty(folder) || startswith(folder, "--")) && return "$WRITE_MAP needs a folder"
-            map_folder = String(folder)
         else
             startswith(argument, "--") && return "unknown option $argument"
             push!(names, argument)
         end
     end
-    !isnothing(map_folder) && (gpu_only || !isempty(names)) && return "$WRITE_MAP runs the whole suite, so it takes neither $GPU_ONLY nor files"
-    return TestRequest(names, gpu_only, every_item, map_folder)
+    return TestRequest(names, gpu_only, every_item)
 end
 
 """The files that `Skips` works on in this daemon; `serve` sets them, and a run outside a daemon skips no item."""
 const SKIP_STORE = Ref{Union{Nothing, Skips.Store}}(nothing)
 
-"""Select items against the box's map and print the rules."""
-function chosen_items()::Union{Nothing, Skips.Selection}
-    chosen = Skips.select(SKIP_STORE[])
+"""Select among the items `names` against the box's records and print the rules."""
+function chosen_items(names::AbstractSet{<:AbstractString})::Union{Nothing, Skips.Selection}
+    seconds = @elapsed chosen = Skips.select(SKIP_STORE[], names)
     if isnothing(chosen)
-        println("WARMD-SKIPS none: this box has no map for this Julia build on its platform with this runner")
+        println("WARMD-SKIPS none: this box has no record for this Julia build on its platform with this runner")
         return nothing
     end
     print_selection_rules(chosen)
+    println("WARMD-SKIPS compared this tree with the box's records in $(round(seconds; digits = 1)) s")
     return chosen
 end
 
@@ -857,26 +849,44 @@ end
 skippable_items(chosen::Skips.Selection)::Set{String} = setdiff(chosen.covered, first.(chosen.reasons))
 
 """
-Write the map of the whole run `finished`, which started at the world age `world`, into `folder`.
-Then name each failed item that the box's present map would have skipped.
+Record the run `finished`, which started from the tree `commit` at the world age `world`, for later selections.
+A run that leaves no record passes or fails as its items do.
 """
-function record_map(folder::AbstractString, paths::Skips.Paths, finished::NamedTuple, previous::Union{Nothing, Skips.Selection}, commit::AbstractString, world::UInt)::Nothing
+function record_run(paths::Skips.Paths, finished::NamedTuple, commit::AbstractString, world::UInt)::Nothing
+    missing_record(reason::AbstractString)::Nothing = println("WARMD-SKIPS no record of this run: $reason")
+    isnothing(finished.outcomes) && return missing_record("a shared item moved the world age")
+    isempty(finished.outcomes) && return nothing
+    isempty(extension_problems()) || return missing_record("a package extension failed to load")
     setups = Module[Base.invokelatest(getglobal, Main, name) for name in keys(SETUPS)]
     package = Base.loaded_modules[Base.PkgId(Base.UUID(TOML.parsefile(joinpath(SETTINGS[].package, "Project.toml"))["uuid"]), SETTINGS[].package_name)]
-    seconds = @elapsed Skips.write_map(SKIP_STORE[], folder, paths, package, setups, finished.outcomes, commit, world)
-    println("WARMD-SKIPS wrote the map of $(count(outcome -> outcome.passed && !isnothing(outcome.body), finished.outcomes)) passed items in $(round(seconds; digits = 1)) s")
-    isnothing(previous) && return nothing
-    skipped = skippable_items(previous)
-    missed = [outcome.name for outcome in finished.outcomes if !outcome.passed && outcome.name in skipped]
+    try
+        seconds = @elapsed begin
+            Skips.record!(SKIP_STORE[], paths, package, setups, finished.outcomes, commit, world)
+            Skips.prune!(SKIP_STORE[])
+        end
+        println("WARMD-SKIPS recorded $(count(outcome -> outcome.passed && !isnothing(outcome.body), finished.outcomes)) passed items in $(round(seconds; digits = 1)) s")
+    catch problem
+        problem isa Exception && !(problem isa InterruptException) || rethrow()
+        missing_record(sprint(showerror, problem))
+    end
+    return nothing
+end
+
+"""Name each failed item that the selection `chosen` would have skipped: the map missed a dependency of it, or the item is flaky."""
+function report_missed(finished::NamedTuple, chosen::Skips.Selection)::Nothing
+    skipped = skippable_items(chosen)
+    outcomes = something(finished.outcomes, Skips.Outcome[])
+    missed = [outcome.name for outcome in outcomes if !outcome.passed && outcome.name in skipped]
     foreach(name -> println("WARMD-SKIPS MISSED: $name failed, and a run without $EVERY_ITEM would have skipped it"), missed)
-    println("WARMD-SKIPS a run without $EVERY_ITEM would have skipped $(count(outcome -> outcome.name in skipped, finished.outcomes)) of $(length(finished.outcomes)) items, $(length(missed)) of them failed")
+    println("WARMD-SKIPS a run without $EVERY_ITEM would have skipped $(count(outcome -> outcome.name in skipped, outcomes)) of $(length(outcomes)) items, $(length(missed)) of them failed")
     return nothing
 end
 
 """
 Read the named test files relative to the tree root.
 Use the whole suite when `args` names no files.
-Apply the map's selection when the options and settings enable it.
+Skip the items that no change since their last pass reaches when the options and settings enable it, and record the run.
+With `EVERY_ITEM`, name the failed items that would have been skipped.
 With `GPU_ONLY`, run the GPU items once.
 Rerun CPU items after a cold measurement of a full suite with a `cpu_use_floor`.
 Warn when the warm measurement falls below the floor or both measurements are cold.
@@ -888,18 +898,13 @@ function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::M
         println(stderr, "warmd: ", request)
         return 64
     end
-    map_folder = isnothing(request.map_folder) ? nothing : abspath(request.map_folder)
-    skipping = !isnothing(suite.skip_paths) && !isnothing(SKIP_STORE[])
-    if !isnothing(map_folder) && !skipping
-        println(stderr, "warmd: $WRITE_MAP needs test.skip_sources in warmd.toml, and a daemon")
-        return 64
-    end
     gpu_lane = request.gpu_only || !job_without_gpu()
     (; test_files, setup_files) = suite_files(suite)
     files = isempty(request.names) ? test_files : normpath.(joinpath.(SETTINGS[].tree, request.names))
     add_run_files!([setup_files; files])
-    covered_files = isempty(request.names) || issubset(files, test_files)
-    chosen = skipping && !request.every_item && isnothing(map_folder) && covered_files ? chosen_items() : nothing
+    recording = !isnothing(suite.skip_paths) && !isnothing(SKIP_STORE[]) && issubset(files, test_files)
+    selected = recording ? chosen_items(Set(item.name for item in first(discover(files)))) : nothing
+    chosen = request.every_item ? nothing : selected
     profile = if Usage.sampling_chosen()
         own = Usage.sources(SETTINGS[].tree, Base.active_project(), nothing)
         state = dirname(something(Usage.REPORT_PATH[], joinpath(tempdir(), "usage")))
@@ -908,29 +913,16 @@ function run_tests(suite::ItemSuite, args::AbstractVector{<:AbstractString}, ::M
     else
         Returns(no_profile)
     end
-    """Run the selected items. Measure all items again when they share the CPU lane."""
+    """Run the selected items and record them. Measure all items again when they share the CPU lane."""
     function run_once(selection::ItemSelection)::NamedTuple
-        selected = gpu_lane ? selection : AllItems
-        return run_suite(files; setup_files, SETTINGS[].gpu_packages, selection = selected, chosen, start_profile = profile(selection),
-                         collect_outcomes = !isnothing(map_folder), gpu_lane)
+        commit, world = recording ? Skips.snapshot!(SKIP_STORE[]) : nothing, Base.get_world_counter()
+        finished = run_suite(files; setup_files, SETTINGS[].gpu_packages, selection = gpu_lane ? selection : AllItems, chosen, start_profile = profile(selection),
+                             collect_outcomes = recording, gpu_lane)
+        request.every_item && !isnothing(selected) && report_missed(finished, selected)
+        isnothing(commit) || record_run(suite.skip_paths, finished, commit, world)
+        return finished
     end
     request.gpu_only && return run_once(GpuItems).passed ? 0 : 1
-    if !isnothing(map_folder)
-        previous = request.every_item ? nothing : chosen_items()
-        commit = Skips.snapshot!(SKIP_STORE[])
-        world = Base.get_world_counter()
-        finished = run_once(AllItems)
-        if isnothing(finished.outcomes)
-            println("WARMD-SKIPS no map written: a shared item moved the world age")
-            return 1
-        end
-        if !isempty(extension_problems())
-            println("WARMD-SKIPS no map written: a package extension failed to load")
-            return 1
-        end
-        record_map(map_folder, suite.skip_paths, finished, previous, commit, world)
-        return finished.passed ? 0 : 1
-    end
     return run_with_cpu_floor(run_once, isempty(request.names) ? suite.cpu_use_floor : nothing)
 end
 
@@ -962,8 +954,8 @@ Reject the options of test items before running the script.
 Return a failed exit code when the testsets record no test.
 """
 function run_tests(suite::ScriptSuite, names::AbstractVector{<:AbstractString}, script_module::Module)::Int
-    if !isdisjoint(names, (GPU_ONLY, EVERY_ITEM, WRITE_MAP))
-        println(stderr, "warmd: $GPU_ONLY, $EVERY_ITEM and $WRITE_MAP require test.mode = \"testitems\"")
+    if !isdisjoint(names, (GPU_ONLY, EVERY_ITEM))
+        println(stderr, "warmd: $GPU_ONLY and $EVERY_ITEM require test.mode = \"testitems\"")
         return 64
     end
     Core.eval(Base, :(PROGRAM_FILE = $(suite.entry)))
