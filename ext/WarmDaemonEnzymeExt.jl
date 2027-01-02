@@ -74,7 +74,8 @@ end
 Check whether the code of `edge` has ended, or whether a call of it has met another method since `world`.
 The replacement of a method ends the callers of its code and leaves that code open.
 """
-has_changed(edge::Code, world::UInt, changes::MethodChanges)::Bool = edge.max_world != OPEN_WORLD || has_changed(Base.get_ci_mi(edge), world, changes)
+has_changed(edge::Code, world::UInt, changes::MethodChanges)::Bool =
+    (is_filled(edge) && edge.max_world != OPEN_WORLD) || has_changed(Base.get_ci_mi(edge), world, changes)
 has_changed(edge::Core.MethodInstance, world::UInt, changes::MethodChanges)::Bool =
     edge.def isa Method && may_have_changed(edge.def, edge.specTypes, changes) && has_changed(edge.specTypes, world, changes)
 has_changed(edge::Type, world::UInt, changes::MethodChanges)::Bool = get!(() -> dispatch_world(edge), changes.dispatch_worlds, edge) > world
@@ -127,10 +128,19 @@ function callers_below(derivatives::Vector{Code})::IdDict{Code, Vector{Code}}
 end
 
 """Return Enzyme's code that `edge` stands for in a caller compiled in `world`."""
-enzyme_sources(edge::Code, ::UInt)::Vector{Code} = is_enzyme_code(edge) ? [edge] : Code[]
+function enzyme_sources(edge::Code, world::UInt)::Vector{Code}
+    is_filled(edge) || return enzyme_sources(Base.get_ci_mi(edge), world)
+    return is_enzyme_code(edge) ? [edge] : Code[]
+end
 enzyme_sources(edge::Core.MethodInstance, world::UInt)::Vector{Code} =
     filter(code -> is_enzyme_code(code) && code.min_world <= world <= code.max_world, code_instances(edge))
 enzyme_sources(@nospecialize(_), ::UInt)::Vector{Code} = Code[]
+
+"""
+Check whether inference filled `code`. When inference gives up on a call, the caller can keep the empty placeholder that stood for it.
+A placeholder has no edges and holds in no world, so only its method instance tells what the call means.
+"""
+is_filled(code::Code)::Bool = isdefined(code, :edges)
 
 is_enzyme_code(code::Code)::Bool = code.owner isa Enzyme.Compiler.EnzymeCacheToken
 

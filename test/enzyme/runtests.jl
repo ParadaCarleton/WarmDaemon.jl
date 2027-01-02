@@ -158,3 +158,23 @@ end
     @test (@invokelatest slope_at(f, x)) == after
     @test isempty(journaled(W.announce_code_change!))
 end
+
+@noinline below(x::Float64)::Float64 = 2x
+above(x::Float64)::Float64 = below(x) * x
+
+@testset "the search looks past a placeholder that inference left in a caller's edges" begin
+    @test slope_at(above, 1.5) == 6
+    placeholder(code::Core.CodeInstance)::Core.CodeInstance = ccall(:jl_new_codeinst_uninit, Any, (Any, Any), Base.get_ci_mi(code), code.owner)
+    replaced = count(collect(keys(Ext.callers_below(Ext.open_derivatives())))) do code
+        edges = Any[edge isa Core.CodeInstance && Ext.is_enzyme_code(edge) && Base.get_ci_mi(edge).def.name === :below ? placeholder(edge) : edge for edge in code.edges]
+        any(edge -> edge isa Core.CodeInstance && !isdefined(edge, :edges), edges) || return false
+        setfield!(code, :edges, Core.svec(edges...), :release)
+        true
+    end
+    @test replaced > 0
+    @test isempty(journaled(W.announce_code_change!))
+    hide!(Ext.open_derivatives())
+    @eval @noinline below(x::Float64)::Float64 = 5x
+    @test occursin("above", journaled(W.announce_code_change!))
+    @test (@invokelatest slope_at(above, 1.5)) == 15
+end
