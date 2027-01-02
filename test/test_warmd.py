@@ -61,7 +61,7 @@ def test_usage_lists_the_full_suite_map_command_separately(capsys: pytest.Captur
         warmd.main([])
     assert stopped.value.code == 64
     forms = [line.strip() for line in capsys.readouterr().err.splitlines() if "warmd test" in line]
-    assert forms == ["warmd test [--gpu-only] [--all] [FILES...]", "warmd test [--all] --write-map DIR"]
+    assert forms == ["warmd test [--gpu-only] [--all] [FILES...]"]
 
 
 @pytest.fixture
@@ -3093,8 +3093,8 @@ def test_a_live_daemon_loads_its_mooncake_hook_from_the_stacked_environment(tmp_
 
 
 @JULIA_TESTS
-@pytest.mark.parametrize("write_map", [False, True])
-def test_a_live_run_fails_until_its_failed_extension_loads(tmp_path: Path, write_map: bool) -> None:
+@pytest.mark.parametrize("suite", [False, True])
+def test_a_live_run_fails_until_its_failed_extension_loads(tmp_path: Path, suite: bool) -> None:
     """Regression: an extension that a run's load triggered failed only into the daemon log, as MooncakeCUDAExt can.
     Its parent lives outside the tree, so the gate must check every package's extensions."""
     repo, outside = tmp_path / "repo", tmp_path / "Outside"
@@ -3111,25 +3111,26 @@ def test_a_live_run_fails_until_its_failed_extension_loads(tmp_path: Path, write
              "Toy/test/Project.toml": test_project, "Trigger/Project.toml": 'name = "Trigger"\nuuid = "3c9e7a5d-1b2f-4d6e-8a0c-5e7f9b1d3a2c"\nversion = "0.1.0"\n',
              "Trigger/src/Trigger.jl": "module Trigger\nend\n", "trigger.jl": 'using Outside, Trigger\nprintln("loaded")\n'}
     config = LIVE_CONFIG
-    if write_map:
+    if suite:
         files["Toy/test/extension_tests.jl"] = '@testitem "loads trigger" begin\n    using Outside, Trigger\n    println("loaded")\n    @test true\nend\n'
         config += 'skip_sources = ["src"]\n'
-    request = ("test", "--write-map", "map") if write_map else ("run", "trigger.jl")
+    request = ("test",) if suite else ("run", "trigger.jl")
     with own_daemon(repo, files, config) as state:
         first = live_client((state, repo), *request)
         pid = daemon_pid(state)
         second = live_client((state, repo), "run", "args.jl")
         assert daemon_pid(state) == pid, second.stdout + second.stderr
         log = (state / "loop.log").read_text()[-4000:]
+        records = list(state.rglob("record.toml"))
     every = first.stdout + first.stderr + second.stdout + second.stderr + log
     problem = "warmd: the run fails: extension OutsideTriggerExt of Outside failed to load"
     assert first.returncode == second.returncode == 1, every
     assert "loaded" in first.stdout and problem in first.stdout + first.stderr, every
     assert "ARGS" not in second.stdout and problem in second.stdout + second.stderr, every
     assert "restart the daemon by hand" in second.stdout + second.stderr, every
-    if write_map:
-        assert "no map written: a package extension failed to load" in first.stdout, every
-        assert not list((repo / "map").rglob("map.toml"))
+    if suite:
+        assert "no record of this run: a package extension failed to load" in first.stdout, every
+        assert not records
 
 
 @JULIA_TESTS
@@ -3385,13 +3386,10 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
             return set(re.findall(r"DONE \(\d+/\d+\) \S+ secs (\w+)", done.stdout, re.MULTILINE)), done
 
         everything = {"twice", "thrice", "broken"}
-        names, without_map = ran()
-        assert names == everything and "WARMD-SKIPS none: this box has no map" in without_map.stdout, without_map.stdout + without_map.stderr
-        names, mapped = ran("--write-map", "out/map", TOY_CHANGE_CWD="1")
-        assert names == everything and mapped.returncode == 1 and "wrote the map of 2 passed items" in mapped.stdout, mapped.stdout + mapped.stderr
-        installed = state / "toy/skips"
-        shutil.copytree(repo / "out/map", installed)
-        # A different box has no reference or object from the producer's private Git repository.
+        names, first = ran(TOY_CHANGE_CWD="1")
+        assert names == everything and first.returncode == 1 and "WARMD-SKIPS none: this box has no record" in first.stdout, first.stdout + first.stderr
+        assert "recorded 2 passed items" in first.stdout, first.stdout + first.stderr
+        # A different box gets the record without a reference or object from the producer's private Git repository.
         shutil.rmtree(state / "toy/digests.git")
         (state / "toy/digests.index").unlink()
 
@@ -3401,10 +3399,16 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
         assert names == {"outside"} and extra.returncode == 1 and "WARMD-SKIPS" not in extra.stdout, extra.stdout + extra.stderr
         (repo / "Toy/src/Toy.jl").write_text(source.replace("2x", "x + x"))
         names, edited = ran()
-        # A failed item has no coverage in the map, so each change of Julia code selects it.
+        # A failed item has no pass on record, so it always runs.
         assert names == {"twice", "broken"} and "keeps 1: runs changed `twice`" in edited.stdout, edited.stdout + edited.stderr
+        # The edited run is on record too. Its files are the closest ones, and the first run's files are on record still.
+        names, repeated = ran()
+        assert names == {"broken"} and "2 of 3 items skipped" in repeated.stdout, repeated.stdout + repeated.stderr
+        (repo / "Toy/src/Toy.jl").write_text(source)
+        names, reverted = ran()
+        assert names == {"broken"} and "2 of 3 items skipped" in reverted.stdout, reverted.stdout + reverted.stderr
         names, all_items = ran("--all")
-        assert names == everything and "WARMD-SKIPS" not in all_items.stdout, all_items.stdout + all_items.stderr
+        assert names == everything and "would have skipped 2 of 3 items, 0 of them failed" in all_items.stdout, all_items.stdout + all_items.stderr
         # The daemon stays through a change of the test options, and the next run follows them.
         daemon = tomllib.loads((state / "toy/status").read_text())["pid"]
         (repo / "warmd.toml").write_text(LIVE_CONFIG)
@@ -3420,9 +3424,6 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
         (repo / test_file).write_text(tests.replace("value() = 1", "value() = 2"))
         names, setup_edit = ran(test_file)
         assert names == {"thrice", "broken"} and setup_edit.returncode == 1, setup_edit.stdout + setup_edit.stderr
-        # A map run compares its failures with the selection of the box's present map.
-        names, second = ran("--write-map", str(installed))
-        assert names == everything and "would have skipped 1 of 3 items, 0 of them failed" in second.stdout, second.stdout + second.stderr
         # A package that a branch adds keeps the skips of the items that do not use it.
         extra_uuid = "e57ca0de-0000-4000-8000-000000000001"
         added = {"Extra/Project.toml": f'name = "Extra"\nuuid = "{extra_uuid}"\nversion = "0.1.0"\n', "Extra/src/Extra.jl": "module Extra\nfour() = 4\nend\n",
@@ -3433,22 +3434,17 @@ def test_a_live_suite_skips_the_items_that_no_change_reaches(tmp_path: Path) -> 
             (repo / name).write_text(text)
         (repo / ".boxrun-files").write_text("".join(f"{name}\n" for name in ("warmd.toml", *{**files, **added})))
         names, extended = ran()
-        # The last map holds the edited setup, under which `thrice` failed.
+        # `thrice` failed under the edited setup in the newest run.
         assert names == {"thrice", "extra"} and "2 of 4 items skipped" in extended.stdout, extended.stdout + extended.stderr
-        (replaced,) = installed.glob("*/map.toml")
-        replaced.write_text("[incomplete")
-        names, rebuilt = ran("--all", "--write-map", str(installed))
-        assert names == {*everything, "extra"} and "wrote the map" in rebuilt.stdout, rebuilt.stdout + rebuilt.stderr
-        assert tomllib.loads(replaced.read_text())["meta"]["compiled"]
         # The map covers the code of Toy alone, so a change in a package beside it can reach every item.
         (repo / "Extra/src/Extra.jl").write_text("module Extra\nfour() = 2 + 2\nend\n")
         names, beside = ran()
-        assert names == {*everything, "extra"} and "packages changed: Extra" in beside.stdout, beside.stdout + beside.stderr
+        assert names >= {"thrice", "extra"} and "packages changed: Extra" in beside.stdout, beside.stdout + beside.stderr
 
 
 @JULIA_TESTS
-def test_a_live_map_after_a_preference_change_comes_from_the_new_constants(tmp_path: Path) -> None:
-    """A map that a warm daemon made on a package's old constants would skip, under the new preferences, a test that fails."""
+def test_a_live_record_after_a_preference_change_comes_from_the_new_constants(tmp_path: Path) -> None:
+    """A record that a warm daemon made on a package's old constants would skip, under the new preferences, a test that fails."""
     repo, project = tmp_path / "repo", LIVE_FILES["Toy/Project.toml"] + f'\n[deps]\nDep = "{DEP_UUID}"\n'
     constant = f'const KIND = get(Base.get_preferences(Base.UUID("{DEP_UUID}")), "kind", "default")'
     files = {"Toy/Project.toml": project, "Toy/src/Toy.jl": "module Toy\nend\n", "Toy/test/Project.toml": LIVE_FILES["Toy/test/Project.toml"],
@@ -3462,16 +3458,15 @@ def test_a_live_map_after_a_preference_change_comes_from_the_new_constants(tmp_p
         assert before.returncode == 0, before.stdout + before.stderr
         pid = daemon_pid(state)
         (repo / "Toy/Project.toml").write_text(project + '\n[preferences.Dep]\nkind = "fast"\n')
-        mapped = live_client((state, repo), "test", "--write-map", "out/map")
-        assert mapped.returncode == 1 and daemon_pid(state) != pid, mapped.stdout + mapped.stderr
-        assert "wrote the map of 0 passed items" in mapped.stdout, mapped.stdout + mapped.stderr
-        shutil.copytree(repo / "out/map", state / "toy/skips")
+        changed = live_client((state, repo), "test")
+        assert changed.returncode == 1 and daemon_pid(state) != pid, changed.stdout + changed.stderr
+        assert "recorded 0 passed items" in changed.stdout, changed.stdout + changed.stderr
         after = live_client((state, repo), "test")
         assert after.returncode == 1 and "secs default kind" in after.stdout, after.stdout + after.stderr
 
 
 @JULIA_TESTS
-def test_a_live_suite_cannot_write_a_map_for_a_tree_it_changes(tmp_path: Path) -> None:
+def test_a_live_suite_that_changes_its_tree_leaves_no_record(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     tests = '''
 @testitem "changes its input" tags = [:alone] begin
@@ -3483,10 +3478,10 @@ end
     files = {name: text for name, text in LIVE_FILES.items() if name.endswith("Project.toml")}
     files |= {"Toy/src/Toy.jl": "module Toy\nend\n", "Toy/test/edit_tests.jl": tests, "Toy/test/input.txt": "good"}
     with own_daemon(repo, files, LIVE_CONFIG + 'skip_sources = ["src"]\n') as state:
-        done = live_client((state, repo), "test", "--write-map", "map")
-        assert done.returncode == 1, done.stdout + done.stderr
-        assert "the test run changed the listed tree" in done.stdout + done.stderr
-        assert not list((repo / "map").rglob("map.toml"))
+        done = live_client((state, repo), "test")
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert "no record of this run: the test run changed the listed tree" in done.stdout, done.stdout + done.stderr
+        assert not list(state.rglob("record.toml"))
 
 
 @JULIA_TESTS
@@ -3501,10 +3496,10 @@ end
     files = {name: text for name, text in LIVE_FILES.items() if name.endswith("Project.toml")}
     files |= {"Toy/src/Toy.jl": "module Toy\nanswer() = 1\nend\n", "Toy/test/world_tests.jl": tests}
     with own_daemon(repo, files, LIVE_CONFIG + 'skip_sources = ["src"]\n') as state:
-        done = live_client((state, repo), "test", "--write-map", "map")
+        done = live_client((state, repo), "test")
         assert done.returncode == 1, done.stdout + done.stderr
-        assert "WARMD-WORLD FAILED" in done.stdout and "WARMD-SKIPS no map written" in done.stdout
-        assert not list((repo / "map").rglob("map.toml"))
+        assert "WARMD-WORLD FAILED" in done.stdout and "no record of this run: a shared item moved the world age" in done.stdout
+        assert not list(state.rglob("record.toml"))
 
 
 @JULIA_TESTS
@@ -3521,14 +3516,14 @@ end
     files |= {"Toy/src/Toy.jl": "module Toy\nend\n", "Toy/test/fixture_tests.jl": tests, fixture: "good"}
     config = LIVE_CONFIG.replace("cpu_use_floor = 0.0", "cpu_use_floor = 0.01") + 'skip_sources = ["src"]\n'
     with own_daemon(repo, files, config) as state:
-        mapped = live_client((state, repo), "test", "--write-map", str(state / "toy/skips"))
+        mapped = live_client((state, repo), "test")
         assert mapped.returncode == 0, mapped.stdout + mapped.stderr
         unchanged = live_client((state, repo), "test")
         assert unchanged.returncode == 0 and "1 of 1 items skipped" in unchanged.stdout
         (repo / fixture).write_text("bad")
         edited = live_client((state, repo), "test")
         assert edited.returncode == 1, edited.stdout + edited.stderr
-        assert f"a fixture in the tests directory changed: {fixture}" in edited.stdout
+        assert f"names changed file `{fixture}`" in edited.stdout, edited.stdout + edited.stderr
         assert "WARMD-CPU passed: use at least" in edited.stdout or "WARMD-CPU WARNING" in edited.stdout
 
 

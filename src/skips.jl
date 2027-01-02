@@ -1,8 +1,8 @@
 """
-Skip the test items that a change cannot reach.
-A map records the functions that each item's compiled code reaches.
-A later run compares its tree with the map's tree and selects the items that the difference can reach.
-A private Git repository beside the map holds the map's tree, since a job directory has no history.
+Skip the test items that no change since their last pass can reach.
+Each run of test items leaves a record: the items that passed and failed, its tree, and a map of the functions that each passed item's compiled code reaches.
+A later run compares its tree with the trees of the closest records and selects the items that the differences can reach.
+A private Git repository holds the trees, since a job directory has no history.
 It holds the contents of regular `.jl` and `.toml` files.
 It holds a digest for other regular files.
 It holds the target path of each symbolic link.
@@ -13,11 +13,11 @@ using Fallout: Fallout
 using TOML: TOML
 using ..WarmDaemon: declared_extensions, package_preferences, package_sources, path_packages
 
-public Store, Paths, select, snapshot!, write_map
+public Store, Paths, prune!, record!, select, snapshot!
 
 """
-Store the paths for map selection and Git indexing.
-Both lanes read maps from the same folder.
+Store the paths for selection and Git indexing.
+Both lanes read and write records in the same folder.
 """
 struct Store
     folder::String
@@ -44,17 +44,40 @@ struct Selection
     covered::Set{String}
 end
 
-"""The name of the map file."""
-const MAP = "map.toml"
+"""A record's files: its summary, Fallout's map of its passed items, and a Git bundle of its tree for the boxes and lanes that lack it."""
+const FILES = (; summary = "record.toml", map = "map.toml", tree = "tree.bundle")
 
-"""
-The Git bundle in `folder` that holds the tree of a map's `commit`. Each map names its own
-bundle, so an old map and a new one can stand in one folder while it is refreshed.
-"""
-bundle_path(folder::AbstractString, commit::AbstractString)::String = joinpath(folder, string(commit, ".bundle"))
+"""A record's summary. `written` is its Unix time, and `producer` names the platform and the runner (`map_producer`)."""
+struct Record
+    folder::String
+    commit::String
+    producer::String
+    written::Float64
+    passed::Set{String}
+    failed::Set{String}
+end
 
-"""The folder in `folder` that holds the map of the running Julia: another build can compile other code."""
-map_folder(folder::AbstractString)::String = joinpath(folder, Base.GIT_VERSION_INFO.commit_short)
+"""The folder in `folder` that holds the records of the running Julia: another build can compile other code."""
+records_folder(folder::AbstractString)::String = joinpath(folder, Base.GIT_VERSION_INFO.commit_short)
+
+"""The record in `folder`; `nothing` if the other lane deletes it meanwhile."""
+function read_record(folder::AbstractString)::Union{Nothing, Record}
+    summary = try
+        TOML.parse(read(joinpath(folder, FILES.summary), String))
+    catch problem
+        problem isa SystemError || rethrow()
+        return nothing
+    end
+    return Record(folder, summary["commit"], summary["producer"], summary["written"], Set{String}(summary["passed"]), Set{String}(summary["failed"]))
+end
+
+"""The records of `store`, the newest first. A folder without a summary is none."""
+function records(store::Store)::Vector{Record}
+    folder = records_folder(store.folder)
+    isdir(folder) || return Record[]
+    found = filter!(!isnothing, [read_record(path) for path in readdir(folder; join = true) if isfile(joinpath(path, FILES.summary))])
+    return sort!(convert(Vector{Record}, found); by = record -> record.written, rev = true)
+end
 
 """The manifests of the environments on the load path."""
 listed_manifests()::Vector{String} = String[manifest for manifest in Base.project_file_manifest_path.(filter(isfile, Base.load_path())) if !isnothing(manifest)]
@@ -177,81 +200,129 @@ function commit_tree!(store::Store)::String
     return withenv(() -> String(chomp(git(store, "commit-tree", tree, "-F", "-"; input = message))), identity...)
 end
 
-"""Read the map at `path` and import its tree into the private repository."""
-function installed_map(store::Store, path::AbstractString)::Fallout.CoverageMap
-    map = Fallout.read_map(path)
-    known = success(pipeline(addenv(`git cat-file -e $(map.commit)`, git_variables(store)...); stderr = devnull))
-    if !known
-        bundle = bundle_path(map_folder(store.folder), map.commit)
-        git(store, "fetch", "--quiet", bundle, "+refs/heads/map:refs/warmd/imported-map")
-        imported = chomp(git(store, "rev-parse", "refs/warmd/imported-map"))
-        imported == map.commit || error("warmd: $path and $bundle name different trees")
-    end
-    return map
+"""Import the tree of `record` into the private repository, if it lacks it."""
+function import_tree!(store::Store, record::Record)::Nothing
+    success(pipeline(addenv(`git cat-file -e $(record.commit)`, git_variables(store)...); stderr = devnull)) && return nothing
+    bundle = joinpath(record.folder, FILES.tree)
+    git(store, "fetch", "--quiet", bundle, "+refs/heads/map:refs/warmd/imported-map")
+    imported = chomp(git(store, "rev-parse", "refs/warmd/imported-map"))
+    imported == record.commit || error("warmd: $(joinpath(record.folder, FILES.summary)) and $bundle name different trees")
+    return nothing
 end
 
-"""Select the items that the tree's changes since the map can reach; `nothing` when this box has no map."""
-function select(store::Store)::Union{Nothing, Selection}
-    path = joinpath(map_folder(store.folder), MAP)
-    isfile(path) || return nothing
+"""The number of listed files that differ between the indexed tree and the tree of `record`."""
+changed_files(store::Store, record::Record)::Int =
+    count('\0', git(store, "diff", "--cached", "--name-only", "--no-renames", "-z", record.commit))
+
+"""Each item of `record` that the changes from its tree to the indexed one can reach, with the reasons."""
+function reached(store::Store, record::Record)::Vector{Pair{String, String}}
+    map = Fallout.read_map(joinpath(record.folder, FILES.map))
+    mapped = TOML.parse(git(store, "show", "-s", "--format=%b", record.commit))
+    packages = unique!(append!(changed_packages(mapped, listed_packages()), edited_packages(store, map.layout.tests, record.commit, mapped)))
+    isempty(packages) || return [name => "packages changed: $(join(packages, ", "))" for name in record.passed]
+    return withenv(() -> Fallout.select_testsets(store.tree, map, record.commit, ""; dependency_files = false), git_variables(store)...).reasons
+end
+
+"""The number of records that one selection compares with the tree. Each comparison takes about half a second."""
+const COMPARED = 8
+
+"""
+Select the items of `wanted` that a change since their last pass can reach; `nothing` without a usable record.
+Compare the tree with the closest records first. One record that no change reaches from suffices to skip an item.
+An item that failed in the newest record that names it always runs: an older pass says nothing about a flaky test.
+"""
+function select(store::Store, wanted::AbstractSet{<:AbstractString})::Union{Nothing, Selection}
+    usable = filter!(record -> record.producer == map_producer(store), records(store))
+    isempty(usable) && return nothing
     external = index_tree!(store)
     if !isnothing(external)
         println("WARMD-SKIPS unsafe map input: $external points outside the tree")
         return nothing
     end
-    map = installed_map(store, path)
-    chomp(git(store, "show", "-s", "--format=%s", map.commit)) == map_producer(store) || return nothing
-    covered = Set{String}(name for (name, entry) in map.testsets if entry.status == "ok")
-    test_changes = split(git(store, "--literal-pathspecs", "diff", "--cached", "--name-only", "--no-renames", "-z",
-                             map.commit, "--", map.layout.tests), '\0'; keepempty = false)
-    fixtures = filter(file -> !endswith(file, ".jl") && !Fallout.dependency_file(file, map.sources, map.project), test_changes)
-    mapped = TOML.parse(git(store, "show", "-s", "--format=%b", map.commit))
-    packages = unique!(append!(changed_packages(mapped, listed_packages()), edited_packages(store, map.layout.tests, map.commit, mapped)))
-    if !isempty(fixtures) || !isempty(packages)
-        reason = isempty(packages) ? "a fixture in the tests directory changed: $(first(fixtures))" : "packages changed: $(join(packages, ", "))"
-        return Selection([name => reason for name in sort!(collect(covered))], covered)
+    newest = Dict{String, Bool}()
+    for record in usable
+        foreach(name -> get!(newest, name, false), record.failed)
+        foreach(name -> get!(newest, name, true), record.passed)
     end
-    chosen = withenv(() -> Fallout.select_testsets(store.tree, map, map.commit, ""; dependency_files = false), git_variables(store)...)
-    return Selection(chosen.reasons, covered)
+    covered = Set{String}(name for name in wanted if get(newest, name, false))
+    filter!(record -> !isdisjoint(record.passed, covered), usable)
+    foreach(record -> import_tree!(store, record), usable)
+    sort!(usable; by = record -> changed_files(store, record))
+    left, compared, reasons = copy(covered), 0, Dict{String, Vector{String}}()
+    for record in usable
+        here = intersect(left, record.passed)
+        (isempty(here) || compared == COMPARED) && continue
+        compared += 1
+        found = Dict{String, Vector{String}}()
+        for (name, reason) in reached(store, record)
+            name in here && push!(get!(Vector{String}, found, name), reason)
+        end
+        mergewith!((earlier, _) -> earlier, reasons, found)
+        setdiff!(left, setdiff(here, keys(found)))
+    end
+    kept = [name => reason for name in sort!(collect(left)) for reason in get(reasons, name, ["its records differ more from this tree than $COMPARED others"])]
+    return Selection(kept, covered)
 end
 
-"""Record the listed files and packages before a test run."""
-function snapshot!(store::Store)::String
-    external = index_tree!(store)
-    isnothing(external) || error("warmd: $external points outside the tree; no map written")
-    return commit_tree!(store)
-end
+"""Commit the listed files and packages; `nothing` when a link leads out of the tree, as no commit holds what it reads."""
+snapshot!(store::Store)::Union{Nothing, String} = isnothing(index_tree!(store)) ? commit_tree!(store) : nothing
 
-"""Build the map and bundle in a temporary directory. Publish the complete map after its bundle."""
-function publish_map(build::Build, folder::AbstractString, commit::AbstractString)::Nothing where {Build}
-    destination = abspath(folder)
-    mkpath(destination)
-    mktempdir(destination) do staging
-        build(staging)
-        Base.Filesystem.rename(bundle_path(staging, commit), bundle_path(destination, commit))
-        Base.Filesystem.rename(joinpath(staging, MAP), joinpath(destination, MAP))
-    end
-    return nothing
+"""Build a record in a temporary folder of `folder` and publish it whole."""
+function publish(build::Build, folder::AbstractString)::String where {Build}
+    mkpath(folder)
+    # `readdir` and `records` pass over a folder without a summary, so a partial record counts for nothing.
+    staging = mktempdir(folder; prefix = "partial-")
+    build(staging)
+    place = joinpath(folder, string(round(Int, 1000 * time()), "-", getpid()))
+    Base.Filesystem.rename(staging, place)
+    return place
 end
 
 """
-Write the map of a whole run into the running Julia's folder in `folder`. The run started from `commit` at world age `world`.
-Include a bundle with the map's tree.
-Keep items without passing coverage eligible for later runs.
+Record the run that gave `outcomes`. It started from the tree `commit` at world age `world`.
+An item that passed without a body ran in a way that no map can follow, so no record names it.
 """
-function write_map(store::Store, folder::AbstractString, paths::Paths, package::Module, setups::AbstractVector{Module}, outcomes::AbstractVector{Outcome}, commit::AbstractString, world::UInt)::Nothing
-    snapshot!(store) == commit || error("warmd: the test run changed the listed tree or its packages; no map written")
+function record!(store::Store, paths::Paths, package::Module, setups::AbstractVector{Module}, outcomes::AbstractVector{Outcome}, commit::AbstractString, world::UInt)::Nothing
+    snapshot!(store) == commit || error("the test run changed the listed tree or its packages")
     git(store, "update-ref", "refs/heads/map", commit)
     passed = filter(outcome -> outcome.passed && !isnothing(outcome.body), outcomes)
-    publish_map(map_folder(folder), commit) do staging
-        git(store, "bundle", "create", "--quiet", bundle_path(staging, commit), "refs/heads/map")
+    publish(records_folder(store.folder)) do staging
+        git(store, "bundle", "create", "--quiet", joinpath(staging, FILES.tree), "refs/heads/map")
         withenv(git_variables(store)...) do
             Fallout.CompiledMap.build(
-                store.tree, joinpath(staging, MAP), Dict{String, Function}(outcome.name => outcome.body for outcome in passed);
+                store.tree, joinpath(staging, FILES.map), Dict{String, Function}(outcome.name => outcome.body for outcome in passed);
                 package, setups, milliseconds = Dict(outcome.name => round(Int, 1000 * outcome.seconds) for outcome in passed), world,
                 paths.tests, paths.sources, runner = paths.settings, paths.project, commit,
             )
         end
+        summary = Dict("commit" => commit, "producer" => map_producer(store), "written" => time(),
+                       "passed" => [outcome.name for outcome in passed], "failed" => [outcome.name for outcome in outcomes if !outcome.passed])
+        open(io -> TOML.print(io, summary; sorted = true), joinpath(staging, FILES.summary), "w")
+    end
+    return nothing
+end
+
+"""The number of passes of one item that `prune!` keeps: about one for each branch that is under work."""
+const KEPT_PASSES = 8
+
+"""
+Delete each record that is the newest to name no item, and that holds no pass among its items' last `KEPT_PASSES`.
+Delete each record of another runner after 3 days, and each partial one after a day.
+"""
+function prune!(store::Store)::Nothing
+    passes, named = Dict{String, Int}(), Set{String}()
+    for record in records(store)
+        if record.producer != map_producer(store)
+            time() - record.written > 3 * 86400 && rm(record.folder; recursive = true, force = true)
+            continue
+        end
+        needed = any(name -> get(passes, name, 0) < KEPT_PASSES, record.passed) || !issubset(record.failed, named)
+        foreach(name -> passes[name] = get(passes, name, 0) + 1, record.passed)
+        union!(named, record.passed, record.failed)
+        needed || rm(record.folder; recursive = true, force = true)
+    end
+    for path in readdir(records_folder(store.folder); join = true)
+        startswith(basename(path), "partial-") && time() - mtime(path) > 86400 && rm(path; recursive = true, force = true)
     end
     return nothing
 end

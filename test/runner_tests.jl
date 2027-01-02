@@ -1290,18 +1290,8 @@ end
 
 @testset "the arguments of a test run" begin
     request = W.test_request(["a_tests.jl", "--gpu-only", "--all"])
-    @test (request.names, request.gpu_only, request.every_item, request.map_folder) == (["a_tests.jl"], true, true, nothing)
-    mapped = W.test_request(["--write-map", "out/map"])
-    @test (mapped.names, mapped.every_item, mapped.map_folder) == (String[], false, "out/map")
-    @test W.test_request(["--all", "--write-map", "out/map"]).every_item
-    @test W.test_request(["--write-map"]) == "--write-map needs a folder"
-    @test W.test_request(["--write-map", "--gpu-only"]) == "--write-map needs a folder"
-    @test W.test_request(["--write-map", ""]) == "--write-map needs a folder"
-    @test W.test_request(["--write-map", "first", "--write-map", "second"]) == "--write-map takes one folder"
-    @test occursin("neither", W.test_request(["--write-map", "out", "a_tests.jl"]))
+    @test (request.names, request.gpu_only, request.every_item) == (["a_tests.jl"], true, true)
     @test W.test_request(["--fast"]) == "unknown option --fast"
-    # Without a daemon or `test.skip_sources`, a map has no place to come from.
-    @test W.run_tests(W.SETTINGS[].suite, ["--write-map", "out"], Main) == 64
     @test W.run_tests(W.SETTINGS[].suite, ["--fast"], Main) == 64
 end
 
@@ -1353,6 +1343,26 @@ end
     @test !outcome.passed && failed.name == "cannot prepare" && !failed.passed && isnothing(failed.body)
 end
 
+"""A store with one test file, whose tests are called `known` and `other`, for the runner `code_hash`."""
+function record_store(code_hash::AbstractString)::W.Skips.Store
+    state = mktempdir()
+    tree = mkpath(joinpath(state, "tree"))
+    write(joinpath(tree, "tests.jl"), "@testset \"known\" begin\n    @test true # known\nend\n@testset \"other\" begin\n    @test true\nend\n")
+    write(joinpath(state, "tree.files"), "tests.jl\n")
+    return W.Skips.Store(joinpath(state, "records"), tree, joinpath(state, "tree.files"), joinpath(state, "digests.index"), code_hash)
+end
+
+"""Publish a record of the tree `commit`, written `age` seconds ago, whose items reach no source. Return its folder."""
+function hold_record(store::W.Skips.Store, commit::AbstractString; passed::Vector{String} = String[], failed::Vector{String} = String[], age::Real = 0)::String
+    sleep(0.002)  # a record's folder carries its millisecond
+    return W.Skips.publish(W.Skips.records_folder(store.folder)) do staging
+        entries = join("[testsets.$name]\nstatus = \"ok\"\nms = 1\n[testsets.$name.functions]\n" for name in passed)
+        write(joinpath(staging, "map.toml"), "[meta]\ncommit = \"$commit\"\nlayout = \"entry\"\ntests = \"tests.jl\"\nrunner = \"tests.jl\"\nsources = []\n[definitions]\n[testsets]\n$entries")
+        summary = Dict("commit" => commit, "producer" => W.Skips.map_producer(store), "written" => time() - age, "passed" => passed, "failed" => failed)
+        open(io -> W.TOML.print(io, summary), joinpath(staging, "record.toml"), "w")
+    end
+end
+
 @testset "each lane has its own map Git reference" begin
     root = mktempdir()
     folder = joinpath(root, "maps")
@@ -1375,10 +1385,10 @@ end
     @test chomp(W.Skips.git(main, "rev-parse", "refs/heads/map")) == main_commit != side_commit
 end
 
-@testset "a box with no map needs no Git index for selection" begin
+@testset "a box with no record needs no Git index for selection" begin
     state = mktempdir()
     store = W.Skips.Store(joinpath(state, "maps"), state, joinpath(state, "missing.files"), joinpath(state, "digests.index"), "runner")
-    @test isnothing(W.Skips.select(store))
+    @test isnothing(W.Skips.select(store, Set(["any"])))
     @test !isdir(W.Skips.git_folder(store))
 end
 
@@ -1406,10 +1416,11 @@ end
     # The link can be dangling when the producer writes the map.
     commit = W.Skips.snapshot!(store)
     @test W.Skips.git(store, "show", "$commit:fixture.txt") == "../fixture.txt"
-    write(joinpath(mkpath(W.Skips.map_folder(store.folder)), "map.toml"), "[incomplete")
+    hold_record(store, commit; passed = ["known"])
     write(joinpath(state, "fixture.txt"), "now visible outside the tree")
-    @test isnothing(W.Skips.select(store))
-    @test_throws "points outside the tree" W.Skips.snapshot!(store)
+    chosen, printed = captured(() -> W.Skips.select(store, Set(["known"])))
+    @test isnothing(chosen) && occursin("fixture.txt points outside the tree", printed)
+    @test isnothing(W.Skips.snapshot!(store))
 end
 
 @testset "the map index keeps the bytes Julia sees despite Git attributes" begin
@@ -1444,26 +1455,17 @@ end
     @test W.Skips.git(store, "show", "$commit:table.csv") == W.Skips.git(store, "hash-object", "--stdin"; input = contents)
 end
 
-@testset "publishing coverage keeps the previous map until the new map is complete" begin
-    folder = mktempdir()
-    map_path = joinpath(folder, "map.toml")
-    bundle = joinpath(folder, "next.bundle")
-    write(map_path, "old map")
-    @test_throws "interrupted write" W.Skips.publish_map(folder, "next") do staging
-        write(joinpath(staging, "next.bundle"), "new bundle")
+@testset "a record counts only once it is complete" begin
+    state = mktempdir()
+    store = W.Skips.Store(joinpath(state, "records"), state, joinpath(state, "tree.files"), joinpath(state, "digests.index"), "runner")
+    folder = W.Skips.records_folder(store.folder)
+    @test_throws "interrupted write" W.Skips.publish(folder) do staging
         write(joinpath(staging, "map.toml"), "partial map")
-        @test read(map_path, String) == "old map"
-        @test !ispath(bundle)
         error("interrupted write")
     end
-    @test read(map_path, String) == "old map"
-    @test !ispath(bundle)
-    W.Skips.publish_map(folder, "next") do staging
-        write(joinpath(staging, "next.bundle"), "new bundle")
-        write(joinpath(staging, "map.toml"), "new map")
-    end
-    @test read(map_path, String) == "new map"
-    @test read(bundle, String) == "new bundle"
+    @test isempty(W.Skips.records(store)) && length(readdir(folder)) == 1
+    # A record that the other lane deletes after the listing is gone.
+    @test isnothing(W.Skips.read_record(joinpath(folder, "gone")))
 end
 
 @testset "the bundle holds a digest of a data file, and its changes still show" begin
@@ -1503,31 +1505,46 @@ end
     @test readdir(dirname(folder)) == ["digests.git"]
 end
 
-@testset "coverage maps identify their platform and runner" begin
-    state = mktempdir()
-    tree = mkpath(joinpath(state, "tree"))
-    folder, listing, index = joinpath(state, "maps"), joinpath(state, "tree.files"), joinpath(state, "digests.index")
-    store = W.Skips.Store(folder, tree, listing, index, "producer")
-    other_runner = W.Skips.Store(folder, tree, listing, index, "consumer")
-    write(joinpath(tree, "tests.jl"), "@testset \"known\" begin\n    @test true\nend\n")
-    write(listing, "tests.jl\n")
-    commit = W.Skips.snapshot!(store)
+@testset "a record identifies its platform and runner" begin
+    store = record_store("producer")
+    other_runner = W.Skips.Store(store.folder, store.tree, store.listing, store.index, "consumer")
     @test startswith(W.Skips.map_producer(store), "$(Sys.MACHINE) ")
-    write(joinpath(mkpath(W.Skips.map_folder(store.folder)), "map.toml"), """
-    [meta]
-    commit = "$commit"
-    layout = "entry"
-    tests = "tests.jl"
-    runner = "tests.jl"
-    sources = []
-    [definitions]
-    [testsets.known]
-    status = "ok"
-    ms = 1
-    [testsets.known.functions]
-    """)
-    @test W.skippable_items(W.Skips.select(store)) == Set(["known"])
-    @test isnothing(W.Skips.select(other_runner))
+    hold_record(store, W.Skips.snapshot!(store); passed = ["known"])
+    @test W.skippable_items(W.Skips.select(store, Set(["known", "absent"]))) == Set(["known"])
+    @test isnothing(W.Skips.select(other_runner, Set(["known"])))
+end
+
+@testset "an item skips by any record that no change reaches it from" begin
+    store = record_store("runner")
+    source = joinpath(store.tree, "tests.jl")
+    original = read(source, String)
+    skipped() = W.skippable_items(W.Skips.select(store, Set(["known", "other"])))
+    hold_record(store, W.Skips.snapshot!(store); passed = ["known", "other"])
+    # Another branch's run is the newest and the closest to nothing here.
+    write(source, replace(original, "@test true # known" => "@test 1 == 1"))
+    @test skipped() == Set(["other"])
+    hold_record(store, W.Skips.snapshot!(store); passed = ["known"])
+    @test skipped() == Set(["known", "other"])
+    write(source, original)
+    @test skipped() == Set(["known", "other"])
+    # After a failure, only a new pass counts.
+    hold_record(store, W.Skips.snapshot!(store); failed = ["other"])
+    @test skipped() == Set(["known"])
+    hold_record(store, W.Skips.snapshot!(store); passed = ["other"])
+    @test skipped() == Set(["known", "other"])
+end
+
+@testset "old records go once newer ones hold their items" begin
+    store = record_store("runner")
+    commit = W.Skips.snapshot!(store)
+    alone = hold_record(store, commit; passed = ["other"])
+    failure = hold_record(store, commit; failed = ["flaky"])
+    passes = [hold_record(store, commit; passed = ["known"]) for _ in 1:(W.Skips.KEPT_PASSES + 2)]
+    foreign = W.Skips.Store(store.folder, store.tree, store.listing, store.index, "other runner")
+    recent = hold_record(foreign, commit; passed = ["known"])
+    old = hold_record(foreign, commit; passed = ["known"], age = 4 * 86400)
+    W.Skips.prune!(store)
+    @test issetequal(filter(isdir, [alone; failure; passes; recent; old]), [alone; failure; passes[3:end]; recent])
 end
 
 """The packages that the load path `environments` lists."""
