@@ -84,7 +84,7 @@ end
     mktempdir() do directory
         settings = Usage.Profile.init()
         Base.donotdelete(fresh_vector(1000))
-        finish = Usage.start_suite_profile(own, directory, "items"; rate = 1)
+        finish = Usage.start_suite_profile(own, directory, "items"; bytes_per_sample = 1)
         Base.donotdelete(fresh_vector(1000))
         lines = finish()
         @test !Usage.Profile.is_running()
@@ -226,22 +226,42 @@ end
           Dict("solve (src/solve.jl)" => 1_500_000, "other (src/solve.jl)" => 1_500_000)
 end
 
-@testset "the error of an estimate grows with the size of single samples" begin
-    many = Usage.allocation_share((; bytes = 1000, squares = 100 * 10^2), 0.5)
-    one = Usage.allocation_share((; bytes = 1000, squares = 1000^2), 0.5)
-    @test many.bytes == one.bytes == 2000
-    @test many.error ≈ sqrt(20_000)
-    @test one.error ≈ sqrt(2_000_000)
-    @test Usage.allocation_share((; bytes = 1000, squares = 1000^2), 1).error == 0
-    @test_throws ArgumentError Usage.allocation_share((; bytes = 1000, squares = 1000^2), 0)
+"""Make a sampled allocation of `size` bytes under the function `name`, which stands for `count` allocations."""
+function sampled(name::Symbol, size::Integer, count::Real)::NamedTuple
+    library = Base.StackTraces.StackFrame(:allocate, Symbol("/dependency/memory.jl"), 1)
+    return (; stacktrace = [library, Base.StackTraces.StackFrame(name, Symbol("/tree/input.jl"), 1)], size, count)
 end
 
-@testset "the allocation report credits project callers of library code" begin
-    library = Base.StackTraces.StackFrame(:allocate, Symbol("/dependency/memory.jl"), 1)
-    project = Base.StackTraces.StackFrame(:parse, Symbol("/tree/input.jl"), 1)
-    allocation = (; stacktrace = [library, project], size = 2^30)
-    report = Usage.allocation_line([allocation, allocation], [Usage.Source("/tree", "")], 1)
-    @test report == "allocated under project functions (2 samples): parse (input.jl) 2.0 ± 0.0 GiB"
+@testset "the allocation report credits project callers, and only sampled bytes are in doubt" begin
+    own = [Usage.Source("/tree", "")]
+    gib = 2^30
+    # Two arrays that the sampler always keeps, and four samples that each stand for 1 GiB of small objects.
+    allocations = [fill(sampled(:parse, gib, 1), 2); fill(sampled(:build, 64, gib / 64), 4)]
+    @test Usage.allocation_line(allocations, own) ==
+          "allocated under project functions (6 samples): build (input.jl) 4.0 ± 2.0 GiB, parse (input.jl) 2.0 ± 0.0 GiB"
+    @test Usage.folded_bytes(allocations, own) ==
+          Dict("parse (input.jl);allocate (/dependency/memory.jl)" => 2gib, "build (input.jl);allocate (/dependency/memory.jl)" => 4gib)
+end
+
+if Usage.ALLOC_PROFILE_STATE() != C_NULL
+    @testset "the sampler's estimate meets the bytes of small and large allocations" begin
+        small, large, bytes_per_sample = 200_000, 20, 2^17
+        made = small * sizeof(Float64) * 64 + large * sizeof(Float64) * 2^17
+        Usage.Profile.Allocs.clear()
+        Usage.Profile.Allocs.start(; bytes_per_sample)
+        try
+            foreach(_ -> Base.donotdelete(fresh_vector(64)), 1:small)
+            foreach(_ -> Base.donotdelete(fresh_vector(2^17)), 1:large)
+        finally
+            Usage.Profile.Allocs.stop()
+        end
+        own = Usage.sources(@__DIR__, nothing, nothing)
+        allocations = filter(sample -> any(frame -> frame.func === :fresh_vector, sample.stacktrace), Usage.Profile.Allocs.fetch().allocs)
+        Usage.Profile.Allocs.clear()
+        # About 800 samples of the small vectors: a standard error of 3.5% of their bytes.
+        @test isapprox(sum(Usage.estimated_bytes, allocations), made; rtol = 0.2)
+        @test contains(Usage.allocation_line(allocations, own), "fresh_vector")
+    end
 end
 
 @testset "profiles go to a job's `out` folder, else to the state directory" begin

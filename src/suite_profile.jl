@@ -1,25 +1,21 @@
 # Profile a test suite's items by time and by allocated bytes. Included in `Usage`.
 
 """
-The share of allocations that the allocation sampler keeps. A suite allocates billions of objects.
+The allocation sampler keeps an allocation with probability `min(1, size / BYTES_PER_SAMPLE)`, so 1 TiB gives about 4,000 samples.
 Each kept one costs about 12 ms on a deep stack, since a thread's first read of a stack searches every compiled function.
 """
-const ALLOCATION_RATE = 1.0e-6
+const BYTES_PER_SAMPLE = 2^28
 
 """Seconds between two time samples of a suite. It runs for minutes, so it needs fewer samples a second than a script."""
 const SUITE_DELAY = 1.0
 
 """
-Find the allocation profiler's running-state API.
-Julia added this symbol with synchronized shutdown of in-flight allocation recorders.
+Find the allocation profiler's running-state API, or return `C_NULL` on a Julia that cannot sample allocations by size.
+A sampler that keeps each allocation with the same probability lets a few large arrays decide the report.
 """
 const ALLOC_PROFILE_STATE = OncePerProcess{Ptr{Cvoid}}() do
-    try
-        cglobal(:jl_alloc_profile_is_running, Cvoid)
-    catch problem
-        problem isa ErrorException || rethrow()
-        C_NULL
-    end
+    by_size = hasmethod(Profile.Allocs.start, Tuple{}, (:bytes_per_sample,))
+    return by_size ? cglobal(:jl_alloc_profile_is_running, Cvoid) : C_NULL
 end
 
 """Map semicolon-separated stacks to their weights. List the outermost function first."""
@@ -64,36 +60,33 @@ function folded_time(data::AbstractVector{<:Unsigned}, lookup::AbstractDict, own
     return folded
 end
 
-"""Estimate total bytes and standard error from sampled bytes and their sum of squares."""
-function allocation_share(sample::NamedTuple, rate::Real)::NamedTuple
-    0 < rate <= 1 || throw(ArgumentError("the allocation sample rate must be in (0, 1]"))
-    return (; bytes = sample.bytes / rate, error = sqrt((1 - rate) * sample.squares) / rate)
-end
+"""The bytes that a sampled `allocation` stands for."""
+estimated_bytes(allocation::Allocation) where {Allocation} = allocation.count * allocation.size
 
-"""Rank sampled allocation bytes by their innermost project function."""
-function allocation_line(allocations::Allocations, own::Sources, rate::Real)::String where {Allocations}
-    zero_bytes = zero(float(rate))
-    empty_sample = (; bytes = zero_bytes, squares = zero_bytes)
-    sizes = Dict{FunctionKey, typeof(empty_sample)}()
+"""
+Rank the estimated bytes of the sampled `allocations` by their innermost project function, each with its standard error.
+An allocation that the sampler keeps with probability 1 stands for itself alone and adds no error.
+"""
+function allocation_line(allocations::Allocations, own::Sources)::String where {Allocations}
+    none = (; bytes = 0.0, variance = 0.0)
+    shares = Dict{FunctionKey, typeof(none)}()
     for allocation in allocations
         stack = own_functions(allocation.stacktrace, own)
         isempty(stack) && continue
-        key = first(stack)
-        sample = get(sizes, key, empty_sample)
-        bytes = oftype(zero_bytes, allocation.size)
-        sizes[key] = (; bytes = sample.bytes + bytes, squares = sample.squares + abs2(bytes))
+        share, bytes = get(shares, first(stack), none), estimated_bytes(allocation)
+        shares[first(stack)] = (; bytes = share.bytes + bytes, variance = share.variance + (1 - 1 / allocation.count) * abs2(bytes))
     end
-    isempty(sizes) && return "allocations: no sample in the project's code"
-    shares = sort!([key => allocation_share(sample, rate) for (key, sample) in sizes]; by = entry -> last(entry).bytes, rev = true)
+    isempty(shares) && return "allocations: no sample in the project's code"
+    ranked = sort!(collect(shares); by = entry -> last(entry).bytes, rev = true)
     gib(bytes::Real)::String = tenths(bytes / 2^30)
-    parts = ["$(key.name) ($(key.file)) $(gib(share.bytes)) ± $(gib(share.error)) GiB" for (key, share) in Iterators.take(shares, TOP_FUNCTIONS)]
+    parts = ["$(key.name) ($(key.file)) $(gib(share.bytes)) ± $(gib(sqrt(share.variance))) GiB" for (key, share) in Iterators.take(ranked, TOP_FUNCTIONS)]
     return "allocated under project functions ($(length(allocations)) samples): " * join(parts, ", ")
 end
 
-"""The stacks of the sampled `allocations`, each weighted by its bytes."""
+"""The stacks of the sampled `allocations`, each weighted by the bytes that it stands for."""
 function folded_bytes(allocations::Allocations, own::Sources)::Folded where {Allocations}
     folded = Folded()
-    foreach(allocation -> fold!(folded, allocation.stacktrace, allocation.size, own), allocations)
+    foreach(allocation -> fold!(folded, allocation.stacktrace, round(Int, estimated_bytes(allocation)), own), allocations)
     return folded
 end
 
@@ -134,14 +127,14 @@ Return a function that stops both samplers and writes the folded time and alloca
 Return the report lines from that function. Report profile failures in the journal.
 """
 function start_suite_profile(own::Sources, directory::AbstractString, name::AbstractString;
-                             rate::Real = ALLOCATION_RATE, start_time::StartTime = own -> start_samples(own, SUITE_DELAY))::Function where {StartTime}
+                             bytes_per_sample::Real = BYTES_PER_SAMPLE, start_time::StartTime = own -> start_samples(own, SUITE_DELAY))::Function where {StartTime}
     Profile.is_running() && return Returns(["profile: skipped while the time profiler is in use"])
     state = ALLOC_PROFILE_STATE()
     sample_allocations = state != C_NULL && ccall(state, Cint, ()) == 0
     finish_time = try
         if sample_allocations
             Profile.Allocs.clear()
-            Profile.Allocs.start(; sample_rate = rate)
+            Profile.Allocs.start(; bytes_per_sample)
         end
         start_time(own)
     catch problem
@@ -165,7 +158,7 @@ function start_suite_profile(own::Sources, directory::AbstractString, name::Abst
             end
             allocations = Profile.Allocs.fetch().allocs
             write_folded(joinpath(directory, "$name-allocations.folded"), folded_bytes(allocations, own))
-            return [lines; allocation_line(allocations, own, rate); "flamegraphs: $(joinpath(directory, name))-{time,allocations}.folded"]
+            return [lines; allocation_line(allocations, own); "flamegraphs: $(joinpath(directory, name))-{time,allocations}.folded"]
         catch problem
             return suite_profile_failed(problem, catch_backtrace())
         finally
