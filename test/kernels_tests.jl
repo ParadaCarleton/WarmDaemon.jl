@@ -6,7 +6,7 @@ function with_kernels(f::Function, compile::Union{Nothing, Function} = nothing):
         return f()
     finally
         W.Kernels.COMPILER[], W.Kernels.PATH[] = compiler, path
-        foreach(empty!, (W.Kernels.LISTED, W.Kernels.USES, W.Kernels.UNUSED))
+        foreach(empty!, (W.Kernels.LISTED, W.Kernels.USES, W.Kernels.UNUSED, W.Kernels.MISSES))
         W.Kernels.DIRTY[] = false
     end
 end
@@ -102,16 +102,28 @@ end
     end
 end
 
-@testset "a kernel that its passing item no longer launches leaves the lists" begin
-    with_kernels(Returns(true)) do
-        list_two()
+@testset "a kernel that its item launches in few of its runs stays listed until many passing runs in a row lack it" begin
+    path = joinpath(mktempdir(), "kernels.toml")
+    """Act as a new daemon: read the saved lists, compile ahead, launch the kernel of `sines`, and that of `sums` if `draws` it."""
+    function pass_once(; draws::Bool, passed::Set{String} = Set(["sums", "sines"]))::Int
+        foreach(empty!, (W.Kernels.LISTED, W.Kernels.UNUSED, W.Kernels.MISSES))
+        W.Kernels.load!(path)
         W.Kernels.finish!(W.Kernels.compile_ahead(["sums", "sines"]))
         launch("sines", sin, Tuple{NamedTuple{(:left, :right), Tuple{Float32, Base.OneTo{Int}}}})
-        W.Kernels.record!(Set(["sines"]))  # `sums` failed, perhaps before its launch
-        @test length(W.Kernels.LISTED["sums"]) == length(W.Kernels.LISTED["sines"]) == 1
-        W.Kernels.record!(Set(["sums", "sines"]))
-        @test isempty(W.Kernels.LISTED["sums"])
+        draws && launch("sums", sum, Tuple{Vector{Float32}, Val{12}}; name = nothing, always_inline = false)
+        W.Kernels.record!(passed)
+        return length(W.Kernels.LISTED["sums"])
+    end
+    with_kernels(Returns(true)) do
+        W.Kernels.load!(path)
+        list_two()
+        @test all(_ -> pass_once(; draws = false) == 1, 2:W.Kernels.KEPT_RUNS)
+        @test pass_once(; draws = true) == 1  # a launch starts the count again
+        @test all(_ -> pass_once(; draws = false) == 1, 2:W.Kernels.KEPT_RUNS)
+        @test pass_once(; draws = false, passed = Set(["sines"])) == 1  # `sums` failed, perhaps before its launch
+        @test pass_once(; draws = false) == 0
         @test length(W.Kernels.LISTED["sines"]) == 1
+        @test isempty(W.Kernels.MISSES)
     end
 end
 
@@ -239,7 +251,10 @@ end
         end
         @test length(W.Kernels.LISTED[script]) == 2
         @test isempty(W.Kernels.USES)
-        captured(() -> W.with_kernels_ahead(() -> sleep(0.5), script, String[]))
-        @test isempty(W.Kernels.LISTED[script])
+        for run in 1:W.Kernels.KEPT_RUNS
+            built[] = 0
+            captured(() -> W.with_kernels_ahead(() -> timedwait(() -> built[] == 2, 10; pollint = 0.001), script, String[]))
+            @test length(W.Kernels.LISTED[script]) == (run < W.Kernels.KEPT_RUNS ? 2 : 0)
+        end
     end
 end

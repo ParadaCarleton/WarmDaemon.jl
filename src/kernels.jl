@@ -34,10 +34,19 @@ const USES = Use[]
 """Kernels compiled ahead that no item has launched since."""
 const UNUSED = Set{Kernel}()
 
+"""
+Passing runs in a row without a launch after which an item's list drops a kernel.
+An item that draws its work at random launches some kernels in few of its runs, and a large one takes a minute to compile.
+"""
+const KEPT_RUNS = 10
+
+"""The passing runs in a row in which an item left a kernel of its list unlaunched, if any."""
+const MISSES = Dict{Tuple{String, Kernel}, Int}()
+
 """Whether a failed precompile removed entries from the saved lists."""
 const DIRTY = Ref(false)
 
-"""Protects `LISTED`, `USES`, `UNUSED` and `DIRTY`."""
+"""Protects `LISTED`, `USES`, `UNUSED`, `MISSES` and `DIRTY`."""
 const LOCK = ReentrantLock()
 
 """The file that keeps `LISTED` between daemons. `nothing` keeps it in memory only."""
@@ -53,7 +62,10 @@ function load!(path::AbstractString)::Nothing
             entry isa AbstractDict || continue
             callee, arguments, options = get(entry, "callee", nothing), get(entry, "arguments", nothing), get(entry, "options", nothing)
             all(part -> part isa AbstractString, (callee, arguments, options)) || continue
-            push!(kernels, (; callee, arguments, options))
+            kernel = (; callee, arguments, options)
+            push!(kernels, kernel)
+            misses = get(entry, "misses", nothing)
+            misses isa Int && (MISSES[(item, kernel)] = misses)
         end
         LISTED[item] = kernels
     end
@@ -135,6 +147,7 @@ function compile_listed!(compile::Function, kernel::Kernel)::Bool
         println("WARMD-KERNELS dropped $(kernel.callee): $(first(split(sprint(showerror, problem), '\n')))")
         @lock LOCK begin
             foreach(kernels -> filter!(!=(kernel), kernels), values(LISTED))
+            filter!(miss -> last(first(miss)) != kernel, MISSES)
             DIRTY[] = true
         end
         return false
@@ -168,9 +181,24 @@ end
 finish!(::Nothing)::Int = 0
 finish!(ahead::Ahead)::Int = fetch(ahead.task)
 
+"""Count one more passing run of `item` without `kernel`, and return whether its list keeps the kernel."""
+function keeps_unused!(item::AbstractString, kernel::Kernel)::Bool
+    misses = get(MISSES, (item, kernel), 0) + 1
+    misses < KEPT_RUNS && return (MISSES[(item, kernel)] = misses; true)
+    delete!(MISSES, (item, kernel))
+    return false
+end
+
+"""`kernel` of the list of `item` as the saved file holds it."""
+function saved(item::AbstractString, kernel::Kernel)::Dict{String, Union{String, Int}}
+    entry = Dict{String, Union{String, Int}}(String(key) => part for (key, part) in pairs(kernel))
+    haskey(MISSES, (item, kernel)) && (entry["misses"] = MISSES[(item, kernel)])
+    return entry
+end
+
 """
 Add the kernels that items launched to their lists, and save the lists.
-Drop each kernel that was compiled ahead for an item in `passed` and that no item launched.
+Drop each kernel that was compiled ahead for an item in `passed` and that no item launched in `KEPT_RUNS` such runs in a row.
 """
 function record!(passed::AbstractSet{<:AbstractString})::Nothing
     @lock LOCK begin
@@ -180,6 +208,7 @@ function record!(passed::AbstractSet{<:AbstractString})::Nothing
             (isnothing(callee) || isnothing(arguments) || isnothing(options)) && continue
             kernel = (; callee, arguments, options)
             delete!(UNUSED, kernel)
+            delete!(MISSES, (use.item, kernel))
             kernels = get!(Vector{Kernel}, LISTED, use.item)
             kernel in kernels || push!(kernels, kernel)
         end
@@ -187,12 +216,11 @@ function record!(passed::AbstractSet{<:AbstractString})::Nothing
         for item in passed
             kernels = get(LISTED, item, Kernel[])
             isdisjoint(kernels, UNUSED) && continue
-            filter!(!in(UNUSED), kernels)
+            filter!(kernel -> kernel ∉ UNUSED || keeps_unused!(item, kernel), kernels)
             changed = true
         end
         changed && !isnothing(PATH[]) &&
-            replace_runner_table(PATH[], Dict(item => [Dict(String(key) => part for (key, part) in pairs(kernel)) for kernel in kernels]
-                                      for (item, kernels) in LISTED if !isempty(kernels)))
+            replace_runner_table(PATH[], Dict(item => [saved(item, kernel) for kernel in kernels] for (item, kernels) in LISTED if !isempty(kernels)))
         DIRTY[] = false
     end
     return nothing
