@@ -443,17 +443,20 @@ end
     @test shared_item_seconds ≈ round(W.TestOrder.DURATIONS["runs beside others"]; digits = 1)
 end
 
+"""A setup module `name` whose `compiled()` tells whether its `helper` has compiled code."""
+ahead_setup(name::String)::String = """
+@testsetup module $name
+@noinline helper(number::Int)::Int = number + 1
+function compiled()::Bool
+    instance = Base.method_instance(helper, (Int,))
+    return !isnothing(instance) && isdefined(instance, :cache, :acquire) && (@atomic :acquire (@atomic :acquire instance.cache).invoke) != C_NULL
+end
+end
+"""
+
 @testset "the body of an `:alone` item is compiled while the shared items run" begin
     # Two threads: one runs the shared item, which sleeps, and one compiles.
-    source = """
-    @testsetup module Ahead
-    @noinline helper(number::Int)::Int = number + 1
-    \"\"\"Whether `helper`, which the alone item calls, has compiled code.\"\"\"
-    function compiled()::Bool
-        instance = Base.method_instance(helper, (Int,))
-        return !isnothing(instance) && isdefined(instance, :cache, :acquire) && (@atomic :acquire (@atomic :acquire instance.cache).invoke) != C_NULL
-    end
-    end
+    source = ahead_setup("Ahead") * """
     @testitem "waits for the compiled body" setup = [Ahead] begin
         @test timedwait(Ahead.compiled, 30) === :ok
     end
@@ -462,6 +465,21 @@ end
     end
     """
     outcome, printed = run_items(source)
+    @test outcome.passed
+end
+
+@testset "the body of a later GPU lane item is compiled while the first one runs" begin
+    source = ahead_setup("LaneAhead") * """
+    @testitem "holds the lane" setup = [LaneAhead] begin
+        using LinearAlgebra: LinearAlgebra
+        @test timedwait(LaneAhead.compiled, 30) === :ok
+    end
+    @testitem "follows in the lane" setup = [LaneAhead] begin
+        using LinearAlgebra: LinearAlgebra
+        @test LaneAhead.helper(1) == 2
+    end
+    """
+    outcome, printed = run_items(source; gpu_packages = ["LinearAlgebra"])
     @test outcome.passed
 end
 

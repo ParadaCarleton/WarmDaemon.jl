@@ -647,7 +647,8 @@ Return `nothing` for CPU use when no shared CPU item ran.
 Call `start_profile` before the shared items start.
 Call its returned function after the shared items end to stop profiling and get the report lines.
 Compile the listed kernels of the GPU items on one task from the start of the shared items.
-Compile the bodies of the `:alone` items beside the shared items.
+Compile the bodies of the GPU lane's later items and of the `:alone` items beside the shared items.
+The lane's first item starts at once, so it compiles its own body.
 Run the `:alone` items after profiling and those tasks stop.
 Mark a measured run cold when compile time exceeds both `COLD_COMPILE_SECONDS` and `COLD_COMPILE_SHARE` of measured item time.
 """
@@ -707,7 +708,7 @@ function run_suite(files::AbstractVector{<:AbstractString}; setup_files::Abstrac
     try
         finish_profile = start_profile()
         try
-            append!(bodies, compile_bodies(alone, stop_bodies))
+            append!(bodies, compile_bodies([gpu_shared[2:end]; alone], stop_bodies))
             window = run_together!(progress, gpu_shared, shared)
             world_held = Base.get_world_counter() == world  # `:alone` items may define methods
         finally

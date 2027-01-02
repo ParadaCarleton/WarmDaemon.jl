@@ -394,7 +394,8 @@ The daemon keeps the list of each item's kernels in `kernels.toml` beside its st
 A kernel leaves the list when its item passes ten times in a row without it.
 `warmd run` does the same for a script, by its path. It loads the `gpu_packages` first if the script has listed kernels.
 A script that fails or is stopped keeps its list and adds the kernels that it launched.
-The runner compiles the bodies of the `:alone` items beside the shared items.
+The runner compiles the bodies of the GPU lane's later items and of the `:alone` items beside the shared items.
+A lane item that compiles for minutes then holds up no other lane item.
 
 After shared items finish, run `:alone` items one at a time.
 Each item runs in its own task, so an item that calls `@async` pins no later item to its thread.
